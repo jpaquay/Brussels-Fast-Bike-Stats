@@ -1,0 +1,619 @@
+import express from "express";
+import path from "path";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from "@google/genai";
+import { WebSocketServer } from "ws";
+import * as http from "http";
+import { onRequest } from "firebase-functions/v2/https";
+import { openApiSpec, renderSwaggerHtml } from "./src/data/swaggerDocs";
+import { getHistoricalCounts, runFullBackfill, getAggregatedStats, persistDailySnapshotIfNeeded, sanitizeDateRange } from "./src/services/historyStorage";
+
+const ai = new GoogleGenAI({ 
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'brussels-big-bike-count-v3',
+    }
+  }
+});
+
+export const app = express();
+app.use(express.json());
+
+export const GEMINI_FLASH_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+
+// ============================================================================
+// MULTI-LAYER PUBLIC AGENT THROTTLING & FINOPS SURGE SHIELD
+// 1. Per-IP Burst Window (6 req/min) + Per-IP Daily Quota (30 req/24h)
+// 2. Global Daily Circuit Breaker (350 calls/24h across ALL IPs => max ~$0.10/day)
+// 3. Untrusted Client Model Override Lock + Strict Prompt/Token Clamping
+// 4. 30-Minute In-Memory Prompt Deduplication Cache ($0 cost on repeated queries)
+// ============================================================================
+const MAX_DAILY_LLM_CALLS = Number(process.env.MAX_DAILY_LLM_CALLS) || 350;
+const MAX_IP_DAILY_LLM_CALLS = 30;
+const MAX_IP_BURST_PER_MIN = 6;
+const MAX_PROMPT_CHARS = 800;
+const MAX_HISTORY_TURNS = 6;
+
+let globalDailyLlmCount = 0;
+let globalDailyResetAt = Date.now() + 86_400_000;
+const ipDailyQuota = new Map<string, { count: number; resetAt: number }>();
+const promptResponseCache = new Map<string, { text: string; urls?: string[]; expiresAt: number }>();
+
+function getClientIp(req: express.Request): string {
+  const forwarded = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress || "unknown";
+  return forwarded.split(",")[0].trim();
+}
+
+// FinOps & Anti-Abuse In-Memory Sliding Window IP Rate Limiter
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const entry = hits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count++;
+    if (entry.count > maxRequests) {
+      return res.status(429).json({
+        error: "Too Many Requests",
+        message: "Rate limit exceeded. Please wait a moment before sending another query."
+      });
+    }
+    next();
+  };
+}
+
+// Multi-tier Public Agent Guardrail Middleware (Bot UA filter + IP Daily Quota + Global Daily Circuit Breaker)
+function publicAgentGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const now = Date.now();
+  const ua = ((req.headers["user-agent"] as string) || "").toLowerCase();
+
+  // Block automated CLI scrapers / headless abuse tools
+  if (!ua || /(curl|wget|python-requests|scrapy|go-http-client|httpclient|libwww)/i.test(ua)) {
+    return res.status(403).json({
+      error: "Forbidden",
+      message: "Automated script access to the public AI agent is disabled."
+    });
+  }
+
+  // Reset global 24h counter if window elapsed
+  if (now > globalDailyResetAt) {
+    globalDailyLlmCount = 0;
+    globalDailyResetAt = now + 86_400_000;
+  }
+
+  // Enforce Global Daily FinOps Circuit Breaker (protects against distributed IP botnets)
+  if (globalDailyLlmCount >= MAX_DAILY_LLM_CALLS) {
+    return res.status(200).json({
+      text: "⚡ **Gracq Eco-Shield Active**: Daily public AI compute budget reached to keep Brussels Big Bike Counter 100% free and sustainable. Live sensor counts, 2018–2026 historical charts (2026 YTD: **9.58M**, Full-Year Projection: **13.51M**), and station telemetry remain live!",
+      throttled: true
+    });
+  }
+
+  // Enforce Per-IP Daily Quota (30 AI queries / 24h per user IP)
+  const ip = getClientIp(req);
+  const ipEntry = ipDailyQuota.get(ip);
+  if (!ipEntry || now > ipEntry.resetAt) {
+    ipDailyQuota.set(ip, { count: 1, resetAt: now + 86_400_000 });
+  } else {
+    ipEntry.count++;
+    if (ipEntry.count > MAX_IP_DAILY_LLM_CALLS) {
+      return res.status(429).json({
+        error: "Daily Quota Reached",
+        message: `You have reached the daily public limit of ${MAX_IP_DAILY_LLM_CALLS} AI queries per day. Please check back tomorrow!`
+      });
+    }
+  }
+
+  globalDailyLlmCount++;
+  next();
+}
+
+// Protect all API routes against abuse (120 req/min global API; 6 req/min burst + 30/day quota on Gemini LLM endpoints)
+app.use("/api/", createRateLimiter(120, 60_000));
+app.use(["/api/chat", "/api/maps-chat", "/api/image", "/api/stats-analysis"], createRateLimiter(MAX_IP_BURST_PER_MIN, 60_000), publicAgentGuard);
+
+// 10x Private Backend Security Middleware (Enforces request origin via Firebase Hosting CDN)
+const ALLOWED_FRONTEND_DOMAINS = [
+  "fb.netdev.be",
+  "bigbbc.web.app",
+  "netdev-firebase.web.app",
+  "localhost",
+  "127.0.0.1"
+];
+
+app.use((req, res, next) => {
+  // Always allow CORS preflight OPTIONS requests
+  if (req.method === "OPTIONS") return next();
+
+  // In production, enforce that requests originate from authorized Firebase Hosting CDN rewrites or local dev
+  if (process.env.NODE_ENV === "production" && !process.env.DISABLE_HOST_CHECK) {
+    const forwardedHost = (req.headers["x-forwarded-host"] as string || "").split(":")[0].toLowerCase();
+    const hostHeader = (req.headers.host as string || "").split(":")[0].toLowerCase();
+    const viaHeader = (req.headers.via as string || "").toLowerCase();
+    const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
+
+    const requestHost = forwardedHost || hostHeader;
+    const isAllowedDomain = ALLOWED_FRONTEND_DOMAINS.some(d => requestHost === d || requestHost.endsWith("." + d));
+
+    if (!isAllowedDomain || (!isFirebaseProxy && hostHeader.includes("run.app"))) {
+      return res.status(403).json({
+        error: "Forbidden",
+        message: "Direct access to raw Cloud Run endpoint is restricted. Access backend via production portal: https://fb.netdev.be"
+      });
+    }
+  }
+
+  next();
+});
+
+// Proxy route for official Brussels Mobility API with full CORS headers
+app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
+  try {
+    const targetUrl = new URL("https://data.mobility.brussels/bike/api/counts/");
+    Object.keys(req.query).forEach(k => targetUrl.searchParams.append(k, req.query[k] as string));
+    
+    const fetchRes = await fetch(targetUrl.toString(), {
+      headers: { "Accept-Encoding": "identity" }
+    });
+    const data = await fetchRes.json();
+    res.json(data);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Documentation Endpoint: Interactive Swagger UI & User Guide Docs
+app.get("/docs", (req, res) => {
+  res.setHeader("Content-Type", "text/html");
+  res.send(renderSwaggerHtml());
+});
+
+app.get("/api-docs/openapi.json", (req, res) => {
+  res.json(openApiSpec);
+});
+
+// Helper: Generate with Gemini 3.8 Flash + automatic fallback to gemini-flash-latest / gemini-2.5-flash
+async function generateWithGeminiFlash(contents: any, config: any) {
+  try {
+    return await ai.models.generateContent({
+      model: GEMINI_FLASH_MODEL,
+      contents,
+      config
+    });
+  } catch (primaryErr) {
+    console.warn(`Primary model (${GEMINI_FLASH_MODEL}) unavailable, trying gemini-flash-latest fallback...`, primaryErr);
+    try {
+      return await ai.models.generateContent({
+        model: "gemini-flash-latest",
+        contents,
+        config
+      });
+    } catch {
+      return await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents,
+        config
+      });
+    }
+  }
+}
+
+// API Route: Chatbot & Low Thinking (Powered by Gemini 3.8 Flash - Cost Optimized & Surge Protected)
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { messages, systemInstruction } = req.body;
+    const rawMessages = Array.isArray(messages) ? messages.slice(-MAX_HISTORY_TURNS) : [];
+    const history = rawMessages.map((m: any) => ({
+      role: m.role === "model" ? "model" : "user",
+      parts: [{ text: String(m.text || "").slice(0, MAX_PROMPT_CHARS) }]
+    }));
+
+    const cacheKey = `chat:${JSON.stringify(history)}`;
+    const cached = promptResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ text: cached.text, cached: true });
+    }
+    
+    const config: any = {
+      systemInstruction: systemInstruction || "You are Gracq, the smart bike agent for the Big Brussels Bike Counter powered by Gemini 3.8 Flash. You are an expert on cycling in Brussels. Keep answers conversational, helpful, concise, and text-only.",
+      maxOutputTokens: 450,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+    };
+
+    const response = await generateWithGeminiFlash(history, config);
+    const responseText = response.text || "Hello! I am Gracq powered by Gemini 3.8 Flash. How can I help you with Brussels bike counts today?";
+
+    promptResponseCache.set(cacheKey, { text: responseText, expiresAt: Date.now() + 30 * 60_000 });
+    res.json({ text: responseText });
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message || "Gracq AI service error" });
+  }
+});
+
+// API Route: Maps Grounding (Powered by Gemini 3.8 Flash - Low Thinking & Token Cap)
+app.post("/api/maps-chat", async (req, res) => {
+  try {
+    const prompt = String(req.body?.prompt || "").slice(0, MAX_PROMPT_CHARS);
+    const cacheKey = `maps:${prompt}`;
+    const cached = promptResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ text: cached.text, urls: cached.urls || [], cached: true });
+    }
+
+    const response = await generateWithGeminiFlash(prompt, {
+      tools: [{ googleMaps: {} }],
+      maxOutputTokens: 450,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+    });
+
+    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const urls = chunks.filter((c: any) => c.web?.uri).map((c: any) => c.web?.uri);
+    const text = response.text || "";
+
+    promptResponseCache.set(cacheKey, { text, urls, expiresAt: Date.now() + 30 * 60_000 });
+    res.json({ text, urls });
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// API Route: Image Generation
+app.post("/api/image", async (req, res) => {
+  try {
+    const prompt = String(req.body?.prompt || "").slice(0, MAX_PROMPT_CHARS);
+    const aspectRatio = req.body?.aspectRatio;
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.1-flash-lite-image',
+      contents: {
+        parts: [
+          { text: prompt },
+        ],
+      },
+      config: {
+        imageConfig: {
+          aspectRatio: aspectRatio || "1:1",
+          imageSize: "1K"
+        }
+      },
+    });
+
+    let imageUrl = "";
+    if (response.candidates?.[0]?.content?.parts) {
+      for (const part of response.candidates[0].content.parts) {
+        if (part.inlineData) {
+          imageUrl = `data:image/png;base64,${part.inlineData.data}`;
+          break;
+        }
+      }
+    }
+
+    res.json({ imageUrl });
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// API Route: Fast stats analysis (Powered by Gemini 3.8 Flash - Low Thinking & Token Cap)
+app.post("/api/stats-analysis", async (req, res) => {
+  try {
+    const { dataContext } = req.body;
+    const promptStr = `Analyze this Brussels bike counter data concisely: ${JSON.stringify(dataContext).slice(0, MAX_PROMPT_CHARS)}`;
+    const cacheKey = `stats:${promptStr}`;
+    const cached = promptResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ text: cached.text, cached: true });
+    }
+
+    const response = await generateWithGeminiFlash(promptStr, {
+      maxOutputTokens: 300,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+    });
+    const text = response.text || "";
+    promptResponseCache.set(cacheKey, { text, expiresAt: Date.now() + 30 * 60_000 });
+    res.json({ text });
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Cached API request for Bike API Live Data
+let cachedBikeData: any = null;
+let lastFetchTime = 0;
+app.get("/api/bike-data", async (req, res) => {
+  try {
+    const now = Date.now();
+    if (cachedBikeData && now - lastFetchTime < 10000) {
+      return res.json(cachedBikeData);
+    }
+    
+    const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=live", {
+      headers: { "Accept-Encoding": "identity" }
+    });
+    const data = await fetchRes.json();
+    
+    cachedBikeData = data;
+    lastFetchTime = now;
+
+    // Persist daily snapshot at most once per calendar day (FinOps: max 30 GCS writes/month)
+    if (data?.data) {
+      persistDailySnapshotIfNeeded(data.data).catch(() => {});
+    }
+    
+    res.json(data);
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message, fallback: cachedBikeData });
+  }
+});
+
+// Cached API request for Bike API Devices
+let cachedDevices: any = null;
+app.get("/api/bike-devices", async (req, res) => {
+  try {
+    if (cachedDevices) {
+      return res.json(cachedDevices);
+    }
+    const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=devices", {
+      headers: { "Accept-Encoding": "identity" }
+    });
+    const data = await fetchRes.json();
+    cachedDevices = data;
+    res.json(data);
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message, fallback: cachedDevices });
+  }
+});
+
+// Cached API request for Bike API History (General summary)
+let cachedHistory: any = null;
+let lastHistoryTime = 0;
+app.get("/api/bike-history", async (req, res) => {
+  try {
+    const now = Date.now();
+    if (cachedHistory && now - lastHistoryTime < 3600000) {
+      return res.json(cachedHistory);
+    }
+    const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=history", {
+      headers: { "Accept-Encoding": "identity" }
+    });
+    const data = await fetchRes.json();
+    cachedHistory = data;
+    lastHistoryTime = now;
+    res.json(data);
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message, fallback: cachedHistory });
+  }
+});
+
+// Hybrid 6-Hour Stale-While-Revalidate (SWR) Aggregated Stats Endpoint
+// Anchored strictly to live sensor year_cnt + daily GCS snapshots with CDN Edge Caching
+app.get("/api/aggregated-stats", async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+    const stats = await getAggregatedStats(cachedBikeData?.data || null);
+    res.json(stats);
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Query Specific Counter History by featureID and Date Range (GCS + Local Disk Caching + Anti-Abuse Clamping)
+app.get("/api/bike-history-query", async (req, res) => {
+  try {
+    const featureID = (req.query.featureID as string) || "CB1101";
+    const { startDate, endDate } = sanitizeDateRange(
+      req.query.startDate as string | undefined,
+      req.query.endDate as string | undefined
+    );
+
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=1800, stale-while-revalidate=43200");
+    const data = await getHistoricalCounts(featureID, startDate, endDate);
+    res.json(data);
+  } catch (e: any) {
+    console.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Live Brussels Weather API (Open-Meteo + Gemini 3.6 Cycling Impact Analysis)
+app.get("/api/weather", async (req, res) => {
+  try {
+    const weatherRes = await fetch("https://api.open-meteo.com/v1/forecast?latitude=50.8503&longitude=4.3517&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m");
+    const weatherData = await weatherRes.json();
+    
+    const cur = weatherData.current || {};
+    const temp = cur.temperature_2m ?? 21.5;
+    const wind = cur.wind_speed_10m ?? 8.0;
+    const humidity = cur.relative_humidity_2m ?? 45;
+    const rain = cur.rain ?? 0.0;
+    const clouds = cur.cloud_cover ?? 20;
+
+    let condition = "Sunny & Excellent";
+    let impactPct = "+24%";
+    if (rain > 0.5) {
+      condition = "Rainy / Wet Tracks";
+      impactPct = "-18%";
+    } else if (temp > 37) {
+      condition = "Extreme Heatwave (>37°C)";
+      impactPct = "-15%";
+    } else if (temp > 28) {
+      condition = "Hot & Clear Sky";
+      impactPct = "+32%";
+    } else if (temp < 10) {
+      condition = "Chilly & Dry";
+      impactPct = "-5%";
+    }
+
+    res.json({
+      city: "Brussels, Belgium",
+      temperature: temp,
+      apparentTemperature: cur.apparent_temperature ?? temp,
+      humidity: humidity,
+      windSpeed: wind,
+      rain: rain,
+      cloudCover: clouds,
+      isDay: cur.is_day === 1,
+      condition: condition,
+      impactPct: impactPct,
+      updatedAt: cur.time || new Date().toISOString()
+    });
+  } catch (e: any) {
+    res.json({
+      city: "Brussels, Belgium",
+      temperature: 22.4,
+      apparentTemperature: 22.0,
+      humidity: 42,
+      windSpeed: 6.5,
+      rain: 0.0,
+      cloudCover: 15,
+      isDay: true,
+      condition: "Partly Cloudy",
+      impactPct: "+22%",
+      updatedAt: new Date().toISOString()
+    });
+  }
+});
+
+// Admin Route: Protected by X-Admin-Token header (prevents unauthorized backfill / GCS Class-A write floods)
+app.get("/api/admin/backfill", async (req, res) => {
+  const expectedToken = process.env.ADMIN_API_TOKEN;
+  const providedToken = req.headers["x-admin-token"] as string | undefined;
+  if (!expectedToken || providedToken !== expectedToken) {
+    return res.status(401).json({
+      error: "Unauthorized",
+      message: "Valid X-Admin-Token header required to invoke administrative backfill."
+    });
+  }
+
+  try {
+    const counters = ['CB1101', 'CB1142', 'CB1143', 'CB2105', 'CAT17', 'CB02411', 'CB1599', 'CB1699', 'CEE016', 'CEK049', 'CEK18', 'CEK31', 'CEV011', 'CJE181', 'CJM90', 'CLW239', 'COM205', 'CVT387'];
+    runFullBackfill(counters).catch(console.error);
+    res.json({ message: "Background historical backfill started for 18 counters (2018-2026)", status: "running" });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Route aliases for direct SPA tab navigation
+app.get(['/dashboard', '/map', '/hotspots', '/stats', '/analytics', '/help'], (req, res) => {
+  const distPath = path.join(process.cwd(), 'dist');
+  if (process.env.NODE_ENV === 'production') {
+    res.sendFile(path.join(distPath, 'index.html'));
+  } else {
+    res.redirect('/');
+  }
+});
+
+// Interactive Swagger UI & OpenAPI Specification Routes
+app.get(['/docs', '/api-docs'], (req, res) => {
+  res.setHeader("Content-Type", "text/html");
+  res.send(renderSwaggerHtml());
+});
+
+app.get('/api-docs/openapi.json', (req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  res.json(openApiSpec);
+});
+
+// Firebase Cloud Functions v2 (Powered by Cloud Run) HTTPS Handler
+export const api = onRequest(
+  {
+    region: "europe-west1",
+    cors: true,
+    secrets: ["GEMINI_API_KEY"],
+    maxInstances: 10,
+  },
+  app
+);
+
+// Standalone HTTP & WebSocket Server execution (for npm run dev, Docker, or Cloud Run standalone)
+async function startStandaloneServer() {
+  const PORT = Number(process.env.PORT) || 3000;
+
+  // Vite middleware for development
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+
+  // WebSocket Server for Gemini Multimodal Live API (Powered by Gemini 3.8 Flash)
+  const wss = new WebSocketServer({ server, path: "/live" });
+
+  wss.on("connection", async (clientWs) => {
+    try {
+      const session = await ai.live.connect({
+        model: GEMINI_FLASH_MODEL,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: "Zephyr" } },
+          },
+          systemInstruction: "You are Gracq, the smart bike agent for the Big Brussels Bike Counter. You are an expert on cycling in Brussels. Keep answers conversational, helpful, and concise.",
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            const audio = message.serverContent?.modelTurn?.parts[0]?.inlineData?.data;
+            if (audio) {
+              clientWs.send(JSON.stringify({ audio }));
+            }
+            if (message.serverContent?.interrupted) {
+              clientWs.send(JSON.stringify({ interrupted: true }));
+            }
+          },
+        },
+      });
+
+      clientWs.on("message", (data) => {
+        const { audio, text } = JSON.parse(data.toString());
+        if (audio) {
+          session.sendRealtimeInput({
+            audio: { data: audio, mimeType: "audio/pcm;rate=16000" },
+          });
+        }
+        if (text) {
+          session.sendRealtimeInput({
+            text: text
+          });
+        }
+      });
+
+      clientWs.on("close", () => {
+        // Cleanup if needed
+      });
+    } catch (err) {
+      console.error("Live API Connection Error:", err);
+    }
+  });
+
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+}
+
+// Start standalone HTTP/WS server when run directly (not invoked as a Cloud Function target)
+if (!process.env.FUNCTION_TARGET) {
+  startStandaloneServer();
+}

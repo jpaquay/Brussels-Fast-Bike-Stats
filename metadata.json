@@ -1,6 +1,11 @@
 {
-  "name": "",
-  "description": "",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "Brussels Fast Bike Stats",
+  "description": "Real-time & historical Brussels Mobility bicycle counter analytics, interactive maps, live weather correlation, OpenAPI 3.0 docs, and Gracq AI cycling assistant (https://fb.netdev.be).",
+  "license": "CC-BY-SA-4.0",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -3,20 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Secure Software Delivery Shield</title>
+    <title>Brussels Fast Bike Stats — Big Bike Counter</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
     <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-F8KE9SGHF2"></script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-PB2Q34BJ5G"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
 
-      gtag('config', 'G-F8KE9SGHF2');
+      gtag('config', 'G-PB2Q34BJ5G');
     </script>
+    <!-- Leaflet CSS for Map Tile & Marker Rendering -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <!-- Google Maps API in netdev-firebase GCP project (Injected via VITE_GOOGLE_MAPS_API_KEY) -->
+    <script src="https://maps.googleapis.com/maps/api/js?key=%VITE_GOOGLE_MAPS_API_KEY%&libraries=places"></script>
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,17 +1,114 @@
 {
-  "hosting": {
-    "target": "netdev-blog",
-    "public": "dist",
-    "ignore": [
-      "firebase.json",
-      "**/.*",
-      "**/node_modules/**"
-    ],
-    "rewrites": [
-      {
-        "source": "**",
-        "destination": "/index.html"
-      }
-    ]
-  }
+  "functions": [
+    {
+      "source": ".",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log"
+      ],
+      "runtime": "nodejs22"
+    }
+  ],
+  "hosting": [
+    {
+      "target": "bbbc",
+      "public": "dist",
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "headers": [
+        {
+          "source": "**",
+          "headers": [
+            {
+              "key": "Strict-Transport-Security",
+              "value": "max-age=31536000; includeSubDomains; preload"
+            },
+            {
+              "key": "X-Content-Type-Options",
+              "value": "nosniff"
+            },
+            {
+              "key": "X-Frame-Options",
+              "value": "DENY"
+            },
+            {
+              "key": "X-XSS-Protection",
+              "value": "1; mode=block"
+            },
+            {
+              "key": "Referrer-Policy",
+              "value": "strict-origin-when-cross-origin"
+            }
+          ]
+        }
+      ],
+      "rewrites": [
+        {
+          "source": "/docs",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/docs/**",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/api-docs/**",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/map",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/hotspots",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/stats",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/analytics",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/help",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/api/**",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/live",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "**",
+          "destination": "/index.html"
+        }
+      ]
+    }
+  ]
 }

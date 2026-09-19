@@ -5,10 +5,11 @@
   "targets": {
     "netdev-firebase": {
       "hosting": {
-        "netdev-blog": [
-          "netdev-blog"
+        "bbbc": [
+          "bigbbc"
         ]
       }
     }
-  }
+  },
+  "etags": {}
 }
