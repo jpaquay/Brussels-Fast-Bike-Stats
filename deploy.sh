@@ -37,8 +37,8 @@ gcloud run deploy ${SERVICE_NAME} \
   --region ${REGION} \
   --platform managed \
   --allow-unauthenticated \
-  --set-env-vars NODE_ENV=production \
-  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
+  --set-env-vars "NODE_ENV=production,GEMINI_MODEL=gemini-3.8-flash,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
+  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest"
 
 gcloud run services add-iam-policy-binding ${SERVICE_NAME} \
   --region ${REGION} \
