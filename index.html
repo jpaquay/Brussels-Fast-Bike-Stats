@@ -16,8 +16,8 @@
     </script>
     <!-- Leaflet CSS for Map Tile & Marker Rendering -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <!-- Google Maps API in netdev-firebase GCP project (Injected via VITE_GOOGLE_MAPS_API_KEY) -->
-    <script src="https://maps.googleapis.com/maps/api/js?key=%VITE_GOOGLE_MAPS_API_KEY%&libraries=places"></script>
+    <!-- Google Maps JS API dynamically bootstrapped from Cloud Run runtime env (/api/maps-loader.js) -->
+    <script src="/api/maps-loader.js"></script>
   </head>
   <body>
     <div id="root"></div>

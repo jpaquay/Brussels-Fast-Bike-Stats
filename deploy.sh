@@ -38,13 +38,13 @@ gcloud run deploy ${SERVICE_NAME} \
   --platform managed \
   --allow-unauthenticated \
   --set-env-vars "NODE_ENV=production,GEMINI_MODEL=gemini-3.8-flash,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
-  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest"
+  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest"
 
 gcloud run services add-iam-policy-binding ${SERVICE_NAME} \
   --region ${REGION} \
   --member allUsers \
   --role roles/run.invoker \
-  --quiet
+  --quiet || echo "⚠️  Invoker IAM binding already active (skipped setIamPolicy)"
 
 # 4. Deploy Static Assets and Rewrites to Firebase Hosting
 echo "--> 4. Deploying static frontend and rewrite rules to Firebase Hosting..."

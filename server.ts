@@ -177,6 +177,20 @@ app.get("/api-docs/openapi.json", (req, res) => {
   res.json(openApiSpec);
 });
 
+// Runtime Google Maps JS Bootstrap Loader (injects GOOGLE_MAPS_API_KEY from Cloud Run runtime env)
+app.get("/api/maps-loader.js", (_req, res) => {
+  const mapsKey = process.env.GOOGLE_MAPS_API_KEY || "";
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  if (!mapsKey) {
+    return res.send("console.warn('[bbbc] GOOGLE_MAPS_API_KEY not set in runtime environment.');");
+  }
+  const scriptUrl = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey)}&libraries=places`;
+  res.send(
+    `(function(){var s=document.createElement('script');s.src=${JSON.stringify(scriptUrl)};s.async=true;document.head.appendChild(s);})();`
+  );
+});
+
 // Helper: Generate with Gemini 3.8 Flash + automatic fallback to gemini-flash-latest / gemini-2.5-flash
 async function generateWithGeminiFlash(contents: any, config: any) {
   try {
