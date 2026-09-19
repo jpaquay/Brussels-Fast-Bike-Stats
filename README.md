@@ -134,7 +134,7 @@ Production deployments are automated via [`deploy.sh`](./deploy.sh), which:
 
 ## 🙏 Credits & Open Data Attributions
 
-**Brussels Fast Bike Stats (`fb.netdev.be`)** is authored and maintained by **Julien Paquay ([@jpaquay](https://github.com/jpaquay))** and stands on the shoulders of Brussels' open mobility ecosystem:
+**Brussels Fast Bike Stats (`fb.netdev.be`)** is authored and maintained by **Jerome CG Paquay ([@jpaquay](https://github.com/jpaquay))** and stands on the shoulders of Brussels' open mobility ecosystem:
 
 - **[Brussels Mobility / Bruxelles Mobilité Open Data](https://data.mobility.brussels/en/info/rt_counting/)** — Real-time and historical bicycle counter API streams (`https://data.mobility.brussels/bike/api/counts/`) published under the Brussels Regional Open Data Licence.
 - **[Bike.brussels](https://bike.brussels/)** — Regional cycling infrastructure portal and mobility initiatives across the Brussels-Capital Region.

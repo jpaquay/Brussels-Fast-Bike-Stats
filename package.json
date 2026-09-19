@@ -9,7 +9,7 @@
     "type": "git",
     "url": "https://github.com/jpaquay/Brussels-Fast-Bike-Stats.git"
   },
-  "author": "Julien Paquay (@jpaquay)",
+  "author": "Jerome CG Paquay (@jpaquay)",
   "type": "module",
   "main": "dist/server.cjs",
   "engines": {
