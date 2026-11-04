@@ -188,12 +188,19 @@ export default function App() {
     setSelectedCounterId(counterId);
     setSelectedCounterMeta(foundMeta);
     setShowDetailsModal(true);
+    if (typeof (window as any).ndTrack === 'function') {
+      (window as any).ndTrack('station_open', { station_id: counterId });
+    }
   };
 
   const handleSendMessage = async (e?: React.FormEvent, forceInput?: string, type: 'text'|'high-think'|'low-latency' = 'text') => {
     if (e) e.preventDefault();
     const text = forceInput || chatInput;
     if (!text.trim()) return;
+
+    if (typeof (window as any).ndTrack === 'function') {
+      (window as any).ndTrack('ai_ask', { chat_mode: chatMode, prompt_type: type });
+    }
 
     setChatInput('');
     setIsLoading(true);
