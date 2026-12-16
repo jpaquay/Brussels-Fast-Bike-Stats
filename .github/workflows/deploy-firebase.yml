@@ -1,0 +1,126 @@
+# ==============================================================================
+# Build, Lint & Keyless OIDC Deploy -> Firebase Hosting (fb.netdev.be / bike.netdev.be)
+# Author: Jerome CG Paquay (@jpaquay)
+# Target Project: netdev-firebase (565491848800) | Target: bbbc -> Site: bigbbc
+# Security Design:
+#   - Pull requests run verify-and-build with contents:read ONLY (zero cloud creds).
+#   - Production deploys run ONLY on push to main (or manual dispatch) via
+#     keyless Workload Identity Federation (zero static SA keys / Firebase tokens).
+#   - Explicitly deploys --only hosting:bbbc (maps to site 'bigbbc'; NEVER bare hosting).
+# ==============================================================================
+
+name: Build & Deploy Firebase Hosting (fb.netdev.be)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-deploy-bbbc-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FIREBASE_PROJECT: netdev-firebase
+  FIREBASE_TARGET: bbbc
+
+jobs:
+  verify-and-build:
+    name: Typecheck, Build & Multisite Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Verify Firebase multisite target configuration
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, sys
+          rc = json.load(open(".firebaserc", encoding="utf-8"))
+          fb = json.load(open("firebase.json", encoding="utf-8"))
+          proj = rc.get("projects", {}).get("default")
+          if proj != "netdev-firebase":
+              sys.exit(f"Expected default project 'netdev-firebase', got {proj!r}")
+          sites = rc.get("targets", {}).get("netdev-firebase", {}).get("hosting", {}).get("bbbc", [])
+          if "bigbbc" not in sites:
+              sys.exit(f"Expected target 'bbbc' -> site 'bigbbc', got {sites!r}")
+          hosting = fb.get("hosting", [])
+          entries = hosting if isinstance(hosting, list) else [hosting]
+          targets = [e.get("target") for e in entries if isinstance(e, dict)]
+          if "bbbc" not in targets:
+              sys.exit(f"Expected firebase.json hosting target 'bbbc', got {targets!r}")
+          print("OK: .firebaserc & firebase.json verified for netdev-firebase / bbbc -> bigbbc")
+          PY
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Build production bundle
+        run: |
+          set -euo pipefail
+          npm run build
+          test -f dist/index.html
+
+  deploy-hosting:
+    name: Deploy bbbc (bigbbc) via Keyless WIF
+    needs: verify-and-build
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies & build
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Authenticate to Google Cloud via Keyless WIF
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Deploy scoped Firebase Hosting target (bbbc -> bigbbc)
+        run: |
+          set -euo pipefail
+          npx --yes firebase-tools@15 deploy \
+            --only "hosting:${FIREBASE_TARGET}" \
+            --project "${FIREBASE_PROJECT}" \
+            --non-interactive \
+            --message "${GITHUB_SHA:0:8} via GitHub Actions OIDC"
