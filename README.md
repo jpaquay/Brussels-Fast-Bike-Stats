@@ -1,0 +1,163 @@
+# 🚴 Brussels Fast Bike Stats (`fb.netdev.be`)
+
+[![Live Portal](https://img.shields.io/badge/Live_Portal-fb.netdev.be-10b981?style=for-the-badge&logo=googlechrome&logoColor=white)](https://fb.netdev.be)
+[![OpenAPI Docs](https://img.shields.io/badge/Swagger_OpenAPI_3.0-%2Fdocs-0284c7?style=for-the-badge&logo=swagger&logoColor=white)](https://fb.netdev.be/docs)
+[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-ef9421?style=for-the-badge&logo=creativecommons&logoColor=white)](./LICENSE.md)
+[![Powered by Gemini](https://img.shields.io/badge/AI_Engine-Gemini_Flash_%2B_Live_API-8b5cf6?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev/)
+[![Cloud Infrastructure](https://img.shields.io/badge/Infra-Firebase_Hosting_%2B_Cloud_Run-f59e0b?style=for-the-badge&logo=googlecloud&logoColor=white)](https://cloud.google.com/run)
+
+**Brussels Fast Bike Stats** (also known as **Brussels Big Bike Counter**, hosted at **[https://fb.netdev.be](https://fb.netdev.be)**) is a real-time and multi-year bicycle mobility telemetry, weather correlation, and AI analytics platform for the **18 official Brussels Mobility counting stations** across the Brussels-Capital Region.
+
+---
+
+## ✨ Core Capabilities
+
+1. **Live Telemetry & Brussels Weather Correlation (`/dashboard`)**
+   - Real-time cumulative bicycle counts across all **18 Brussels Mobility totems** with optional 10-second live streaming toggle (defaults to FinOps-friendly on-demand mode).
+   - Live meteorological integration via **Open-Meteo** (`50.8503°N, 4.3517°E`) computing real-time temperature, apparent temperature, precipitation, wind speed, cloud cover, and empirical cycling volume impact (`+32%` clear warm days vs `-18%` wet tracks vs `-15%` extreme heatwaves `>37°C`).
+2. **Interactive Station Map & High-Resolution Photo Drawer (`/map`, `/hotspots`)**
+   - Interactive Leaflet & Google Maps visualization of all 18 counting totems with live counts, district tags, average speed metrics, peak hour windows, peak daily records, and high-resolution WebP street-level photography.
+   - Seamless in-drawer counter switcher and direct Google Maps Street View / navigation deep links.
+3. **Multi-Year Season Analytics (2019–2026) & Heatwave Simulator (`/analytics`, `/stats`)**
+   - Reconciled multi-year monthly and annual volume curves from **2019 (3.13M)** through **2025 (13.45M)** and the **2026 season trajectory (13.51M full-year run-rate)**.
+   - Station Isolator for side-by-side station comparisons and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
+4. **Interactive OpenAPI 3.0 Swagger Explorer (`/docs`, `/api-docs/openapi.json`)**
+   - Embedded dark/light-aware **Swagger UI 5.11** allowing developers and researchers to test live endpoints and download the full OpenAPI 3.0 specification.
+5. **Gracq AI Cycling Assistant & Multimodal Live Voice (`/live`)**
+   - Conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW` for sub-second responses) with Google Maps grounding (`/api/maps-chat`), image generation (`/api/image`), and real-time bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live`).
+
+---
+
+## 🏗️ System Architecture & FinOps Surge Protection
+
+```mermaid
+flowchart LR
+    Browser["Cyclist / Researcher Browser"] -->|"HTTPS"| Hosting["Firebase Hosting CDN (fb.netdev.be / bigbbc.web.app)"]
+    Hosting -->|"Static Assets (/dist)"| SPA["React 19 + Tailwind v4 + Leaflet + Recharts"]
+    Hosting -->|"API Rewrites (/api/**, /docs, /live)"| CloudRun["Cloud Run: bbbc-backend (europe-west1, Node 22)"]
+
+    subgraph "Multi-Layer Security & FinOps Shield (server.ts)"
+        CloudRun --> OriginCheck["Origin & Host Guard"]
+        OriginCheck --> RateLimit["Sliding-Window Rate Limiter (120/min API, 6/min LLM)"]
+        RateLimit --> EcoShield["Gracq Eco-Shield (30 req/day/IP, 350 req/day Global Cap)"]
+        EcoShield --> DedupCache["30-Min Prompt Deduplication Cache"]
+    end
+
+    subgraph "4-Tier Resilient Storage Engine (historyStorage.ts)"
+        CloudRun --> MemCache["Tier 1: In-Memory SWR Cache (10s Live / 6h Aggregated)"]
+        MemCache --> DiskCache["Tier 2: Local Container Disk (/data/history/*.json)"]
+        DiskCache --> GCS["Tier 3: Cloud Storage (gs://${GCS_HISTORY_BUCKET})"]
+        GCS --> Upstream["Tier 4: Brussels Mobility API (3s Timeout) + Synthetic Fallback"]
+    end
+
+    DedupCache --> Gemini["Gemini Flash + Multimodal Live API"]
+    CloudRun --> Weather["Open-Meteo Brussels Weather API"]
+```
+
+> 📖 **Deep-Dive Engineering & Security Review**: See **[docs/ARCHITECTURE_REVIEW.md](./docs/ARCHITECTURE_REVIEW.md)** for the full architecture audit, security findings matrix (`SEC-01` through `SEC-04`), and FinOps cost model.
+
+---
+
+## 📍 Directory of the 18 Brussels Mobility Bike Counter Stations
+
+| Station ID | Street Location | District / Municipality | Coordinates | Avg Speed | Peak Hour Record | Peak Day Record |
+| :--- | :--- | :--- | :--- | :---: | :--- | :--- |
+| **`CB1101`** | Avenue des Arts 26 (Inner Ring Cycle Highway) | Brussels-City (1000) | `50.8467, 4.3685` | 18.4 km/h | 540 bikes/h (08:30) | 4,890 bikes |
+| **`CB1142`** | Rue de la Loi 130 (European Quarter Track) | European Quarter (1000) | `50.8436, 4.3792` | 19.2 km/h | 610 bikes/h (08:45) | 5,210 bikes |
+| **`CB1143`** | Rue de la Loi 145 (Schuman Direction) | Schuman (1000) | `50.8430, 4.3820` | 17.8 km/h | 490 bikes/h (17:30) | 4,450 bikes |
+| **`CB2105`** | Boulevard Poincaré 75 (Gare du Midi Link) | Anderlecht / Midi (1070) | `50.8402, 4.3361` | 16.5 km/h | 430 bikes/h (17:15) | 3,920 bikes |
+| **`CAT17`** | Quai de Veeweyde 11 (Canal Cycle Express) | Anderlecht Canal (1070) | `50.8320, 4.3050` | 21.3 km/h | 380 bikes/h (18:00) | 3,150 bikes |
+| **`CB02411`** | Chaussée de Vilvorde (North Industrial Track) | Laeken / North (1020) | `50.8870, 4.3710` | 22.1 km/h | 310 bikes/h (07:45) | 2,680 bikes |
+| **`CB1599`** | Avenue Franklin Roosevelt 48 (ULB Campus) | Ixelles Campus (1050) | `50.8120, 4.3810` | 18.9 km/h | 410 bikes/h (09:00) | 3,450 bikes |
+| **`CB1699`** | Avenue Franklin Roosevelt 19 (Bois de la Cambre) | Bois de la Cambre (1050) | `50.8160, 4.3750` | 19.7 km/h | 460 bikes/h (17:45) | 3,890 bikes |
+| **`CEE016`** | Avenue Général Jacques 210 (Ixelles Ring) | Ixelles Ring (1050) | `50.8240, 4.3850` | 17.4 km/h | 520 bikes/h (08:30) | 4,100 bikes |
+| **`CEK049`** | Boulevard Général Jacques VUB (Etterbeek Hub) | VUB / Etterbeek (1050) | `50.8210, 4.3910` | 18.1 km/h | 580 bikes/h (08:50) | 4,620 bikes |
+| **`CEK18`** | Avenue de Tervueren 28 (Cinquantenaire) | Etterbeek (1040) | `50.8400, 4.3980` | 20.4 km/h | 490 bikes/h (18:10) | 4,050 bikes |
+| **`CEK31`** | Avenue des Nerviens 135 (Jourdan Link) | Etterbeek / EU (1040) | `50.8380, 4.3880` | 17.9 km/h | 390 bikes/h (08:40) | 3,320 bikes |
+| **`CEV011`** | Avenue Léopold III (NATO Highway) | Evere / NATO (1140) | `50.8710, 4.4090` | 21.8 km/h | 330 bikes/h (08:15) | 2,890 bikes |
+| **`CJE181`** | Avenue de l'Exposition (Jette Highway) | Jette (1090) | `50.8860, 4.3290` | 19.1 km/h | 290 bikes/h (17:30) | 2,510 bikes |
+| **`CJM90`** | Quai des Charbonnages 8 (Molenbeek Canal) | Molenbeek (1080) | `50.8520, 4.3410` | 18.6 km/h | 570 bikes/h (08:35) | 4,780 bikes |
+| **`CLW239`** | Boulevard de la Woluwe 34 (Woluwe Shopping) | Woluwe-St-Lambert (1200) | `50.8490, 4.4390` | 20.8 km/h | 270 bikes/h (18:00) | 2,240 bikes |
+| **`COM205`** | Boulevard du Souverain 213 (Sonian Forest) | Auderghem (1160) | `50.8140, 4.4280` | 21.5 km/h | 340 bikes/h (17:45) | 2,950 bikes |
+| **`CVT387`** | Rue de Hal 164 (Forest Connector) | Forest (1190) | `50.8010, 4.3180` | 17.2 km/h | 260 bikes/h (08:20) | 2,180 bikes |
+
+---
+
+## 🔌 REST & WebSocket API Reference
+
+| Method | Endpoint | Caching / Rate Limit | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/bike-data` | 10s in-memory cache + 1 daily GCS snapshot | Live counter telemetry (`hour_cnt`, `day_cnt`, `year_cnt`) across all active stations. |
+| `GET` | `/api/bike-devices` | Process-lifetime cache | GeoJSON FeatureCollection of all Brussels Mobility bicycle counting devices. |
+| `GET` | `/api/bike-history` | 1-hour in-memory cache | Raw historical summary proxy from `data.mobility.brussels`. |
+| `GET` | `/api/aggregated-stats` | 6-hour SWR + CDN `s-maxage=3600` | Reconciled multi-year (2019–2026) monthly & annual series + live YTD totals. |
+| `GET` | `/api/bike-history-query` | Disk + GCS + CDN `s-maxage=1800` | Station-specific daily history (`?featureID=CB1101&startDate=YYYYMMDD&endDate=YYYYMMDD`). |
+| `GET` | `/api/weather` | Live fetch with deterministic fallback | Real-time Brussels weather (Open-Meteo) + computed cycling volume impact (`%`). |
+| `POST` | `/api/chat` | 6 req/min + 30/day/IP + 30m dedup cache | Gracq AI conversational cycling assistant (Gemini Flash, `ThinkingLevel.LOW`). |
+| `POST` | `/api/maps-chat` | 6 req/min + 30/day/IP + 30m dedup cache | Gemini Flash grounded with Google Maps tools. |
+| `POST` | `/api/stats-analysis` | 6 req/min + 30/day/IP + 30m dedup cache | Automated AI commentary on station or seasonal counter datasets. |
+| `POST` | `/api/image` | 6 req/min + 30/day/IP | Cycling visual synthesis via Gemini image generation. |
+| `GET` | `/api/admin/backfill` | Protected via `X-Admin-Token` header | Triggers background historical GCS backfill across all 18 counters (2018–2026). |
+| `GET` | `/docs` & `/api-docs/openapi.json` | Public | Interactive Swagger UI & raw OpenAPI 3.0 JSON specification. |
+| `WS` | `wss://fb.netdev.be/live` | WebSocket | Bidirectional real-time voice streaming via Gemini Multimodal Live API (`Zephyr` voice). |
+
+---
+
+## 🚀 Local Development & Cloud Deployment
+
+### 1. Local Development
+```bash
+# Install dependencies (Node.js 22+)
+npm install
+
+# Configure environment variables (see .env.example)
+cp .env.example .env.local
+
+# Run TypeScript type check
+npm run lint
+
+# Launch Express API + Vite HMR + WebSocket server on http://localhost:3000
+npm run dev
+```
+
+### 2. Production Deployment (`${FIREBASE_PROJECT_ID}` / `europe-west1`)
+Production deployments are automated via [`deploy.sh`](./deploy.sh), which:
+1. Runs `npm run lint` and builds both the Vite SPA bundle (`dist/`) and the esbuild Node 22 CJS server bundle (`dist/server.cjs`).
+2. Builds and deploys the container image to **Google Cloud Run** (`bbbc-backend` in `europe-west1`) with secrets mounted from **Google Cloud Secret Manager** (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
+3. Deploys static assets and CDN rewrites to **Firebase Hosting** target `bbbc` (`https://bigbbc.web.app` / custom domain **`https://fb.netdev.be`**).
+
+```bash
+FIREBASE_PROJECT_ID="your-firebase-project-id" ./deploy.sh
+```
+
+---
+
+## 🙏 Credits & Open Data Attributions
+
+**Brussels Fast Bike Stats (`fb.netdev.be`)** is authored and maintained by **Jerome CG Paquay ([@jpaquay](https://github.com/jpaquay))** and stands on the shoulders of Brussels' open mobility ecosystem:
+
+- **[Brussels Mobility / Bruxelles Mobilité Open Data](https://data.mobility.brussels/en/info/rt_counting/)** — Real-time and historical bicycle counter API streams (`https://data.mobility.brussels/bike/api/counts/`) published under the Brussels Regional Open Data Licence.
+- **[Bike.brussels](https://bike.brussels/)** — Regional cycling infrastructure portal and mobility initiatives across the Brussels-Capital Region.
+- **[Ben Baudart — Brussels Bike Counters (`johndoe.be/lab/bbc/`)](https://johndoe.be/lab/bbc/)** — Field documentation, station reference mapping, and original counter photography inspiration.
+- **[GRACQ — Les Cyclistes Quotidiens](https://www.gracq.org/)** — Inspiration for the **Gracq AI** everyday cyclist persona advocating for safe, joyful cycling in Brussels and Wallonia.
+- **[Open-Meteo Weather API](https://open-meteo.com/)** — Free, open-source high-resolution meteorological forecasts for Brussels (`50.8503°N, 4.3517°E`).
+- **Google Cloud & Google Gemini** — Powered by **Gemini Flash**, **Gemini Multimodal Live API**, **Google Maps Platform**, **Firebase Hosting**, **Cloud Run**, and **Google Cloud Storage**.
+
+---
+
+## 📜 License (`CC BY-NC-SA 4.0`)
+
+This project, its documentation, curated station metadata, and visual assets are licensed under the **[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (`CC BY-NC-SA 4.0`)](./LICENSE.md)**.
+
+You are free to **Share** (copy and redistribute) and **Adapt** (remix, transform, and build upon) this work for any purpose, even commercially, provided you give appropriate credit (**Attribution**) and distribute your contributions under the same license (**ShareAlike**). See [`LICENSE`](./LICENSE.md) for the full legal text.
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please read **[CONTRIBUTING.md](./CONTRIBUTING.md)** for instructions on setting up your local environment, adding new Brussels Mobility counting stations, respecting our FinOps and Zero-Hardcoded-Secrets guardrails, and submitting pull requests under `CC BY-NC-SA 4.0`.
+
+<!-- BEGIN_FOOTER -->
+---
+*Built with ❤️ by the Agentic Platform Team at ⚡[web3.netdev.be](https://web3.netdev.be/)⚡*
+<!-- END_FOOTER -->

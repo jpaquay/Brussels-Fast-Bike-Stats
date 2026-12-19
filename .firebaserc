@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "default": "${FIREBASE_PROJECT_ID:-your-firebase-project-id}"
+  },
+  "targets": {
+    "${FIREBASE_PROJECT_ID:-your-firebase-project-id}": {
+      "hosting": {
+        "bbbc": [
+          "bigbbc"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

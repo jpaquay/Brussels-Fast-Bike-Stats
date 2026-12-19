@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --color-background: #05070A;
+}
+
+@layer base {
+  html, body, #root {
+    margin: 0;
+    height: 100%;
+    width: 100%;
+  }
+  #root {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  body {
+    @apply bg-background text-slate-100 font-sans overflow-hidden;
+  }
+}
