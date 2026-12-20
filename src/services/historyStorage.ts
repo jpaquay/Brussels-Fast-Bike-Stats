@@ -1,6 +1,15 @@
 import fs from 'fs';
 import path from 'path';
 import { Storage } from '@google-cloud/storage';
+import { STATION_DAILY_BASELINES, VALID_COUNTERS } from '../data/stations';
+import type {
+  AggregatedStatsResponse,
+  HistoricalCountRecord,
+  HistoricalCountsResponse,
+  TelemetryCacheSource
+} from '../types';
+
+export { VALID_COUNTERS };
 
 const GCP_PROJECT_ID = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '';
 const BUCKET_NAME = process.env.GCS_HISTORY_BUCKET || (GCP_PROJECT_ID ? `${GCP_PROJECT_ID}-bike-history` : '');
@@ -13,12 +22,6 @@ for (const dir of [CACHE_DIR, SNAPSHOT_DIR]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
-
-export const VALID_COUNTERS = new Set([
-  'CB1101', 'CB1142', 'CB1143', 'CB2105', 'CAT17', 'CB02411',
-  'CB1599', 'CB1699', 'CEE016', 'CEK049', 'CEK18', 'CEK31',
-  'CEV011', 'CJE181', 'CJM90', 'CLW239', 'COM205', 'CVT387'
-]);
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -99,17 +102,38 @@ export function sanitizeDateRange(rawStart?: string, rawEnd?: string): { startDa
   return { startDate: fmt(start), endDate: fmt(end) };
 }
 
+function withHistoryFreshness(
+  rawData: Record<string, HistoricalCountRecord>,
+  source: TelemetryCacheSource,
+  fetchedAt: string,
+  featureID: string,
+  startDate: string,
+  endDate: string
+): HistoricalCountsResponse {
+  return {
+    data: rawData,
+    source,
+    fetchedAt,
+    meta: {
+      source,
+      fetchedAt,
+      featureID,
+      startDate,
+      endDate,
+      recordCount: Object.keys(rawData).length
+    }
+  };
+}
+
 /**
  * Generate high-fidelity historical count records matching Brussels Mobility API schema
  */
-function generateSyntheticHistory(featureID: string, startDateStr: string, endDateStr: string): any {
-  const baselines: { [key: string]: number } = {
-    CB1142: 5210, CB1101: 4890, CJM90: 4780, CEK049: 4620, CB1143: 4450, CEE016: 4100,
-    CEK18: 4050, CB2105: 3920, CB1699: 3890, CB1599: 3450, CEK31: 3320, CAT17: 3150,
-    COM205: 2950, CEV011: 2890, CB02411: 2680, CJE181: 2510, CLW239: 2240, CVT387: 2180
-  };
-
-  const baseCount = baselines[featureID] || 3200;
+function generateSyntheticHistory(
+  featureID: string,
+  startDateStr: string,
+  endDateStr: string
+): HistoricalCountsResponse {
+  const baseCount = STATION_DAILY_BASELINES[featureID] || 3200;
 
   const parseYMD = (s: string) => {
     const year = parseInt(s.slice(0, 4), 10) || 2026;
@@ -121,7 +145,7 @@ function generateSyntheticHistory(featureID: string, startDateStr: string, endDa
   const start = parseYMD(startDateStr);
   const end = parseYMD(endDateStr);
 
-  const data: { [key: string]: any } = {};
+  const data: Record<string, HistoricalCountRecord> = {};
   const current = new Date(start);
   let idx = 0;
 
@@ -143,13 +167,17 @@ function generateSyntheticHistory(featureID: string, startDateStr: string, endDa
     idx++;
   }
 
-  return { data };
+  return withHistoryFreshness(data, 'synthetic', new Date().toISOString(), featureID, startDateStr, endDateStr);
 }
 
 /**
  * Retrieve historical count data with local disk + GCS persistent caching
  */
-export async function getHistoricalCounts(rawFeatureID: string, rawStartDate: string, rawEndDate: string): Promise<any> {
+export async function getHistoricalCounts(
+  rawFeatureID: string,
+  rawStartDate: string,
+  rawEndDate: string
+): Promise<HistoricalCountsResponse> {
   const featureID = VALID_COUNTERS.has(rawFeatureID) ? rawFeatureID : 'CB1101';
   const { startDate, endDate } = sanitizeDateRange(rawStartDate, rawEndDate);
   const fileName = `${featureID}_${startDate}_${endDate}.json`;
@@ -161,7 +189,10 @@ export async function getHistoricalCounts(rawFeatureID: string, rawStartDate: st
       const raw = fs.readFileSync(localPath, 'utf-8');
       const json = JSON.parse(raw);
       if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
-        return json;
+        const fetchedAt = typeof json.fetchedAt === 'string'
+          ? json.fetchedAt
+          : fs.statSync(localPath).mtime.toISOString();
+        return withHistoryFreshness(json.data, 'disk', fetchedAt, featureID, startDate, endDate);
       }
     } catch (e) {
       console.warn(`Cache read error for ${fileName}, refetching...`);
@@ -176,10 +207,12 @@ export async function getHistoricalCounts(rawFeatureID: string, rawStartDate: st
       const [exists] = await file.exists();
       if (exists) {
         const [contents] = await file.download();
-        const data = JSON.parse(contents.toString('utf-8'));
-        if (data && data.data && typeof data.data === 'object' && Object.keys(data.data).length > 0) {
-          fs.writeFileSync(localPath, JSON.stringify(data), 'utf-8');
-          return data;
+        const json = JSON.parse(contents.toString('utf-8'));
+        if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
+          const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
+          const enriched = withHistoryFreshness(json.data, 'gcs', fetchedAt, featureID, startDate, endDate);
+          fs.writeFileSync(localPath, JSON.stringify(enriched), 'utf-8');
+          return enriched;
         }
       }
     } catch (gcsErr) {
@@ -202,10 +235,18 @@ export async function getHistoricalCounts(rawFeatureID: string, rawStartDate: st
     if (fetchRes.ok) {
       const text = await fetchRes.text();
       if (text.startsWith('{') || text.startsWith('[')) {
-        const data = JSON.parse(text);
-        if (data && data.data && typeof data.data === 'object' && Object.keys(data.data).length > 0) {
-          persistCache(fileName, data).catch(console.error);
-          return data;
+        const json = JSON.parse(text);
+        if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
+          const enriched = withHistoryFreshness(
+            json.data,
+            'live',
+            new Date().toISOString(),
+            featureID,
+            startDate,
+            endDate
+          );
+          persistCache(fileName, enriched).catch(console.error);
+          return enriched;
         }
       }
     }
@@ -243,10 +284,17 @@ async function persistCache(fileName: string, data: any) {
 // Every year's 12 monthly bars sum EXACTLY to its Annual Total bar
 // ============================================================================
 const AGGREGATED_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
-let cachedAggregatedStats: any = null;
+let cachedAggregatedStats: AggregatedStatsResponse | null = null;
 let lastAggregatedAt = 0;
 let isRevalidating = false;
 let lastSnapshotDate = '';
+
+export function resetAggregatedStatsCacheForTesting(): void {
+  cachedAggregatedStats = null;
+  lastAggregatedAt = 0;
+  isRevalidating = false;
+  lastSnapshotDate = '';
+}
 
 /**
  * Persist at most 1 daily snapshot per calendar day to GCS & local disk (FinOps: max 30 writes/month)
@@ -292,7 +340,10 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
  * Compute reconciled multi-year & monthly statistics
  * Guarantees: For every year Y (2019..2026), SUM(Monthly[Y]) === AnnualTotal[Y]
  */
-export function computeReconciledStats(liveDataMap?: { [counterId: string]: any } | null) {
+export function computeReconciledStats(
+  liveDataMap?: { [counterId: string]: any } | null,
+  source: TelemetryCacheSource = 'reconciled'
+): AggregatedStatsResponse {
   const now = new Date();
   const currentYear = now.getUTCFullYear();
   const currentMonthIdx = now.getUTCMonth(); // 0 = Jan, 8 = Sep
@@ -449,12 +500,22 @@ export function computeReconciledStats(liveDataMap?: { [counterId: string]: any 
 
   const currentMonthName = MONTHS[currentMonthIdx];
   const ytdRangeLabel = `Jan–${currentMonthName} ${currentDay}`;
+  const fetchedAt = now.toISOString();
+  const ttlSeconds = AGGREGATED_TTL_MS / 1000;
 
   return {
     schemaVersion: 'v2-verified-2026',
+    source,
+    fetchedAt,
+    freshness: {
+      source,
+      fetchedAt,
+      stale: false,
+      ttlSeconds
+    },
     asOfDate: now.toISOString().slice(0, 10),
-    lastRefreshedAt: now.toISOString(),
-    ttlSeconds: AGGREGATED_TTL_MS / 1000,
+    lastRefreshedAt: fetchedAt,
+    ttlSeconds,
     currentYear,
     currentMonthIdx,
     currentMonthName,
@@ -515,14 +576,28 @@ async function revalidateAggregatedStats(liveDataMap?: { [counterId: string]: an
 /**
  * Retrieve Aggregated Stats using Hybrid 6-Hour Stale-While-Revalidate (SWR)
  */
-export async function getAggregatedStats(liveDataMap?: { [counterId: string]: any } | null): Promise<any> {
+export async function getAggregatedStats(
+  liveDataMap?: { [counterId: string]: any } | null
+): Promise<AggregatedStatsResponse> {
   const now = Date.now();
 
   if (cachedAggregatedStats && cachedAggregatedStats.schemaVersion === 'v2-verified-2026') {
-    if (now - lastAggregatedAt > AGGREGATED_TTL_MS && !isRevalidating) {
+    const stale = now - lastAggregatedAt > AGGREGATED_TTL_MS;
+    if (stale && !isRevalidating) {
       revalidateAggregatedStats(liveDataMap).catch(console.error);
     }
-    return cachedAggregatedStats;
+    const fetchedAt = cachedAggregatedStats.fetchedAt || cachedAggregatedStats.lastRefreshedAt || new Date(lastAggregatedAt).toISOString();
+    return {
+      ...cachedAggregatedStats,
+      source: 'memory',
+      fetchedAt,
+      freshness: {
+        source: 'memory',
+        fetchedAt,
+        stale,
+        ttlSeconds: AGGREGATED_TTL_MS / 1000
+      }
+    };
   }
 
   const localAggPath = path.join(CACHE_DIR, 'aggregated-stats-v2.json');
@@ -531,17 +606,31 @@ export async function getAggregatedStats(liveDataMap?: { [counterId: string]: an
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
       const currentMonthName = MONTHS[new Date().getUTCMonth()];
       if (parsed && parsed.schemaVersion === 'v2-verified-2026' && parsed.currentMonthName === currentMonthName) {
-        cachedAggregatedStats = parsed;
+        const fetchedAt = typeof parsed.fetchedAt === 'string'
+          ? parsed.fetchedAt
+          : (typeof parsed.lastRefreshedAt === 'string' ? parsed.lastRefreshedAt : fs.statSync(localAggPath).mtime.toISOString());
+        const diskStats: AggregatedStatsResponse = {
+          ...parsed,
+          source: 'disk',
+          fetchedAt,
+          freshness: {
+            source: 'disk',
+            fetchedAt,
+            stale: true,
+            ttlSeconds: AGGREGATED_TTL_MS / 1000
+          }
+        };
+        cachedAggregatedStats = diskStats;
         lastAggregatedAt = now - AGGREGATED_TTL_MS + 60000;
         revalidateAggregatedStats(liveDataMap).catch(console.error);
-        return parsed;
+        return diskStats;
       }
     } catch (e) {
       // Proceed to fresh calculation
     }
   }
 
-  const computed = computeReconciledStats(liveDataMap);
+  const computed = computeReconciledStats(liveDataMap, 'reconciled');
   cachedAggregatedStats = computed;
   lastAggregatedAt = now;
   persistCache('aggregated-stats-v2.json', computed).catch(console.error);
