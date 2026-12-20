@@ -1,0 +1,739 @@
+/**
+ * Brussels Smart Rideability Weather Engine
+ *
+ * Enhances Open-Meteo (50.8503, 4.3517) with current + 24h hourly forecast,
+ * 10-minute Stale-While-Revalidate (SWR) caching, deterministic offline fallback,
+ * Brussels Rideability Score (0-100), Best 2-Hour Ride Window Today, and
+ * actionable cyclist gear tips.
+ */
+
+export type RideabilityTier = "Optimal" | "Good" | "Breezy/Damp" | "Challenging";
+
+export type WeatherDataSource = "live" | "cache" | "stale-cache" | "fallback";
+
+export interface RideabilityInput {
+  temperature: number;
+  precipitation: number;
+  precipitationProbability?: number;
+  windSpeed: number;
+  windGusts?: number;
+  weatherCode?: number;
+  isDay?: boolean;
+}
+
+export interface HourlyForecastPoint {
+  time: string;
+  temperature: number;
+  precipitationProbability: number;
+  precipitation: number;
+  windSpeed: number;
+  windGusts: number;
+  weatherCode: number;
+  isDay: boolean;
+  rideabilityScore: number;
+  rideabilityTier: RideabilityTier;
+}
+
+export interface BestRideWindow {
+  startTime: string;
+  endTime: string;
+  startLabel: string;
+  endLabel: string;
+  score: number;
+  tier: RideabilityTier;
+  avgTemperature: number;
+  maxPrecipitationProbability: number;
+  maxWindGusts: number;
+  summary: string;
+}
+
+export interface BrusselsWeatherReport {
+  city: string;
+  temperature: number;
+  apparentTemperature: number;
+  humidity: number;
+  windSpeed: number;
+  windGusts: number;
+  rain: number;
+  precipitation: number;
+  cloudCover: number;
+  weatherCode: number;
+  isDay: boolean;
+  condition: string;
+  impactPct: string;
+  rideabilityScore: number;
+  rideabilityTier: RideabilityTier;
+  bestRideWindow: BestRideWindow | null;
+  gearTips: string[];
+  hourly: HourlyForecastPoint[];
+  updatedAt: string;
+  source: WeatherDataSource;
+  stale: boolean;
+}
+
+export interface WeatherCacheStatus {
+  warm: boolean;
+  stale: boolean;
+  ageSeconds: number | null;
+  source: WeatherDataSource | "cold";
+}
+
+export interface WeatherEngineOptions {
+  fetchFn?: typeof fetch;
+  nowFn?: () => number;
+  forceRefresh?: boolean;
+}
+
+export const BRUSSELS_LAT = 50.8503;
+export const BRUSSELS_LNG = 4.3517;
+export const WEATHER_CACHE_TTL_MS = 10 * 60_000; // 10-minute SWR cache
+export const WEATHER_FETCH_TIMEOUT_MS = 8_000;
+
+export const OPEN_METEO_BRUSSELS_URL =
+  `https://api.open-meteo.com/v1/forecast?latitude=${BRUSSELS_LAT}&longitude=${BRUSSELS_LNG}` +
+  `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m` +
+  `&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,weather_code,is_day` +
+  `&forecast_hours=24&timezone=Europe%2FBrussels`;
+
+// WMO weather code groupings
+const THUNDERSTORM_CODES = new Set([95, 96, 99]);
+const SNOW_ICE_CODES = new Set([56, 57, 66, 67, 71, 73, 75, 77, 85, 86]);
+const FOG_CODES = new Set([45, 48]);
+const RAIN_CODES = new Set([51, 53, 55, 61, 63, 65, 80, 81, 82]);
+
+let cachedReport: BrusselsWeatherReport | null = null;
+let cachedAt = 0;
+let inFlightRevalidation: Promise<BrusselsWeatherReport> | null = null;
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function toFiniteNumber(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Map a 0-100 Rideability Score to its rating tier.
+ */
+export function getRideabilityTier(score: number): RideabilityTier {
+  if (score >= 80) return "Optimal";
+  if (score >= 60) return "Good";
+  if (score >= 40) return "Breezy/Damp";
+  return "Challenging";
+}
+
+/**
+ * Compute the Brussels Rideability Score (0-100) from current or hourly weather metrics.
+ */
+export function computeRideabilityScore(input: RideabilityInput): {
+  score: number;
+  tier: RideabilityTier;
+} {
+  let score = 100;
+
+  const temp = input.temperature;
+  const precip = Math.max(0, input.precipitation);
+  const precipProb = clamp(input.precipitationProbability ?? 0, 0, 100);
+  const wind = Math.max(0, input.windSpeed);
+  const gusts = Math.max(wind, input.windGusts ?? wind);
+  const code = input.weatherCode ?? 0;
+  const isDay = input.isDay ?? true;
+
+  // Temperature comfort curve (ideal: 12°C - 24°C)
+  if (temp < 12) {
+    let coldPenalty = Math.min(30, (12 - temp) * 2.2);
+    if (temp <= 2) coldPenalty += 8; // black ice risk on Brussels cobblestones/bridges
+    score -= coldPenalty;
+  } else if (temp > 24) {
+    let heatPenalty =
+      temp <= 28
+        ? (temp - 24) * 1.5
+        : 6 + (temp - 28) * 3.0;
+    if (temp > 35) heatPenalty += 10;
+    score -= Math.min(35, heatPenalty);
+  }
+
+  // Active precipitation penalty
+  if (precip > 5.0) {
+    score -= 55;
+  } else if (precip > 2.5) {
+    score -= 42;
+  } else if (precip > 0.5) {
+    score -= 28;
+  } else if (precip > 0.05) {
+    score -= 12;
+  }
+
+  // Forecast rain probability penalty when not already actively raining heavily
+  if (precip <= 0.2 && precipProb > 40) {
+    score -= ((precipProb - 40) / 60) * 18;
+  }
+
+  // Sustained wind & crosswind gusts penalty (Brussels Canal & Petite Ceinture)
+  if (wind > 15) {
+    score -= Math.min(25, (wind - 15) * 0.9);
+  }
+  if (gusts > 25) {
+    score -= Math.min(20, (gusts - 25) * 0.7);
+  }
+
+  // Severe WMO weather codes
+  if (THUNDERSTORM_CODES.has(code)) {
+    score -= 35;
+  } else if (SNOW_ICE_CODES.has(code)) {
+    score -= 30;
+  } else if (FOG_CODES.has(code)) {
+    score -= 12;
+  }
+
+  // Night visibility adjustment
+  if (!isDay) {
+    score -= 5;
+  }
+
+  const finalScore = Math.round(clamp(score, 0, 100));
+  return {
+    score: finalScore,
+    tier: getRideabilityTier(finalScore),
+  };
+}
+
+function extractHourLabel(isoTime: string): string {
+  const match = /T(\d{2}:\d{2})/.exec(isoTime);
+  return match ? match[1] : isoTime;
+}
+
+function addHoursToIsoLabel(isoTime: string, hoursToAdd: number): { iso: string; label: string } {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(isoTime);
+  if (match) {
+    const [, datePart, hhStr, mmStr] = match;
+    const baseMs = Date.parse(`${datePart}T${hhStr}:${mmStr}:00Z`);
+    if (Number.isFinite(baseMs)) {
+      const next = new Date(baseMs + hoursToAdd * 3_600_000);
+      const y = next.getUTCFullYear();
+      const m = String(next.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(next.getUTCDate()).padStart(2, "0");
+      const h = String(next.getUTCHours()).padStart(2, "0");
+      const min = String(next.getUTCMinutes()).padStart(2, "0");
+      return {
+        iso: `${y}-${m}-${d}T${h}:${min}`,
+        label: `${h}:${min}`,
+      };
+    }
+  }
+  return { iso: isoTime, label: extractHourLabel(isoTime) };
+}
+
+/**
+ * Find the Best 2-Hour Ride Window Today from upcoming 24h hourly forecast,
+ * maximizing rideability while minimizing precipitation and wind gusts.
+ */
+export function computeBestRideWindow(hourly: HourlyForecastPoint[]): BestRideWindow | null {
+  if (!Array.isArray(hourly) || hourly.length === 0) {
+    return null;
+  }
+
+  if (hourly.length === 1) {
+    const h = hourly[0];
+    const end = addHoursToIsoLabel(h.time, 2);
+    return {
+      startTime: h.time,
+      endTime: end.iso,
+      startLabel: extractHourLabel(h.time),
+      endLabel: end.label,
+      score: h.rideabilityScore,
+      tier: h.rideabilityTier,
+      avgTemperature: round1(h.temperature),
+      maxPrecipitationProbability: Math.round(h.precipitationProbability),
+      maxWindGusts: round1(h.windGusts),
+      summary: `${extractHourLabel(h.time)}–${end.label} (${h.rideabilityTier}, ${h.rideabilityScore}/100)`,
+    };
+  }
+
+  let bestIndex = 0;
+  let bestComposite = -Infinity;
+
+  for (let i = 0; i < hourly.length - 1; i++) {
+    const a = hourly[i];
+    const b = hourly[i + 1];
+    const avgScore = (a.rideabilityScore + b.rideabilityScore) / 2;
+    const maxPrecipProb = Math.max(a.precipitationProbability, b.precipitationProbability);
+    const maxPrecip = Math.max(a.precipitation, b.precipitation);
+    const maxGusts = Math.max(a.windGusts, b.windGusts);
+    const daylightBonus = (a.isDay ? 2 : 0) + (b.isDay ? 2 : 0);
+
+    // Composite objective favors highest rideability while explicitly penalizing rain & wind gusts
+    const composite =
+      avgScore +
+      daylightBonus -
+      maxPrecipProb * 0.25 -
+      maxPrecip * 12 -
+      Math.max(0, maxGusts - 20) * 0.35;
+
+    if (composite > bestComposite) {
+      bestComposite = composite;
+      bestIndex = i;
+    }
+  }
+
+  const first = hourly[bestIndex];
+  const second = hourly[bestIndex + 1];
+  const avgScore = Math.round((first.rideabilityScore + second.rideabilityScore) / 2);
+  const tier = getRideabilityTier(avgScore);
+  const startLabel = extractHourLabel(first.time);
+  const end = addHoursToIsoLabel(second.time, 1);
+  const avgTemperature = round1((first.temperature + second.temperature) / 2);
+  const maxPrecipitationProbability = Math.round(
+    Math.max(first.precipitationProbability, second.precipitationProbability)
+  );
+  const maxWindGusts = round1(Math.max(first.windGusts, second.windGusts));
+
+  return {
+    startTime: first.time,
+    endTime: end.iso,
+    startLabel,
+    endLabel: end.label,
+    score: avgScore,
+    tier,
+    avgTemperature,
+    maxPrecipitationProbability,
+    maxWindGusts,
+    summary: `${startLabel}–${end.label} (${tier}, ${avgScore}/100, ${avgTemperature}°C, ${maxPrecipitationProbability}% rain chance, gusts ${maxWindGusts} km/h)`,
+  };
+}
+
+/**
+ * Derive actionable Brussels cyclist gear tips from current conditions and near-term forecast.
+ */
+export function computeCyclistGearTips(
+  current: {
+    temperature: number;
+    apparentTemperature: number;
+    rain: number;
+    precipitation: number;
+    windSpeed: number;
+    windGusts: number;
+    cloudCover: number;
+    weatherCode: number;
+    isDay: boolean;
+  },
+  hourly: HourlyForecastPoint[]
+): string[] {
+  const tips: string[] = [];
+  const next6h = hourly.slice(0, 6);
+  const maxNext6hPrecipProb = next6h.reduce(
+    (max, h) => Math.max(max, h.precipitationProbability),
+    0
+  );
+  const maxNext6hGusts = next6h.reduce((max, h) => Math.max(max, h.windGusts), current.windGusts);
+
+  // 1. Rain shell & wet-surface protection
+  if (
+    current.rain > 0.1 ||
+    current.precipitation > 0.1 ||
+    RAIN_CODES.has(current.weatherCode) ||
+    maxNext6hPrecipProb >= 40
+  ) {
+    tips.push(
+      "Pack a waterproof rain shell & mudguards — wet cobbles and tram tracks around Brussels require extra braking distance."
+    );
+  }
+
+  // 2. Lights & visibility
+  if (
+    !current.isDay ||
+    current.cloudCover >= 75 ||
+    FOG_CODES.has(current.weatherCode) ||
+    current.rain > 0.2
+  ) {
+    tips.push(
+      "Switch on front and rear bike lights — low visibility along tunnels, underpasses, and evening commuter corridors."
+    );
+  }
+
+  // 3. Canal & Petite Ceinture crosswind advisory
+  if (current.windSpeed >= 20 || current.windGusts >= 35 || maxNext6hGusts >= 40) {
+    tips.push(
+      `Canal crosswind advisory (gusts up to ${Math.round(Math.max(current.windGusts, maxNext6hGusts))} km/h) — keep a firm grip on exposed Canal quays and Petite Ceinture bridges.`
+    );
+  }
+
+  // 4. Hydration >28°C
+  if (current.temperature > 28 || current.apparentTemperature > 28) {
+    tips.push(
+      "Heat & hydration alert (>28°C) — carry extra water, apply sunscreen, and favor shaded routes like Avenue Louise or Bois de la Cambre."
+    );
+  }
+
+  // 5. Cold weather layering
+  if (current.temperature < 10) {
+    tips.push(
+      "Wear windproof gloves and a thermal base layer — brisk air chills hands quickly on faster descents."
+    );
+  }
+
+  if (tips.length === 0) {
+    tips.push(
+      "Optimal Brussels cycling kit — standard commuter gear and sunglasses are ideal for today's ride."
+    );
+  }
+
+  return tips;
+}
+
+function deriveConditionAndImpact(
+  temp: number,
+  rain: number,
+  windGusts: number,
+  weatherCode: number
+): { condition: string; impactPct: string } {
+  if (THUNDERSTORM_CODES.has(weatherCode)) {
+    return { condition: "Thunderstorm Warning", impactPct: "-35%" };
+  }
+  if (SNOW_ICE_CODES.has(weatherCode)) {
+    return { condition: "Snow / Icy Tracks", impactPct: "-30%" };
+  }
+  if (rain > 0.5) {
+    return { condition: "Rainy / Wet Tracks", impactPct: "-18%" };
+  }
+  if (windGusts >= 45) {
+    return { condition: "Strong Crosswinds", impactPct: "-12%" };
+  }
+  if (temp > 37) {
+    return { condition: "Extreme Heatwave (>37°C)", impactPct: "-15%" };
+  }
+  if (temp > 28) {
+    return { condition: "Hot & Clear Sky", impactPct: "+32%" };
+  }
+  if (temp < 10) {
+    return { condition: "Chilly & Dry", impactPct: "-5%" };
+  }
+  return { condition: "Sunny & Excellent", impactPct: "+24%" };
+}
+
+/**
+ * Parse raw Open-Meteo JSON response into a structured BrusselsWeatherReport.
+ */
+export function parseOpenMeteoResponse(
+  raw: any,
+  source: WeatherDataSource = "live",
+  stale = false
+): BrusselsWeatherReport {
+  const cur = raw?.current || {};
+  const temp = round1(toFiniteNumber(cur.temperature_2m, 18.5));
+  const apparentTemperature = round1(toFiniteNumber(cur.apparent_temperature, temp));
+  const humidity = Math.round(clamp(toFiniteNumber(cur.relative_humidity_2m, 55), 0, 100));
+  const windSpeed = round1(Math.max(0, toFiniteNumber(cur.wind_speed_10m, 11.0)));
+  const windGusts = round1(Math.max(windSpeed, toFiniteNumber(cur.wind_gusts_10m, windSpeed * 1.35)));
+  const rain = round1(Math.max(0, toFiniteNumber(cur.rain, 0.0)));
+  const precipitation = round1(Math.max(rain, toFiniteNumber(cur.precipitation, rain)));
+  const cloudCover = Math.round(clamp(toFiniteNumber(cur.cloud_cover, 25), 0, 100));
+  const weatherCode = Math.round(toFiniteNumber(cur.weather_code, 1));
+  const isDay = cur.is_day === undefined ? true : Boolean(cur.is_day === 1 || cur.is_day === true);
+
+  const hourlyRaw = raw?.hourly || {};
+  const times: string[] = Array.isArray(hourlyRaw.time) ? hourlyRaw.time.slice(0, 24) : [];
+  const hourly: HourlyForecastPoint[] = times.map((time, idx) => {
+    const hTemp = round1(toFiniteNumber(hourlyRaw.temperature_2m?.[idx], temp));
+    const hPrecipProb = Math.round(
+      clamp(toFiniteNumber(hourlyRaw.precipitation_probability?.[idx], 10), 0, 100)
+    );
+    const hPrecip = round1(Math.max(0, toFiniteNumber(hourlyRaw.precipitation?.[idx], 0)));
+    const hWind = round1(Math.max(0, toFiniteNumber(hourlyRaw.wind_speed_10m?.[idx], windSpeed)));
+    const hGusts = round1(
+      Math.max(hWind, toFiniteNumber(hourlyRaw.wind_gusts_10m?.[idx], hWind * 1.35))
+    );
+    const hCode = Math.round(toFiniteNumber(hourlyRaw.weather_code?.[idx], weatherCode));
+    const hIsDayRaw = hourlyRaw.is_day?.[idx];
+    const hIsDay = hIsDayRaw === undefined ? isDay : Boolean(hIsDayRaw === 1 || hIsDayRaw === true);
+
+    const { score, tier } = computeRideabilityScore({
+      temperature: hTemp,
+      precipitation: hPrecip,
+      precipitationProbability: hPrecipProb,
+      windSpeed: hWind,
+      windGusts: hGusts,
+      weatherCode: hCode,
+      isDay: hIsDay,
+    });
+
+    return {
+      time,
+      temperature: hTemp,
+      precipitationProbability: hPrecipProb,
+      precipitation: hPrecip,
+      windSpeed: hWind,
+      windGusts: hGusts,
+      weatherCode: hCode,
+      isDay: hIsDay,
+      rideabilityScore: score,
+      rideabilityTier: tier,
+    };
+  });
+
+  const currentPrecipProb = hourly[0]?.precipitationProbability ?? (precipitation > 0 ? 80 : 10);
+  const { score: rideabilityScore, tier: rideabilityTier } = computeRideabilityScore({
+    temperature: temp,
+    precipitation,
+    precipitationProbability: currentPrecipProb,
+    windSpeed,
+    windGusts,
+    weatherCode,
+    isDay,
+  });
+
+  const { condition, impactPct } = deriveConditionAndImpact(temp, rain, windGusts, weatherCode);
+  const bestRideWindow = computeBestRideWindow(hourly);
+  const gearTips = computeCyclistGearTips(
+    {
+      temperature: temp,
+      apparentTemperature,
+      rain,
+      precipitation,
+      windSpeed,
+      windGusts,
+      cloudCover,
+      weatherCode,
+      isDay,
+    },
+    hourly
+  );
+
+  return {
+    city: "Brussels, Belgium",
+    temperature: temp,
+    apparentTemperature,
+    humidity,
+    windSpeed,
+    windGusts,
+    rain,
+    precipitation,
+    cloudCover,
+    weatherCode,
+    isDay,
+    condition,
+    impactPct,
+    rideabilityScore,
+    rideabilityTier,
+    bestRideWindow,
+    gearTips,
+    hourly,
+    updatedAt: typeof cur.time === "string" && cur.time ? cur.time : new Date().toISOString(),
+    source,
+    stale,
+  };
+}
+
+/**
+ * Deterministic offline fallback report when Open-Meteo is unreachable and cache is cold.
+ */
+export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): BrusselsWeatherReport {
+  const baseDate = new Date(nowMs);
+  baseDate.setUTCMinutes(0, 0, 0);
+
+  const hourly: HourlyForecastPoint[] = [];
+  for (let i = 0; i < 24; i++) {
+    const slot = new Date(baseDate.getTime() + i * 3_600_000);
+    const hourOfDay = slot.getUTCHours();
+    const isDay = hourOfDay >= 7 && hourOfDay <= 20;
+    // Mild Brussels diurnal curve: ~14°C overnight to ~20°C mid-afternoon
+    const temp = round1(16.5 + Math.sin(((hourOfDay - 9) / 24) * 2 * Math.PI) * 3.5);
+    const windSpeed = round1(10.0 + (i % 4) * 1.2);
+    const windGusts = round1(windSpeed * 1.4);
+    const precipitationProbability = 15;
+    const precipitation = 0.0;
+    const weatherCode = 2; // Partly cloudy
+
+    const { score, tier } = computeRideabilityScore({
+      temperature: temp,
+      precipitation,
+      precipitationProbability,
+      windSpeed,
+      windGusts,
+      weatherCode,
+      isDay,
+    });
+
+    const y = slot.getUTCFullYear();
+    const m = String(slot.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(slot.getUTCDate()).padStart(2, "0");
+    const h = String(hourOfDay).padStart(2, "0");
+
+    hourly.push({
+      time: `${y}-${m}-${d}T${h}:00`,
+      temperature: temp,
+      precipitationProbability,
+      precipitation,
+      windSpeed,
+      windGusts,
+      weatherCode,
+      isDay,
+      rideabilityScore: score,
+      rideabilityTier: tier,
+    });
+  }
+
+  const first = hourly[0];
+  const temperature = first.temperature;
+  const windSpeed = first.windSpeed;
+  const windGusts = first.windGusts;
+  const isDay = first.isDay;
+  const { score: rideabilityScore, tier: rideabilityTier } = computeRideabilityScore({
+    temperature,
+    precipitation: 0,
+    precipitationProbability: 15,
+    windSpeed,
+    windGusts,
+    weatherCode: 2,
+    isDay,
+  });
+
+  const bestRideWindow = computeBestRideWindow(hourly);
+  const gearTips = computeCyclistGearTips(
+    {
+      temperature,
+      apparentTemperature: temperature,
+      rain: 0,
+      precipitation: 0,
+      windSpeed,
+      windGusts,
+      cloudCover: 30,
+      weatherCode: 2,
+      isDay,
+    },
+    hourly
+  );
+
+  return {
+    city: "Brussels, Belgium",
+    temperature,
+    apparentTemperature: temperature,
+    humidity: 52,
+    windSpeed,
+    windGusts,
+    rain: 0.0,
+    precipitation: 0.0,
+    cloudCover: 30,
+    weatherCode: 2,
+    isDay,
+    condition: "Partly Cloudy",
+    impactPct: "+22%",
+    rideabilityScore,
+    rideabilityTier,
+    bestRideWindow,
+    gearTips,
+    hourly,
+    updatedAt: new Date(nowMs).toISOString(),
+    source: "fallback",
+    stale: true,
+  };
+}
+
+async function fetchAndCacheWeather(
+  fetchFn: typeof fetch,
+  nowFn: () => number
+): Promise<BrusselsWeatherReport> {
+  const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, {
+    signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error(`Open-Meteo HTTP ${res.status}`);
+  }
+  const raw = await res.json();
+  const report = parseOpenMeteoResponse(raw, "live", false);
+  cachedReport = report;
+  cachedAt = nowFn();
+  return report;
+}
+
+/**
+ * Retrieve Brussels weather with 10-minute SWR caching and deterministic offline fallback.
+ */
+export async function getBrusselsWeather(
+  options: WeatherEngineOptions = {}
+): Promise<BrusselsWeatherReport> {
+  const fetchFn = options.fetchFn ?? fetch;
+  const nowFn = options.nowFn ?? Date.now;
+  const now = nowFn();
+
+  if (cachedReport && !options.forceRefresh) {
+    const ageMs = now - cachedAt;
+    if (ageMs < WEATHER_CACHE_TTL_MS) {
+      return {
+        ...cachedReport,
+        source: "cache",
+        stale: false,
+      };
+    }
+
+    // Stale-While-Revalidate: serve warm cached data immediately while refreshing in background
+    if (!inFlightRevalidation) {
+      inFlightRevalidation = fetchAndCacheWeather(fetchFn, nowFn)
+        .catch(() => cachedReport as BrusselsWeatherReport)
+        .finally(() => {
+          inFlightRevalidation = null;
+        });
+    }
+    return {
+      ...cachedReport,
+      source: "stale-cache",
+      stale: true,
+    };
+  }
+
+  try {
+    return await fetchAndCacheWeather(fetchFn, nowFn);
+  } catch {
+    if (cachedReport) {
+      return {
+        ...cachedReport,
+        source: "stale-cache",
+        stale: true,
+      };
+    }
+    return buildDeterministicFallbackWeather(now);
+  }
+}
+
+/**
+ * Report current weather cache health without triggering upstream fetches.
+ */
+export function getWeatherCacheStatus(nowMs: number = Date.now()): WeatherCacheStatus {
+  if (!cachedReport) {
+    return {
+      warm: false,
+      stale: false,
+      ageSeconds: null,
+      source: "cold",
+    };
+  }
+  const ageMs = Math.max(0, nowMs - cachedAt);
+  return {
+    warm: true,
+    stale: ageMs >= WEATHER_CACHE_TTL_MS,
+    ageSeconds: Math.round(ageMs / 1000),
+    source: cachedReport.source,
+  };
+}
+
+/**
+ * Return cached weather report synchronously if warm (zero network I/O).
+ */
+export function getCachedWeatherSnapshot(): BrusselsWeatherReport | null {
+  return cachedReport;
+}
+
+/**
+ * Clear in-memory weather cache (used by unit tests).
+ */
+export function resetWeatherCache(): void {
+  cachedReport = null;
+  cachedAt = 0;
+  inFlightRevalidation = null;
+}
