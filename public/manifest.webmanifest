@@ -1,0 +1,55 @@
+{
+  "name": "Brussels Fast Bike Stats — Big Bike Counter",
+  "short_name": "Fast Bike BXL",
+  "description": "Real-time and multi-year Brussels Mobility bicycle counter analytics, interactive station map, live weather impact, and Gracq AI cycling assistant.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "en",
+  "categories": ["navigation", "travel", "utilities"],
+  "icons": [
+    {
+      "src": "/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/images/fire_bike_logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Live Hotspots",
+      "short_name": "Hotspots",
+      "description": "View top active Brussels cycling counter hotspots",
+      "url": "/hotspots",
+      "icons": [
+        {
+          "src": "/favicon.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Multi-Year Analytics",
+      "short_name": "Analytics",
+      "description": "Explore multi-year Brussels bicycle traffic trends",
+      "url": "/analytics",
+      "icons": [
+        {
+          "src": "/favicon.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

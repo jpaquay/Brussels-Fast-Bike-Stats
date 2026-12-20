@@ -1,57 +1,135 @@
 #!/usr/bin/env bash
-set -eo pipefail
+set -euo pipefail
 
 # Brussels Big Bike Count (bbbc) - Production Deployment Script
 # Target Firebase Project: set via FIREBASE_PROJECT_ID (or GCP_PROJECT_ID)
-# Target Firebase Hosting Site: bbbc
+# Target Firebase Hosting Site Target: bbbc (multisite hosting:bbbc)
 # Target Domain: fb.netdev.be
 # Cloud Run Service: bbbc-backend (europe-west1)
+
+DRY_RUN="${DRY_RUN:-false}"
+
+usage() {
+  cat <<'EOF'
+Usage: deploy.sh [--dry-run] [--help]
+
+Environment variables:
+  FIREBASE_PROJECT_ID / GCP_PROJECT_ID  Target GCP/Firebase project ID (required)
+  FIREBASE_SITE_ID                      Firebase Hosting target name (default: bbbc)
+  FIREBASE_HOSTING_RESOURCE             Firebase Hosting site resource ID (default: bigbbc)
+  GCP_REGION                            GCP region for Cloud Run & Artifact Registry (default: europe-west1)
+  AR_REPO                               Artifact Registry repository name (default: bbbc)
+  CLOUD_RUN_SERVICE                     Cloud Run service name (default: bbbc-backend)
+  GCS_HISTORY_BUCKET                    GCS bucket for historical data (default: <PROJECT_ID>-bike-history)
+  DRY_RUN                               Set to "true" to print planned commands without executing
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run|-n)
+      DRY_RUN="true"
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
 
 PROJECT_ID="${FIREBASE_PROJECT_ID:-${GCP_PROJECT_ID:?Set FIREBASE_PROJECT_ID or GCP_PROJECT_ID}}"
 BUCKET_NAME="${GCS_HISTORY_BUCKET:-${PROJECT_ID}-bike-history}"
 SITE_ID="${FIREBASE_SITE_ID:-bbbc}"
+HOSTING_RESOURCE="${FIREBASE_HOSTING_RESOURCE:-bigbbc}"
 REGION="${GCP_REGION:-europe-west1}"
+AR_REPO="${AR_REPO:-bbbc}"
 SERVICE_NAME="${CLOUD_RUN_SERVICE:-bbbc-backend}"
+IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:latest"
+
+run_cmd() {
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    printf '[dry-run] %q' "$1"
+    shift
+    for arg in "$@"; do
+      printf ' %q' "$arg"
+    done
+    printf '\n'
+  else
+    "$@"
+  fi
+}
 
 echo "=== 🚴 Brussels Big Bike Count Deployment ==="
-echo "Project ID: ${PROJECT_ID}"
-echo "Hosting Site: ${SITE_ID}"
-echo "Region: ${REGION}"
+echo "Project ID:   ${PROJECT_ID}"
+echo "Hosting Site: hosting:${SITE_ID} -> ${HOSTING_RESOURCE}"
+echo "Region:       ${REGION}"
+echo "Image URI:    ${IMAGE_URI}"
+echo "Dry Run:      ${DRY_RUN}"
 
 # 1. Local Build & Lint Verification
 echo "--> 1. Running lint and production build..."
-npm run lint
-npm run build
+run_cmd npm run lint
+run_cmd npm run build
 
-# 2. Firebase Authentication & Project Setup
-echo "--> 2. Configuring Firebase Project target..."
-firebase use ${PROJECT_ID}
-firebase target:clear hosting bbbc || true
-firebase target:apply hosting bbbc bigbbc
+# 2. Firebase Multisite Target Enforcement (explicit --project, no global mutation)
+echo "--> 2. Configuring Firebase Hosting multisite target (hosting:${SITE_ID})..."
+if [[ "${DRY_RUN}" == "true" ]]; then
+  run_cmd firebase target:clear hosting "${SITE_ID}" --project "${PROJECT_ID}"
+else
+  firebase target:clear hosting "${SITE_ID}" --project "${PROJECT_ID}" || true
+fi
+run_cmd firebase target:apply hosting "${SITE_ID}" "${HOSTING_RESOURCE}" --project "${PROJECT_ID}"
 
-# 3. Build & Deploy Cloud Run Backend Service
+# 3. Build & Deploy Cloud Run Backend Service via Regional Artifact Registry
 echo "--> 3. Building and deploying Cloud Run backend container (${SERVICE_NAME})..."
-gcloud config set project ${PROJECT_ID}
-gcloud builds submit --tag gcr.io/${PROJECT_ID}/${SERVICE_NAME}:latest .
-gcloud run deploy ${SERVICE_NAME} \
-  --image gcr.io/${PROJECT_ID}/${SERVICE_NAME}:latest \
-  --region ${REGION} \
-  --platform managed \
+run_cmd gcloud builds submit \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --tag="${IMAGE_URI}" \
+  --quiet \
+  .
+
+run_cmd gcloud run deploy "${SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --image="${IMAGE_URI}" \
+  --region="${REGION}" \
+  --platform=managed \
   --allow-unauthenticated \
-  --set-env-vars "NODE_ENV=production,GCP_PROJECT_ID=${PROJECT_ID},GCS_HISTORY_BUCKET=${BUCKET_NAME},GEMINI_MODEL=gemini-2.5-flash,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
-  --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest"
+  --quiet \
+  --set-env-vars="NODE_ENV=production,GCP_PROJECT_ID=${PROJECT_ID},GCS_HISTORY_BUCKET=${BUCKET_NAME},GEMINI_MODEL=gemini-2.5-flash,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
+  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest"
 
-gcloud run services add-iam-policy-binding ${SERVICE_NAME} \
-  --region ${REGION} \
-  --member allUsers \
-  --role roles/run.invoker \
-  --quiet || echo "⚠️  Invoker IAM binding already active (skipped setIamPolicy)"
+if [[ "${DRY_RUN}" == "true" ]]; then
+  run_cmd gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --member=allUsers \
+    --role=roles/run.invoker \
+    --quiet
+else
+  gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --member=allUsers \
+    --role=roles/run.invoker \
+    --quiet || echo "⚠️  Invoker IAM binding already active (skipped setIamPolicy)"
+fi
 
-# 4. Deploy Static Assets and Rewrites to Firebase Hosting
-echo "--> 4. Deploying static frontend and rewrite rules to Firebase Hosting..."
-firebase deploy --only hosting:${SITE_ID}
+# 4. Deploy Static Assets and Rewrites to Firebase Hosting (multisite target)
+echo "--> 4. Deploying static frontend and rewrite rules to Firebase Hosting (hosting:${SITE_ID})..."
+run_cmd firebase deploy --only "hosting:${SITE_ID}" --project "${PROJECT_ID}"
 
-echo "=== ✅ Deployment Complete! ==="
+if [[ "${DRY_RUN}" == "true" ]]; then
+  echo "=== ✅ Dry-Run Complete (no changes applied) ==="
+else
+  echo "=== ✅ Deployment Complete! ==="
+fi
 echo "Verify your site at:"
-echo "  https://${SITE_ID}.web.app"
+echo "  https://${HOSTING_RESOURCE}.web.app"
 echo "  https://fb.netdev.be"
