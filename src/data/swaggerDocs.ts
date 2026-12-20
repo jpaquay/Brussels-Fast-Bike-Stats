@@ -155,31 +155,184 @@ export const openApiSpec = {
     },
     "/api/weather": {
       get: {
-        summary: "Live Brussels Weather & Gemini Cycling Impact Analysis",
-        description: "Fetches live weather from Open-Meteo for Brussels (lat: 50.8503, lng: 4.3517) and enriches it with temperature impact metrics.",
+        summary: "Live Brussels Weather, Rideability Score & 24h Cycling Forecast",
+        description: "Fetches live and 24-hour hourly forecast weather from Open-Meteo for Brussels (lat: 50.8503, lng: 4.3517) with a 10-minute SWR cache and deterministic fallback. Computes the Brussels Rideability Score (0-100), rating tier, Best 2-Hour Ride Window Today, and actionable cyclist gear tips.",
         responses: {
           "200": {
-            description: "Live Brussels weather object with temperature, wind speed, humidity, condition badge, and volume impact percentage.",
+            description: "Enhanced Brussels weather report with Rideability Score, Best 2-Hour Ride Window, 24h hourly forecast, and cyclist gear tips.",
             content: {
               "application/json": {
                 schema: {
                   type: "object",
                   properties: {
                     city: { type: "string", example: "Brussels, Belgium" },
-                    temperature: { type: "number", example: 30.8 },
-                    apparentTemperature: { type: "number", example: 30.0 },
-                    humidity: { type: "integer", example: 28 },
-                    windSpeed: { type: "number", example: 5.4 },
+                    temperature: { type: "number", example: 21.4 },
+                    apparentTemperature: { type: "number", example: 20.8 },
+                    humidity: { type: "integer", example: 48 },
+                    windSpeed: { type: "number", example: 11.2 },
+                    windGusts: { type: "number", example: 19.5 },
                     rain: { type: "number", example: 0.0 },
-                    cloudCover: { type: "integer", example: 39 },
+                    precipitation: { type: "number", example: 0.0 },
+                    cloudCover: { type: "integer", example: 25 },
+                    weatherCode: { type: "integer", example: 1 },
                     isDay: { type: "boolean", example: true },
-                    condition: { type: "string", example: "Hot & Clear Sky" },
-                    impactPct: { type: "string", example: "+32%" },
-                    updatedAt: { type: "string", example: "2026-07-28T16:00" }
+                    condition: { type: "string", example: "Sunny & Excellent" },
+                    impactPct: { type: "string", example: "+24%" },
+                    rideabilityScore: { type: "integer", minimum: 0, maximum: 100, example: 92 },
+                    rideabilityTier: { type: "string", enum: ["Optimal", "Good", "Breezy/Damp", "Challenging"], example: "Optimal" },
+                    bestRideWindow: {
+                      type: "object",
+                      nullable: true,
+                      properties: {
+                        startTime: { type: "string", example: "2026-07-28T15:00" },
+                        endTime: { type: "string", example: "2026-07-28T17:00" },
+                        startLabel: { type: "string", example: "15:00" },
+                        endLabel: { type: "string", example: "17:00" },
+                        score: { type: "integer", example: 94 },
+                        tier: { type: "string", enum: ["Optimal", "Good", "Breezy/Damp", "Challenging"], example: "Optimal" },
+                        avgTemperature: { type: "number", example: 22.1 },
+                        maxPrecipitationProbability: { type: "integer", example: 5 },
+                        maxWindGusts: { type: "number", example: 16.0 },
+                        summary: { type: "string", example: "15:00–17:00 (Optimal, 94/100, 22.1°C, 5% rain chance, gusts 16 km/h)" }
+                      }
+                    },
+                    gearTips: {
+                      type: "array",
+                      items: { type: "string" },
+                      example: ["Optimal Brussels cycling kit — standard commuter gear and sunglasses are ideal for today's ride."]
+                    },
+                    hourly: {
+                      type: "array",
+                      description: "Upcoming 24-hour Brussels forecast points with per-hour rideability scores",
+                      items: {
+                        type: "object",
+                        properties: {
+                          time: { type: "string", example: "2026-07-28T16:00" },
+                          temperature: { type: "number", example: 22.0 },
+                          precipitationProbability: { type: "integer", example: 10 },
+                          precipitation: { type: "number", example: 0.0 },
+                          windSpeed: { type: "number", example: 11.0 },
+                          windGusts: { type: "number", example: 18.0 },
+                          weatherCode: { type: "integer", example: 1 },
+                          isDay: { type: "boolean", example: true },
+                          rideabilityScore: { type: "integer", example: 91 },
+                          rideabilityTier: { type: "string", enum: ["Optimal", "Good", "Breezy/Damp", "Challenging"] }
+                        }
+                      }
+                    },
+                    updatedAt: { type: "string", example: "2026-07-28T16:00" },
+                    source: { type: "string", enum: ["live", "cache", "stale-cache", "fallback"], example: "live" },
+                    stale: { type: "boolean", example: false }
                   }
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/healthz": {
+      get: {
+        summary: "Platform Health, Cache & FinOps Quota Status",
+        description: "Returns service liveness, uptime, telemetry/weather cache warmth, and FinOps daily LLM budget utilization. Exposes zero secrets or credentials.",
+        responses: {
+          "200": {
+            description: "Healthy platform telemetry and FinOps quota status",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "string", example: "ok" },
+                    service: { type: "string", example: "brussels-fast-bike-stats" },
+                    uptimeSeconds: { type: "integer", example: 1420 },
+                    timestamp: { type: "string", example: "2026-07-28T16:00:00.000Z" },
+                    caches: { type: "object" },
+                    finops: {
+                      type: "object",
+                      properties: {
+                        globalDailyUsed: { type: "integer", example: 12 },
+                        globalDailyLimit: { type: "integer", example: 350 },
+                        globalDailyRemaining: { type: "integer", example: 338 },
+                        globalDailyResetAt: { type: "string" },
+                        perIpDailyLimit: { type: "integer", example: 30 },
+                        perIpBurstPerMin: { type: "integer", example: 6 },
+                        trackedIps: { type: "integer", example: 4 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/corridors": {
+      get: {
+        summary: "Live Brussels Cycling Corridor Rollup",
+        description: "Aggregates live Brussels Mobility bicycle counters into major regional cycling corridors (Petite Ceinture, Canal Axis, Avenue Louise & South, EU Quarter & East, North & Laeken, West & Anderlecht) with automatic stale-cache and baseline fallback.",
+        responses: {
+          "200": {
+            description: "Regional totals and sorted corridor rollups",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    updatedAt: { type: "string" },
+                    source: { type: "string", enum: ["live", "cache", "stale-cache", "fallback"] },
+                    stale: { type: "boolean" },
+                    regionalTotals: {
+                      type: "object",
+                      properties: {
+                        dayCount: { type: "integer" },
+                        hourCount: { type: "integer" },
+                        yearCount: { type: "integer" },
+                        activeStations: { type: "integer" }
+                      }
+                    },
+                    corridors: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          id: { type: "string", example: "petite-ceinture" },
+                          name: { type: "string", example: "Petite Ceinture / Inner Ring" },
+                          description: { type: "string" },
+                          activeStations: { type: "integer" },
+                          totalStations: { type: "integer" },
+                          totalDayCount: { type: "integer" },
+                          totalHourCount: { type: "integer" },
+                          totalYearCount: { type: "integer" },
+                          shareOfRegionPct: { type: "number" },
+                          stations: { type: "array", items: { type: "object" } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/export.csv": {
+      get: {
+        summary: "Open-Data Live Bicycle Counters CSV Export",
+        description: "Rate-limited RFC-4180 CSV download of live Brussels bicycle counter telemetry with spreadsheet formula-injection neutralization (escapes leading =, +, -, @).",
+        responses: {
+          "200": {
+            description: "RFC-4180 CSV attachment containing live counter metrics",
+            content: {
+              "text/csv": {
+                schema: { type: "string" }
+              }
+            }
+          },
+          "429": {
+            description: "Rate limit exceeded"
           }
         }
       }
@@ -196,6 +349,7 @@ export const openApiSpec = {
                 type: "object",
                 properties: {
                   messages: { type: "array", items: { type: "object" } },
+                  lang: { type: "string", enum: ["en", "fr", "nl"], example: "en" },
                   thinking: { type: "boolean", example: false }
                 }
               }
@@ -244,7 +398,8 @@ export const openApiSpec = {
               schema: {
                 type: "object",
                 properties: {
-                  dataContext: { type: "object" }
+                  dataContext: { type: "object" },
+                  lang: { type: "string", enum: ["en", "fr", "nl"], example: "en" }
                 }
               }
             }
