@@ -133,6 +133,24 @@ export function mergeTranscriptChunk(previous: string, incoming: string): string
   return needsSpace ? `${previous} ${cleanIncoming}` : `${previous}${cleanIncoming}`;
 }
 
+/**
+ * Synchronously advance a transcription turn buffer ref pair with an incoming chunk.
+ * Resets the turn text only when the previous chunk already finished the prior turn,
+ * preventing a final chunk (`finished: true`) from discarding earlier chunks in the same turn.
+ */
+export function applyTranscriptTurnChunk(
+  textRef: { current: string },
+  finishedRef: { current: boolean },
+  incomingText: string,
+  finished: boolean
+): string {
+  const base = finishedRef.current ? '' : textRef.current;
+  const merged = mergeTranscriptChunk(base, incomingText);
+  textRef.current = merged;
+  finishedRef.current = finished;
+  return merged;
+}
+
 export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const lang = options?.lang;
   const workletUrl = options?.workletUrl || WORKLET_MODULE_URL;
@@ -163,6 +181,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
 
   // Transcript turn buffers & reconnect lifecycle refs
+  const inputTurnTextRef = useRef<string>('');
+  const outputTurnTextRef = useRef<string>('');
   const inputTurnFinishedRef = useRef<boolean>(false);
   const outputTurnFinishedRef = useRef<boolean>(false);
   const manualDisconnectRef = useRef<boolean>(false);
@@ -463,26 +483,28 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           if (msg.inputTranscription && typeof msg.inputTranscription.text === 'string') {
             const incomingText = msg.inputTranscription.text;
             const finished = Boolean(msg.inputTranscription.finished);
-            setInputTranscript((prev) => {
-              const base = inputTurnFinishedRef.current ? '' : prev;
-              const merged = mergeTranscriptChunk(base, incomingText);
-              setTranscript(merged);
-              return merged;
-            });
-            inputTurnFinishedRef.current = finished;
+            const merged = applyTranscriptTurnChunk(
+              inputTurnTextRef,
+              inputTurnFinishedRef,
+              incomingText,
+              finished
+            );
+            setInputTranscript(merged);
+            setTranscript(merged);
             appendTranscriptHistory('user', incomingText, finished);
           }
 
           if (msg.outputTranscription && typeof msg.outputTranscription.text === 'string') {
             const incomingText = msg.outputTranscription.text;
             const finished = Boolean(msg.outputTranscription.finished);
-            setOutputTranscript((prev) => {
-              const base = outputTurnFinishedRef.current ? '' : prev;
-              const merged = mergeTranscriptChunk(base, incomingText);
-              setTranscript(merged);
-              return merged;
-            });
-            outputTurnFinishedRef.current = finished;
+            const merged = applyTranscriptTurnChunk(
+              outputTurnTextRef,
+              outputTurnFinishedRef,
+              incomingText,
+              finished
+            );
+            setOutputTranscript(merged);
+            setTranscript(merged);
             appendTranscriptHistory('assistant', incomingText, finished);
           }
 
@@ -570,20 +592,23 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     if (!clean) return;
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ text: clean }));
+      inputTurnTextRef.current = clean;
+      inputTurnFinishedRef.current = true;
       setInputTranscript(clean);
       setTranscript(clean);
-      inputTurnFinishedRef.current = true;
       appendTranscriptHistory('user', clean, true);
     }
   }, [appendTranscriptHistory]);
 
   const clearTranscripts = useCallback(() => {
+    inputTurnTextRef.current = '';
+    outputTurnTextRef.current = '';
+    inputTurnFinishedRef.current = false;
+    outputTurnFinishedRef.current = false;
     setTranscript('');
     setInputTranscript('');
     setOutputTranscript('');
     setTranscriptHistory([]);
-    inputTurnFinishedRef.current = false;
-    outputTurnFinishedRef.current = false;
   }, []);
 
   useEffect(() => {
