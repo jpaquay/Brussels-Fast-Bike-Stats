@@ -231,6 +231,37 @@ export const openApiSpec = {
         }
       }
     },
+    "/api/aggregated-stats": {
+      get: {
+        summary: "Reconciled Multi-Year (2019–2026) Aggregated Brussels Bike Statistics",
+        description: "Returns 6-hour Stale-While-Revalidate (SWR) reconciled monthly and annual Brussels bicycle counts (2019–2025 actuals + 2026 YTD & full-year run-rate) anchored to live sensor totals and daily GCS snapshots.",
+        responses: {
+          "200": {
+            description: "Reconciled multi-year monthly and annual cycling volume series",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    schemaVersion: { type: "string", example: "v2-verified-2026" },
+                    source: { type: "string", enum: ["memory", "disk", "gcs", "live", "synthetic", "reconciled"] },
+                    fetchedAt: { type: "string" },
+                    freshness: { type: "object" },
+                    ytdTotal: { type: "integer" },
+                    projectedFullYear: { type: "integer", example: 13510000 },
+                    yoyGrowthPct: { type: "string" },
+                    dottedScatterData: { type: "array", items: { type: "object" } },
+                    perYearTotals: { type: "array", items: { type: "object" } },
+                    topRecordDays: { type: "array", items: { type: "object" } },
+                    dayOfWeekAverage: { type: "array", items: { type: "object" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/healthz": {
       get: {
         summary: "Platform Health, Cache & FinOps Quota Status",
@@ -470,7 +501,7 @@ export function renderSwaggerHtml(): string {
 </head>
 <body>
   <div class="top-header">
-    <h1><img src="/images/fire_bike_logo.png" style="width:30px;height:30px;border-radius:50%;" /> Brussels Big Bike Counter — API & User Guide (/docs)</h1>
+    <h1><img src="/images/fire_bike_logo.png" alt="" style="width:30px;height:30px;border-radius:50%;" /> Brussels Big Bike Counter — API & User Guide (/docs)</h1>
     <a href="/">← Return to Dashboard</a>
   </div>
   <div id="swagger-ui"></div>

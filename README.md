@@ -12,19 +12,24 @@
 
 ## ✨ Core Capabilities
 
-1. **Live Telemetry & Brussels Weather Correlation (`/dashboard`)**
-   - Real-time cumulative bicycle counts across all **18 Brussels Mobility totems** with optional 10-second live streaming toggle (defaults to FinOps-friendly on-demand mode).
-   - Live meteorological integration via **Open-Meteo** (`50.8503°N, 4.3517°E`) computing real-time temperature, apparent temperature, precipitation, wind speed, cloud cover, and empirical cycling volume impact (`+32%` clear warm days vs `-18%` wet tracks vs `-15%` extreme heatwaves `>37°C`).
-2. **Interactive Station Map & High-Resolution Photo Drawer (`/map`, `/hotspots`)**
-   - Interactive Leaflet & Google Maps visualization of all 18 counting totems with live counts, district tags, average speed metrics, peak hour windows, peak daily records, and high-resolution WebP street-level photography.
-   - Seamless in-drawer counter switcher and direct Google Maps Street View / navigation deep links.
-3. **Multi-Year Season Analytics (2019–2026) & Heatwave Simulator (`/analytics`, `/stats`)**
+1. **Trilingual Brussels Pulse Dashboard, Smart Rideability Weather & Ecological Impact (`/dashboard`)**
+   - Full **EN / FR / NL** trilingual interface (`?lang=en|fr|nl`, persisted in `localStorage` and synced to `<html lang>`) with keyboard-accessible WCAG navigation, skip-to-content landmark, and offline/stale-data resilience banners.
+   - Real-time cumulative bicycle counts across all **18 canonical Brussels Mobility totems** (`src/data/stations.ts`) with optional 10-second live streaming toggle (defaults to FinOps-friendly on-demand mode) and a **Shareable Brussels Bike Pulse Card** (`ShareSnapshotModal`).
+   - **Smart Rideability Weather Engine (`/api/weather`)**: Live + 24-hour hourly **Open-Meteo** forecast (`50.8503°N, 4.3517°E`) with a 10-minute SWR cache computing a `0–100` **Rideability Score** (`Optimal` / `Good` / `Breezy/Damp` / `Challenging`), **Best 2-Hour Ride Window Today**, and actionable cyclist gear tips.
+   - **Corridor Intelligence & Ecological Impact Ticker**: Live 6-corridor rollups, surge anomaly detection (`surge` / `elevated` / `normal` / `quiet`), km cycled (`4.2 km/trip`), and displaced car CO₂ avoided (`171 g/km`).
+2. **Corridor Map 2.0, Flow Intensity Heatmap & Head-to-Head Station Duel (`/map`, `/hotspots`)**
+   - Interactive Leaflet & Google Maps visualization of all 18 counting totems with corridor/commune filter chips, Flow Intensity Heatmap overlay, live counts, average speed metrics, peak records, and high-resolution WebP street-level photography.
+   - **Head-to-Head Station Duel** (`StationDuelModal`) with deep-linkable `?compare=A,B` URLs, 30-day comparative sparklines, and RFC-4180 formula-safe CSV downloads.
+3. **Interactive Multi-Year Season Analytics (2019–2026) & Heatwave Simulator (`/analytics`, `/stats`)**
    - Reconciled multi-year monthly and annual volume curves from **2019 (3.13M)** through **2025 (13.45M)** and the **2026 season trajectory (13.51M full-year run-rate)**.
-   - Station Isolator for side-by-side station comparisons and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
-4. **Interactive OpenAPI 3.0 Swagger Explorer (`/docs`, `/api-docs/openapi.json`)**
-   - Embedded dark/light-aware **Swagger UI 5.11** allowing developers and researchers to test live endpoints and download the full OpenAPI 3.0 specification.
-5. **Gracq AI Cycling Assistant & Multimodal Live Voice (`/live`)**
-   - Conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW` for sub-second responses) with Google Maps grounding (`/api/maps-chat`), image generation (`/api/image`), and real-time bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live`).
+   - Station Isolator, Corridor Share Breakdown, one-click open-data CSV exports (`/api/export.csv`), and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
+4. **Interactive OpenAPI 3.0 Swagger Explorer & Operational Health (`/docs`, `/api-docs/openapi.json`, `/api/healthz`)**
+   - Embedded CSP-compliant **Swagger UI 5.11** allowing developers and researchers to test live endpoints, inspect `/api/healthz` cache warmth & FinOps quota status, and download the full OpenAPI 3.0 specification.
+5. **Gracq AI Cycling Assistant & Voice 2.0 (`/live`)**
+   - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
+   - **Gracq Voice 2.0**: Bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live?lang=...`) using off-main-thread **`AudioWorkletNode`** capture (`public/pcm-capture-worklet.js`), a gapless 24kHz PCM playback queue with barge-in interruption, and automatic `goAway` session rotation.
+6. **PWA Offline Support & `$0`-API-Cost Verification Flywheel**
+   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js`) and deterministic offline unit, BFF, E2E (`tests/e2eIntegration.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`) test suites.
 
 ---
 
@@ -87,19 +92,22 @@ flowchart LR
 
 | Method | Endpoint | Caching / Rate Limit | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/bike-data` | 10s in-memory cache + 1 daily GCS snapshot | Live counter telemetry (`hour_cnt`, `day_cnt`, `year_cnt`) across all active stations. |
-| `GET` | `/api/bike-devices` | Process-lifetime cache | GeoJSON FeatureCollection of all Brussels Mobility bicycle counting devices. |
+| `GET` | `/api/bike-data` | 10s SWR cache (`stale-cache` fallback) + 1 daily GCS snapshot | Live counter telemetry (`hour_cnt`, `day_cnt`, `year_cnt`) across all active stations. |
+| `GET` | `/api/bike-devices` | 1-hour SWR cache (`stale-cache` fallback) | GeoJSON FeatureCollection of all Brussels Mobility bicycle counting devices. |
 | `GET` | `/api/bike-history` | 1-hour in-memory cache | Raw historical summary proxy from `data.mobility.brussels`. |
 | `GET` | `/api/aggregated-stats` | 6-hour SWR + CDN `s-maxage=3600` | Reconciled multi-year (2019–2026) monthly & annual series + live YTD totals. |
 | `GET` | `/api/bike-history-query` | Disk + GCS + CDN `s-maxage=1800` | Station-specific daily history (`?featureID=CB1101&startDate=YYYYMMDD&endDate=YYYYMMDD`). |
-| `GET` | `/api/weather` | Live fetch with deterministic fallback | Real-time Brussels weather (Open-Meteo) + computed cycling volume impact (`%`). |
-| `POST` | `/api/chat` | 6 req/min + 30/day/IP + 30m dedup cache | Gracq AI conversational cycling assistant (Gemini Flash, `ThinkingLevel.LOW`). |
+| `GET` | `/api/weather` | 10-min SWR cache + deterministic fallback | Real-time + 24h Brussels weather (Open-Meteo), `0–100` Rideability Score, Best 2-Hour Ride Window & gear tips. |
+| `GET` | `/api/corridors` | 30s cache + baseline fallback | Live 6-corridor Brussels cycling rollups, regional share `%`, and station telemetry. |
+| `GET` | `/api/export.csv` | 20 req/min + 30s cache | RFC-4180 formula-injection-safe live counter telemetry CSV download (`brussels-bike-counters-live.csv`). |
+| `GET` | `/api/healthz` | `Cache-Control: no-store` | Service liveness, uptime, cache warmth, and FinOps daily LLM quota status (zero secrets). |
+| `POST` | `/api/chat` | 6 req/min + 30/day/IP + 30m dedup cache | Live-grounded Gracq AI cycling assistant (Gemini Flash, `ThinkingLevel.LOW`, `en`/`fr`/`nl`). |
 | `POST` | `/api/maps-chat` | 6 req/min + 30/day/IP + 30m dedup cache | Gemini Flash grounded with Google Maps tools. |
-| `POST` | `/api/stats-analysis` | 6 req/min + 30/day/IP + 30m dedup cache | Automated AI commentary on station or seasonal counter datasets. |
+| `POST` | `/api/stats-analysis` | 6 req/min + 30/day/IP + 30m dedup cache | Automated live-grounded AI commentary on station or seasonal counter datasets. |
 | `POST` | `/api/image` | 6 req/min + 30/day/IP | Cycling visual synthesis via Gemini image generation. |
-| `GET` | `/api/admin/backfill` | Protected via `X-Admin-Token` header | Triggers background historical GCS backfill across all 18 counters (2018–2026). |
-| `GET` | `/docs` & `/api-docs/openapi.json` | Public | Interactive Swagger UI & raw OpenAPI 3.0 JSON specification. |
-| `WS` | `wss://fb.netdev.be/live` | WebSocket | Bidirectional real-time voice streaming via Gemini Multimodal Live API (`Zephyr` voice). |
+| `POST` | `/api/admin/backfill` | Protected via timing-safe `X-Admin-Token` header | Triggers background historical GCS backfill across all 18 counters (2018–2026) with concurrency mutex. |
+| `GET` | `/docs` & `/api-docs/openapi.json` | Public (CSP-compliant external init script) | Interactive Swagger UI & raw OpenAPI 3.0 JSON specification. |
+| `WS` | `wss://fb.netdev.be/live` | WebSocket (`?lang=en\|fr\|nl`, 180s max session) | Bidirectional Voice 2.0 streaming via Gemini Multimodal Live API (`Zephyr` voice, `AudioWorkletNode` capture). |
 
 ---
 
@@ -116,7 +124,14 @@ cp .env.example .env.local
 # Run TypeScript type check
 npm run lint
 
-# Launch Express API + Vite HMR + WebSocket server on http://localhost:3000
+# Run offline ($0 API cost) unit, BFF, eval flywheel & E2E integration tests
+npm test
+npm run test:eval
+
+# Build production SPA + Node 22 CJS server bundle
+npm run build
+
+# Launch Express API + Vite HMR + WebSocket server on http://127.0.0.1:3000
 npm run dev
 ```
 
