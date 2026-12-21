@@ -32,6 +32,7 @@ import { RideabilityCard } from './components/RideabilityCard';
 import { EcoImpactTicker } from './components/EcoImpactTicker';
 import { ShareSnapshotModal } from './components/ShareSnapshotModal';
 import { COUNTER_PHOTOS } from './data/counterPhotos';
+import { SHORT_STATION_LABELS, VALID_COUNTERS } from './data/stations';
 import { computeCorridorIntelligence } from './services/corridorIntelligence';
 import type { BrusselsWeatherReport } from './services/weatherEngine';
 import { useI18n } from './i18n/useI18n';
@@ -47,29 +48,7 @@ const TAB_TO_PATH: Record<ActiveTab, string> = {
   docs: '/docs',
 };
 
-// Concise counter station formatting helper (ID — Street, Postal Code)
-const SHORT_STATION_LABELS: Record<string, string> = {
-  CB1101: 'CB1101 — Avenue des Arts, 1000',
-  CB1142: 'CB1142 — Rue de la Loi, 1000',
-  CB1143: 'CB1143 — Rue de la Loi, 1000',
-  CB2105: 'CB2105 — Boulevard Poincaré, 1070',
-  CAT17: 'CAT17 — Quai de Veeweyde, 1070',
-  CB02411: 'CB02411 — Chaussée de Vilvorde, 1020',
-  CB1599: 'CB1599 — Av. F. Roosevelt, 1050',
-  CB1699: 'CB1699 — Av. F. Roosevelt, 1050',
-  CEE016: 'CEE016 — Av. Général Jacques, 1050',
-  CEK049: 'CEK049 — Bd Général Jacques, 1050',
-  CEK18: 'CEK18 — Avenue de Tervueren, 1040',
-  CEK31: 'CEK31 — Avenue des Nerviens, 1040',
-  CEV011: 'CEV011 — Avenue Léopold III, 1140',
-  CJE181: "CJE181 — Av. de l'Exposition, 1090",
-  CJM90: 'CJM90 — Quai Charbonnages, 1080',
-  CLW239: 'CLW239 — Bd de la Woluwe, 1200',
-  COM205: 'COM205 — Bd du Souverain, 1160',
-  CVT387: 'CVT387 — Rue de Hal, 1190',
-};
-
-const VALID_STATION_IDS = new Set(Object.keys(SHORT_STATION_LABELS));
+const VALID_STATION_IDS = VALID_COUNTERS;
 
 function parseTabFromUrl(pathname: string, search: string): ActiveTab {
   const params = new URLSearchParams(search);
@@ -222,10 +201,10 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Global Escape handler for modals & drawer
+  // Global Escape handler for modals & drawer (respects nested modal defaultPrevented)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (showShareModal) {
         setShowShareModal(false);
       } else if (showInfoModal) {
@@ -326,7 +305,22 @@ export default function App() {
     }
   }, [selectedCounterId, devicesList, selectedCounterMeta]);
 
-  const { isConnected, isRecording, connect, startRecording, stopRecording } = useLiveVoice();
+  const {
+    isConnected,
+    isRecording,
+    isSpeaking,
+    isReconnecting,
+    captureMode,
+    inputTranscript,
+    outputTranscript,
+    goAwayNotice,
+    error: voiceError,
+    connect,
+    disconnect,
+    startRecording,
+    stopRecording,
+    stopAllPlayback,
+  } = useLiveVoice({ lang });
 
   // Scroll to bottom of chat
   useEffect(() => {
@@ -591,6 +585,13 @@ export default function App() {
     <div
       className={`w-full h-full font-sans overflow-hidden flex flex-col relative transition-colors duration-300 ${bgClass}`}
     >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-600 focus:text-white focus:text-xs focus:font-bold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Bottom Background Mesh Gradient Only */}
       <div
         className={`absolute bottom-[-10%] right-[-10%] w-[60%] h-[60%] rounded-full transition-all pointer-events-none ${
@@ -676,6 +677,7 @@ export default function App() {
           <nav className="flex items-center gap-1" aria-label="Main navigation">
             <a
               href="/dashboard"
+              aria-current={activeTab === 'dashboard' ? 'page' : undefined}
               onClick={(e) => handleTabChange('dashboard', '/dashboard', e)}
               className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
                 activeTab === 'dashboard'
@@ -691,6 +693,7 @@ export default function App() {
             </a>
             <a
               href="/map"
+              aria-current={activeTab === 'hotspots' ? 'page' : undefined}
               onClick={(e) => handleTabChange('hotspots', '/map', e)}
               className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
                 activeTab === 'hotspots'
@@ -706,6 +709,7 @@ export default function App() {
             </a>
             <a
               href="/stats"
+              aria-current={activeTab === 'analytics' ? 'page' : undefined}
               onClick={(e) => handleTabChange('analytics', '/stats', e)}
               className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
                 activeTab === 'analytics'
@@ -721,6 +725,7 @@ export default function App() {
             </a>
             <a
               href="/help"
+              aria-current={activeTab === 'help' ? 'page' : undefined}
               onClick={(e) => handleTabChange('help', '/help', e)}
               className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
                 activeTab === 'help'
@@ -736,6 +741,7 @@ export default function App() {
             </a>
             <a
               href="/docs"
+              aria-current={activeTab === 'docs' ? 'page' : undefined}
               onClick={(e) => handleTabChange('docs', '/docs', e)}
               className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all flex items-center gap-1 ${
                 activeTab === 'docs'
@@ -855,7 +861,7 @@ export default function App() {
       )}
 
       {/* Scrollable Main Content Container */}
-      <main className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar">
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar outline-none">
         <section className="w-full flex flex-col gap-5 sm:gap-6 p-4 sm:p-6 pt-28 sm:pt-20 pb-16 transition-all duration-300">
           {/* Stale-Data / Offline Indicator Banner */}
           {isDataStale && (
@@ -1093,7 +1099,16 @@ export default function App() {
                     return (
                       <div
                         key={item.cId}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${item.cId} ${item.name}`}
                         onClick={() => handleSelectCounter(item.cId)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectCounter(item.cId);
+                          }
+                        }}
                         className={`rounded-2xl overflow-hidden border cursor-pointer group transition-all ${
                           isDark
                             ? 'border-white/10 bg-white/5 hover:border-emerald-500'
@@ -1155,7 +1170,16 @@ export default function App() {
                     return (
                       <div
                         key={cId}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={shortLabel}
                         onClick={() => handleSelectCounter(cId, dev)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleSelectCounter(cId, dev);
+                          }
+                        }}
                         className={`rounded-2xl border overflow-hidden cursor-pointer group transition-all ${
                           isSel
                             ? 'border-emerald-500 bg-emerald-500/10'
@@ -1244,7 +1268,7 @@ export default function App() {
         aria-label={t('gracqAssistant')}
         aria-hidden={!isChatOpen}
         className={`fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl transition-transform duration-300 ease-out transform ${
-          isChatOpen ? 'translate-x-0' : 'translate-x-full'
+          isChatOpen ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none'
         }`}
       >
         <div
@@ -1324,8 +1348,78 @@ export default function App() {
             </div>
           </div>
 
+          {/* Live Voice 2.0 Status Bar (AudioWorklet + Gapless PCM Queue + GoAway Reconnect) */}
+          {(isConnected || isReconnecting || voiceError || goAwayNotice) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`px-4 py-2 border-b text-[11px] flex flex-col gap-1 ${
+                isDark
+                  ? 'border-white/10 bg-blue-950/40 text-blue-200'
+                  : 'border-blue-100 bg-blue-50 text-blue-900'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      voiceError
+                        ? 'bg-red-500'
+                        : isReconnecting
+                          ? 'bg-amber-400 animate-pulse'
+                          : isSpeaking
+                            ? 'bg-emerald-400 animate-ping'
+                            : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span>
+                    {voiceError
+                      ? voiceError
+                      : isReconnecting
+                        ? goAwayNotice || 'Reconnecting voice...'
+                        : isSpeaking
+                          ? 'Gracq speaking...'
+                          : isRecording
+                            ? `Listening (${captureMode === 'worklet' ? 'AudioWorklet' : 'PCM'})`
+                            : 'Voice 2.0 connected'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {isSpeaking && (
+                    <button
+                      type="button"
+                      onClick={stopAllPlayback}
+                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer"
+                    >
+                      Mute
+                    </button>
+                  )}
+                  {isConnected && (
+                    <button
+                      type="button"
+                      onClick={disconnect}
+                      className="px-2 py-0.5 rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(inputTranscript || outputTranscript) && (
+                <p className="text-[10px] opacity-85 truncate">
+                  {outputTranscript || inputTranscript}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Chat Messages */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
+          <div
+            role="log"
+            aria-live="polite"
+            aria-label={t('gracqAssistant')}
+            className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar"
+          >
             <div
               className={`p-3 rounded-2xl text-sm leading-relaxed rounded-tl-sm w-[90%] ${
                 isDark ? 'bg-black/40 text-slate-300' : 'bg-slate-100 text-slate-700'
@@ -1381,6 +1475,7 @@ export default function App() {
             <form onSubmit={handleSendMessage} className="flex items-center gap-2 relative">
               <input
                 type="text"
+                aria-label={t('gracqAssistant')}
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder={
