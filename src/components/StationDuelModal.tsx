@@ -1,0 +1,990 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  Swords,
+  ArrowLeftRight,
+  Share2,
+  Check,
+  Trophy,
+  Gauge,
+  Clock,
+  Activity,
+  Calendar,
+  Flame,
+  TrendingUp
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend
+} from 'recharts';
+import {
+  STATIONS,
+  CORRIDOR_MAP,
+  getStationById,
+  isValidCounterId
+} from '../data/stations';
+import { computeStationMomentum } from '../services/corridorIntelligence';
+import type {
+  LiveCounterMap,
+  LiveCounterReading,
+  StationMetadata,
+  SurgeStatus
+} from '../types';
+
+export interface StationDuelModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  isDark: boolean;
+  initialStationA?: string;
+  initialStationB?: string;
+  liveData?: LiveCounterMap;
+  onSelectStation?: (stationId: string) => void;
+}
+
+export interface DuelHistoryPoint {
+  date: string;
+  fullDate: string;
+  countA: number;
+  countB: number;
+  delta: number;
+}
+
+export interface DuelMetricComparison {
+  valueA: number;
+  valueB: number;
+  delta: number;
+  deltaPct: number;
+  winner: 'A' | 'B' | 'tie';
+}
+
+export interface DuelSummary {
+  day: DuelMetricComparison;
+  hour: DuelMetricComparison;
+  ytd: DuelMetricComparison;
+  speed: DuelMetricComparison;
+  peakHour: DuelMetricComparison;
+  peakDay: DuelMetricComparison;
+  surgeA: SurgeStatus;
+  surgeB: SurgeStatus;
+  momentumPctA: number;
+  momentumPctB: number;
+}
+
+const DEFAULT_STATION_A = 'CB1142';
+const DEFAULT_STATION_B = 'CB1101';
+
+/**
+ * Pick a deterministic default rival station that differs from `primaryId`.
+ */
+export function pickDefaultRivalStation(primaryId: string): string {
+  if (primaryId !== DEFAULT_STATION_B && isValidCounterId(DEFAULT_STATION_B)) {
+    return DEFAULT_STATION_B;
+  }
+  if (primaryId !== DEFAULT_STATION_A && isValidCounterId(DEFAULT_STATION_A)) {
+    return DEFAULT_STATION_A;
+  }
+  return STATIONS.find((s) => s.id !== primaryId)?.id ?? STATIONS[0].id;
+}
+
+/**
+ * Parse `?compare=A,B` query string into a validated pair of canonical station IDs.
+ */
+export function parseCompareQueryParam(search: string): [string, string] | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+  const raw = params.get('compare');
+  if (!raw) return null;
+
+  const parts = raw
+    .split(',')
+    .map((part) => part.trim().toUpperCase())
+    .filter(Boolean);
+
+  if (parts.length < 2) return null;
+  const [a, b] = parts;
+  if (!isValidCounterId(a) || !isValidCounterId(b)) return null;
+  if (a === b) return [a, pickDefaultRivalStation(a)];
+  return [a, b];
+}
+
+/**
+ * Build a shareable URL containing `?compare=A,B`.
+ */
+export function buildCompareShareUrl(
+  stationA: string,
+  stationB: string,
+  currentHref?: string
+): string {
+  const safeA = isValidCounterId(stationA) ? stationA : DEFAULT_STATION_A;
+  const safeB = isValidCounterId(stationB) ? stationB : pickDefaultRivalStation(safeA);
+
+  const fallbackOrigin =
+    typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : 'https://fb.netdev.be/hotspots';
+
+  try {
+    const url = new URL(currentHref ?? fallbackOrigin);
+    url.searchParams.set('compare', `${safeA},${safeB}`);
+    return url.toString();
+  } catch {
+    return `?compare=${encodeURIComponent(`${safeA},${safeB}`)}`;
+  }
+}
+
+function compareValues(valueA: number, valueB: number): DuelMetricComparison {
+  const safeA = Number.isFinite(valueA) ? valueA : 0;
+  const safeB = Number.isFinite(valueB) ? valueB : 0;
+  const delta = Math.round((safeA - safeB) * 10) / 10;
+  const deltaPct =
+    safeB > 0
+      ? Math.round(((safeA - safeB) / safeB) * 1000) / 10
+      : safeA > 0
+        ? 100
+        : 0;
+  const winner: 'A' | 'B' | 'tie' =
+    safeA > safeB ? 'A' : safeB > safeA ? 'B' : 'tie';
+
+  return { valueA: safeA, valueB: safeB, delta, deltaPct, winner };
+}
+
+export function resolveLiveReading(
+  station: StationMetadata,
+  reading?: LiveCounterReading | null
+): Required<Pick<LiveCounterReading, 'day_cnt' | 'hour_cnt' | 'year_cnt'>> & {
+  cnt_time?: string;
+} {
+  const day_cnt =
+    typeof reading?.day_cnt === 'number' && Number.isFinite(reading.day_cnt)
+      ? Math.max(0, Math.round(reading.day_cnt))
+      : station.peakDayBikes;
+  const hour_cnt =
+    typeof reading?.hour_cnt === 'number' && Number.isFinite(reading.hour_cnt)
+      ? Math.max(0, Math.round(reading.hour_cnt))
+      : station.peakHourBikes;
+  const year_cnt =
+    typeof reading?.year_cnt === 'number' && Number.isFinite(reading.year_cnt)
+      ? Math.max(0, Math.round(reading.year_cnt))
+      : Math.round(station.peakDayBikes * 185);
+
+  return { day_cnt, hour_cnt, year_cnt, cnt_time: reading?.cnt_time };
+}
+
+/**
+ * Compute full head-to-head comparison metrics between two stations.
+ */
+export function computeDuelSummary(
+  stationA: StationMetadata,
+  stationB: StationMetadata,
+  liveA?: LiveCounterReading | null,
+  liveB?: LiveCounterReading | null,
+  asOfDate?: Date
+): DuelSummary {
+  const resolvedA = resolveLiveReading(stationA, liveA);
+  const resolvedB = resolveLiveReading(stationB, liveB);
+
+  const momentumA = computeStationMomentum(stationA, resolvedA, { asOfDate });
+  const momentumB = computeStationMomentum(stationB, resolvedB, { asOfDate });
+
+  return {
+    day: compareValues(resolvedA.day_cnt, resolvedB.day_cnt),
+    hour: compareValues(resolvedA.hour_cnt, resolvedB.hour_cnt),
+    ytd: compareValues(resolvedA.year_cnt, resolvedB.year_cnt),
+    speed: compareValues(stationA.avgSpeedKmh, stationB.avgSpeedKmh),
+    peakHour: compareValues(stationA.peakHourBikes, stationB.peakHourBikes),
+    peakDay: compareValues(stationA.peakDayBikes, stationB.peakDayBikes),
+    surgeA: momentumA.status,
+    surgeB: momentumB.status,
+    momentumPctA: momentumA.compositeDeltaPct,
+    momentumPctB: momentumB.compositeDeltaPct
+  };
+}
+
+function extractDailyMap(raw: unknown): Record<string, number> {
+  const record = raw as Record<string, unknown> | null | undefined;
+  const payload = record?.data ?? record?.history ?? raw;
+  const entries = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object'
+      ? Object.values(payload as Record<string, unknown>)
+      : [];
+
+  const map: Record<string, number> = {};
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const rawDate = item.count_date ?? item.date ?? item.day ?? item.cnt_date;
+    if (!rawDate) continue;
+    const dateStr = String(rawDate).replace(/\//g, '-').slice(0, 10);
+    if (dateStr.length < 8) continue;
+    const cnt =
+      typeof item.count === 'number'
+        ? item.count
+        : typeof item.cnt === 'number'
+          ? item.cnt
+          : typeof item.value === 'number'
+            ? item.value
+            : 0;
+    if (Number.isFinite(cnt)) {
+      map[dateStr] = (map[dateStr] || 0) + Math.max(0, Math.round(cnt));
+    }
+  }
+  return map;
+}
+
+/**
+ * Align two station historical payloads onto a unified chronological 30-day series.
+ */
+export function mergeDualHistorySeries(
+  rawA: unknown,
+  rawB: unknown
+): DuelHistoryPoint[] {
+  const mapA = extractDailyMap(rawA);
+  const mapB = extractDailyMap(rawB);
+  const allDates = Array.from(new Set([...Object.keys(mapA), ...Object.keys(mapB)])).sort();
+
+  return allDates.map((fullDate) => {
+    const countA = mapA[fullDate] ?? 0;
+    const countB = mapB[fullDate] ?? 0;
+    return {
+      date: fullDate.length >= 10 ? fullDate.slice(5) : fullDate,
+      fullDate,
+      countA,
+      countB,
+      delta: countA - countB
+    };
+  });
+}
+
+function buildFallbackSeries(
+  stationA: StationMetadata,
+  stationB: StationMetadata,
+  days = 30
+): DuelHistoryPoint[] {
+  const today = new Date();
+  const points: DuelHistoryPoint[] = [];
+
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    const fullDate = d.toISOString().slice(0, 10);
+    const dow = d.getDay();
+    const weekendFactor = dow === 0 || dow === 6 ? 0.56 : 1.0;
+    const waveA = 0.88 + 0.16 * Math.sin(i * 0.45);
+    const waveB = 0.88 + 0.16 * Math.cos(i * 0.42 + 0.6);
+
+    const countA = Math.round(stationA.peakDayBikes * 0.78 * weekendFactor * waveA);
+    const countB = Math.round(stationB.peakDayBikes * 0.78 * weekendFactor * waveB);
+
+    points.push({
+      date: fullDate.slice(5),
+      fullDate,
+      countA,
+      countB,
+      delta: countA - countB
+    });
+  }
+  return points;
+}
+
+function formatDateParam(d: Date): string {
+  return d.toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+function formatSigned(value: number, suffix = ''): string {
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toLocaleString()}${suffix}`;
+}
+
+function getSurgeBadgeClasses(status: SurgeStatus): string {
+  switch (status) {
+    case 'surge':
+      return 'bg-rose-500/20 text-rose-400 border-rose-500/40';
+    case 'elevated':
+      return 'bg-amber-500/20 text-amber-400 border-amber-500/40';
+    case 'quiet':
+      return 'bg-sky-500/20 text-sky-400 border-sky-500/40';
+    default:
+      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+  }
+}
+
+export function StationDuelModal({
+  isOpen,
+  onClose,
+  isDark,
+  initialStationA,
+  initialStationB,
+  liveData,
+  onSelectStation
+}: StationDuelModalProps) {
+  const safeInitA =
+    initialStationA && isValidCounterId(initialStationA)
+      ? initialStationA
+      : DEFAULT_STATION_A;
+  const safeInitB =
+    initialStationB &&
+    isValidCounterId(initialStationB) &&
+    initialStationB !== safeInitA
+      ? initialStationB
+      : pickDefaultRivalStation(safeInitA);
+
+  const [stationAId, setStationAId] = useState<string>(safeInitA);
+  const [stationBId, setStationBId] = useState<string>(safeInitB);
+  const [fetchedLiveData, setFetchedLiveData] = useState<LiveCounterMap>({});
+  const [historySeries, setHistorySeries] = useState<DuelHistoryPoint[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
+  const [copiedShare, setCopiedShare] = useState<boolean>(false);
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync initial props whenever modal opens with new targets
+  useEffect(() => {
+    if (!isOpen) return;
+    const nextA =
+      initialStationA && isValidCounterId(initialStationA)
+        ? initialStationA
+        : DEFAULT_STATION_A;
+    const nextB =
+      initialStationB &&
+      isValidCounterId(initialStationB) &&
+      initialStationB !== nextA
+        ? initialStationB
+        : pickDefaultRivalStation(nextA);
+    setStationAId(nextA);
+    setStationBId(nextB);
+  }, [isOpen, initialStationA, initialStationB]);
+
+  // Escape key & initial focus handling for accessibility
+  useEffect(() => {
+    if (!isOpen) return;
+    dialogRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, onClose]);
+
+  // Keep `?compare=A,B` reflected in browser URL while open
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    try {
+      const nextUrl = buildCompareShareUrl(stationAId, stationBId, window.location.href);
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // Ignore history errors in sandboxed iframes
+    }
+  }, [isOpen, stationAId, stationBId]);
+
+  // Fetch live data if parent did not supply it
+  useEffect(() => {
+    if (!isOpen || (liveData && Object.keys(liveData).length > 0)) return;
+    const controller = new AbortController();
+    fetch('/api/bike-data', { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (payload && typeof payload === 'object') {
+          setFetchedLiveData(payload.data ?? payload);
+        }
+      })
+      .catch(() => {
+        // Fallback baselines used automatically
+      });
+    return () => controller.abort();
+  }, [isOpen, liveData]);
+
+  const stationA = useMemo(
+    () => getStationById(stationAId) ?? STATIONS[0],
+    [stationAId]
+  );
+  const stationB = useMemo(
+    () => getStationById(stationBId) ?? STATIONS[1],
+    [stationBId]
+  );
+
+  // Fetch 30-day history for both stations in parallel
+  useEffect(() => {
+    if (!isOpen) return;
+    const controller = new AbortController();
+    const end = new Date();
+    const start = new Date();
+    start.setDate(end.getDate() - 30);
+    const startParam = formatDateParam(start);
+    const endParam = formatDateParam(end);
+
+    setIsLoadingHistory(true);
+    Promise.all([
+      fetch(
+        `/api/bike-history-query?featureID=${encodeURIComponent(stationA.id)}&startDate=${startParam}&endDate=${endParam}`,
+        { signal: controller.signal }
+      ).then((r) => (r.ok ? r.json() : null)),
+      fetch(
+        `/api/bike-history-query?featureID=${encodeURIComponent(stationB.id)}&startDate=${startParam}&endDate=${endParam}`,
+        { signal: controller.signal }
+      ).then((r) => (r.ok ? r.json() : null))
+    ])
+      .then(([rawA, rawB]) => {
+        const merged = mergeDualHistorySeries(rawA, rawB);
+        if (merged.length > 0) {
+          setHistorySeries(merged);
+        } else {
+          setHistorySeries(buildFallbackSeries(stationA, stationB));
+        }
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          setHistorySeries(buildFallbackSeries(stationA, stationB));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingHistory(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [isOpen, stationA, stationB]);
+
+  const effectiveLiveData = liveData && Object.keys(liveData).length > 0 ? liveData : fetchedLiveData;
+
+  const summary = useMemo(
+    () =>
+      computeDuelSummary(
+        stationA,
+        stationB,
+        effectiveLiveData?.[stationA.id],
+        effectiveLiveData?.[stationB.id]
+      ),
+    [stationA, stationB, effectiveLiveData]
+  );
+
+  const periodTotals = useMemo(() => {
+    const totalA = historySeries.reduce((sum, pt) => sum + pt.countA, 0);
+    const totalB = historySeries.reduce((sum, pt) => sum + pt.countB, 0);
+    const days = Math.max(1, historySeries.length);
+    return {
+      totalA,
+      totalB,
+      avgA: Math.round(totalA / days),
+      avgB: Math.round(totalB / days),
+      delta: totalA - totalB
+    };
+  }, [historySeries]);
+
+  const shareUrl = useMemo(
+    () => buildCompareShareUrl(stationA.id, stationB.id),
+    [stationA.id, stationB.id]
+  );
+
+  const handleCopyShareLink = async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2200);
+    } catch {
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2200);
+    }
+  };
+
+  const handleSwap = () => {
+    setStationAId(stationB.id);
+    setStationBId(stationA.id);
+  };
+
+  if (!isOpen) return null;
+
+  const corridorA = CORRIDOR_MAP[stationA.corridor];
+  const corridorB = CORRIDOR_MAP[stationB.corridor];
+
+  const surfaceClass = isDark
+    ? 'bg-[#0b1220] border-white/10 text-white'
+    : 'bg-white border-slate-200 text-slate-900 shadow-2xl';
+  const subCardClass = isDark
+    ? 'bg-white/5 border-white/10'
+    : 'bg-slate-50 border-slate-200';
+
+  const dayTotalCombined = Math.max(1, summary.day.valueA + summary.day.valueB);
+  const sharePctA = Math.round((summary.day.valueA / dayTotalCombined) * 100);
+  const sharePctB = 100 - sharePctA;
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="station-duel-title"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
+      >
+        {/* Header */}
+        <div className="flex flex-wrap justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
+                <Swords size={20} />
+              </span>
+              <div>
+                <h2 id="station-duel-title" className="text-xl font-black tracking-tight">
+                  Head-to-Head Station Duel
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Live flow delta, 30-day historical overlay, and speed &amp; peak-hour showdown
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                copiedShare
+                  ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
+                  : isDark
+                    ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+              }`}
+              title={shareUrl}
+            >
+              {copiedShare ? <Check size={14} /> : <Share2 size={14} />}
+              {copiedShare ? 'Copied ?compare link!' : `Share ?compare=${stationA.id},${stationB.id}`}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close station duel modal"
+              className={`p-2 rounded-full transition-colors cursor-pointer ${
+                isDark
+                  ? 'bg-white/10 hover:bg-white/20 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
+            >
+              <X size={20} />
+            </button>
+          </div>
+        </div>
+
+        {/* Station A vs Station B Selector Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-center my-5">
+          {/* Station A Picker */}
+          <div className={`p-3.5 rounded-2xl border-2 border-emerald-500/50 ${subCardClass}`}>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500">
+                Station A (Emerald)
+              </span>
+              <span
+                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${getSurgeBadgeClasses(summary.surgeA)}`}
+              >
+                {summary.surgeA} ({formatSigned(summary.momentumPctA, '%')})
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <img
+                src={stationA.photo}
+                alt={stationA.id}
+                className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shrink-0"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationA.id}.jpg`;
+                }}
+              />
+              <div className="flex-1 min-w-0">
+                <select
+                  aria-label="Select Station A"
+                  value={stationA.id}
+                  onChange={(e) => setStationAId(e.target.value)}
+                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                    isDark
+                      ? 'bg-black/70 border-emerald-500/40 text-emerald-300'
+                      : 'bg-white border-emerald-400 text-emerald-900'
+                  }`}
+                >
+                  {STATIONS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: corridorA.color }}
+                  />
+                  <span className="truncate">
+                    {corridorA.name} • {stationA.commune}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Swap Button */}
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={handleSwap}
+              aria-label="Swap Station A and Station B"
+              className={`p-3 rounded-2xl border transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
+                  : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+              }`}
+              title="Swap stations"
+            >
+              <ArrowLeftRight size={18} />
+            </button>
+          </div>
+
+          {/* Station B Picker */}
+          <div className={`p-3.5 rounded-2xl border-2 border-blue-500/50 ${subCardClass}`}>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-blue-500">
+                Station B (Blue)
+              </span>
+              <span
+                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${getSurgeBadgeClasses(summary.surgeB)}`}
+              >
+                {summary.surgeB} ({formatSigned(summary.momentumPctB, '%')})
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <img
+                src={stationB.photo}
+                alt={stationB.id}
+                className="w-11 h-11 rounded-xl object-cover border border-blue-500/40 shrink-0"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationB.id}.jpg`;
+                }}
+              />
+              <div className="flex-1 min-w-0">
+                <select
+                  aria-label="Select Station B"
+                  value={stationB.id}
+                  onChange={(e) => setStationBId(e.target.value)}
+                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                    isDark
+                      ? 'bg-black/70 border-blue-500/40 text-blue-300'
+                      : 'bg-white border-blue-400 text-blue-900'
+                  }`}
+                >
+                  {STATIONS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: corridorB.color }}
+                  />
+                  <span className="truncate">
+                    {corridorB.name} • {stationB.commune}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Flow Delta Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
+          {[
+            {
+              label: 'Today Flow',
+              icon: <Activity size={14} className="text-emerald-500" />,
+              metric: summary.day,
+              unit: 'bikes'
+            },
+            {
+              label: 'Past Hour Flow',
+              icon: <Flame size={14} className="text-amber-500" />,
+              metric: summary.hour,
+              unit: 'bikes/h'
+            },
+            {
+              label: 'YTD Cumulative',
+              icon: <TrendingUp size={14} className="text-blue-500" />,
+              metric: summary.ytd,
+              unit: 'bikes'
+            }
+          ].map(({ label, icon, metric, unit }) => (
+            <div key={label} className={`p-4 rounded-2xl border ${subCardClass}`}>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  {icon} {label}
+                </span>
+                <span
+                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                    metric.delta > 0
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : metric.delta < 0
+                        ? 'bg-blue-500/15 text-blue-400'
+                        : 'bg-slate-500/15 text-slate-400'
+                  }`}
+                >
+                  {formatSigned(metric.deltaPct, '%')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <p className="text-[10px] font-mono text-emerald-400">{stationA.id}</p>
+                  <p className="text-xl font-black text-emerald-500">
+                    {metric.valueA.toLocaleString()}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-[10px] font-mono text-blue-400">{stationB.id}</p>
+                  <p className="text-xl font-black text-blue-500">
+                    {metric.valueB.toLocaleString()}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-500/15 flex justify-between">
+                <span>Live Delta (A − B)</span>
+                <span className="font-mono font-bold">
+                  {formatSigned(metric.delta, ` ${unit}`)}
+                </span>
+              </p>
+            </div>
+          ))}
+        </div>
+
+        {/* Proportional Daily Split Bar */}
+        <div className={`p-3.5 rounded-2xl border mb-5 ${subCardClass}`}>
+          <div className="flex justify-between text-xs font-bold mb-1.5">
+            <span className="text-emerald-500">
+              {stationA.id}: {sharePctA}% of combined daily flow
+            </span>
+            <span className="text-blue-500">
+              {stationB.id}: {sharePctB}%
+            </span>
+          </div>
+          <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-700/30">
+            <div
+              className="bg-emerald-500 h-full transition-all duration-500"
+              style={{ width: `${sharePctA}%` }}
+            />
+            <div
+              className="bg-blue-500 h-full transition-all duration-500"
+              style={{ width: `${sharePctB}%` }}
+            />
+          </div>
+        </div>
+
+        {/* 30-Day Dual Recharts Overlay */}
+        <div className={`p-4 rounded-2xl border mb-5 ${subCardClass}`}>
+          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <Calendar size={16} className="text-emerald-500" />
+              30-Day Dual Historical Overlay
+            </h3>
+            <div className="flex items-center gap-3 text-xs font-mono">
+              <span className="text-emerald-500 font-bold">
+                {stationA.id}: {periodTotals.totalA.toLocaleString()} ({periodTotals.avgA.toLocaleString()}/d)
+              </span>
+              <span className="text-slate-400">vs</span>
+              <span className="text-blue-500 font-bold">
+                {stationB.id}: {periodTotals.totalB.toLocaleString()} ({periodTotals.avgB.toLocaleString()}/d)
+              </span>
+            </div>
+          </div>
+
+          <div className="h-[250px] w-full">
+            {isLoadingHistory ? (
+              <div className="h-full flex items-center justify-center text-sm text-slate-400 animate-pulse">
+                Loading 30-day comparative telemetry for {stationA.id} vs {stationB.id}...
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height={240}>
+                <AreaChart
+                  data={historySeries}
+                  margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                >
+                  <defs>
+                    <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                    </linearGradient>
+                    <linearGradient id="duelFillB" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke={isDark ? '#334155' : '#e2e8f0'}
+                  />
+                  <XAxis
+                    dataKey="date"
+                    stroke={isDark ? '#94a3b8' : '#64748b'}
+                    fontSize={10}
+                  />
+                  <YAxis
+                    stroke={isDark ? '#94a3b8' : '#64748b'}
+                    fontSize={10}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                      borderColor: isDark ? '#1e293b' : '#e2e8f0',
+                      color: isDark ? '#f8fafc' : '#0f172a',
+                      borderRadius: '10px',
+                      fontSize: '12px'
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Area
+                    type="monotone"
+                    dataKey="countA"
+                    name={`${stationA.id} (${stationA.commune})`}
+                    stroke="#10b981"
+                    strokeWidth={2.5}
+                    fill="url(#duelFillA)"
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="countB"
+                    name={`${stationB.id} (${stationB.commune})`}
+                    stroke="#3b82f6"
+                    strokeWidth={2.5}
+                    fill="url(#duelFillB)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Speed & Peak-Hour Showdown */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Avg Speed Showdown */}
+          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Gauge size={14} className="text-amber-500" /> Speed Showdown
+              </span>
+              {summary.speed.winner !== 'tie' && (
+                <span className="text-[10px] font-bold text-amber-400 flex items-center gap-1">
+                  <Trophy size={11} />
+                  {summary.speed.winner === 'A' ? stationA.id : stationB.id}
+                </span>
+              )}
+            </div>
+            <div className="flex justify-between items-baseline">
+              <span className="text-lg font-black text-emerald-500">
+                {stationA.speedAvgLabel}
+              </span>
+              <span className="text-xs text-slate-400 font-mono">
+                {formatSigned(summary.speed.delta, ' km/h')}
+              </span>
+              <span className="text-lg font-black text-blue-500">
+                {stationB.speedAvgLabel}
+              </span>
+            </div>
+          </div>
+
+          {/* Peak Hour Showdown */}
+          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Clock size={14} className="text-purple-400" /> Peak-Hour Showdown
+              </span>
+              {summary.peakHour.winner !== 'tie' && (
+                <span className="text-[10px] font-bold text-purple-400 flex items-center gap-1">
+                  <Trophy size={11} />
+                  {summary.peakHour.winner === 'A' ? stationA.id : stationB.id}
+                </span>
+              )}
+            </div>
+            <div className="flex justify-between items-baseline">
+              <div>
+                <p className="text-base font-black text-emerald-500">
+                  {stationA.peakHourBikes} /h
+                </p>
+                <p className="text-[10px] text-slate-400">{stationA.peakHourTime}</p>
+              </div>
+              <span className="text-xs text-slate-400 font-mono">
+                {formatSigned(summary.peakHour.delta)}
+              </span>
+              <div className="text-right">
+                <p className="text-base font-black text-blue-500">
+                  {stationB.peakHourBikes} /h
+                </p>
+                <p className="text-[10px] text-slate-400">{stationB.peakHourTime}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Peak Day Benchmark Showdown */}
+          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Trophy size={14} className="text-emerald-500" /> Peak-Day Baseline
+              </span>
+              {summary.peakDay.winner !== 'tie' && (
+                <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1">
+                  <Trophy size={11} />
+                  {summary.peakDay.winner === 'A' ? stationA.id : stationB.id}
+                </span>
+              )}
+            </div>
+            <div className="flex justify-between items-baseline">
+              <span className="text-lg font-black text-emerald-500">
+                {stationA.peakDayBikes.toLocaleString()}
+              </span>
+              <span className="text-xs text-slate-400 font-mono">
+                {formatSigned(summary.peakDay.delta)}
+              </span>
+              <span className="text-lg font-black text-blue-500">
+                {stationB.peakDayBikes.toLocaleString()}
+              </span>
+            </div>
+            {onSelectStation && (
+              <div className="flex justify-between mt-2 pt-2 border-t border-slate-500/15 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onSelectStation(stationA.id)}
+                  className="text-emerald-400 hover:underline font-bold cursor-pointer"
+                >
+                  Inspect {stationA.id}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectStation(stationB.id)}
+                  className="text-blue-400 hover:underline font-bold cursor-pointer"
+                >
+                  Inspect {stationB.id}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
