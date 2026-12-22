@@ -28,6 +28,7 @@ app.use(express.json({ limit: "32kb" }));
 // Enforce strict HTTP method allow-list & BFF security headers (mandatory-secure-web-skills)
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "POST", "OPTIONS"]);
 app.use((req, res, next) => {
+  res.removeHeader("X-Powered-By");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -832,8 +833,9 @@ app.get("/api/healthz", (_req, res) => {
       ? Object.keys(cachedBikeData.data).length
       : 0;
 
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
-  res.json({
+  res.status(200).json({
     status: "ok",
     service: "brussels-fast-bike-stats",
     uptimeSeconds: Math.round(process.uptime()),
@@ -1107,7 +1109,23 @@ async function startStandaloneServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath, { maxAge: "1y", immutable: true }));
+    app.use(express.static(distPath, {
+      maxAge: "1y",
+      immutable: true,
+      setHeaders: (res, filePath) => {
+        const base = path.basename(filePath);
+        if (base === "sw.js") {
+          res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        } else if (base === "nd-analytics.js") {
+          res.setHeader("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=86400");
+        }
+      },
+    }));
+    app.use("/api", (_req, res) => {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.status(404).json({ error: "Not Found" });
+    });
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

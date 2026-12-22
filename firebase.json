@@ -31,6 +31,12 @@
           ]
         },
         {
+          "source": "/sw.js",
+          "headers": [
+            { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
+          ]
+        },
+        {
           "source": "/assets/**",
           "headers": [
             {
@@ -84,6 +90,27 @@
       ],
       "rewrites": [
         {
+          "source": "/api/healthz",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/api/**",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
+          "source": "/live",
+          "run": {
+            "serviceId": "bbbc-backend",
+            "region": "europe-west1"
+          }
+        },
+        {
           "source": "/docs",
           "run": {
             "serviceId": "bbbc-backend",
@@ -123,20 +150,6 @@
         {
           "source": "/help",
           "destination": "/index.html"
-        },
-        {
-          "source": "/api/**",
-          "run": {
-            "serviceId": "bbbc-backend",
-            "region": "europe-west1"
-          }
-        },
-        {
-          "source": "/live",
-          "run": {
-            "serviceId": "bbbc-backend",
-            "region": "europe-west1"
-          }
         },
         {
           "source": "**",
