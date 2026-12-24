@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, CircleMarker } from 'react-leaflet';
 import L from 'leaflet';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   MapPin,
   Layers,
@@ -9,7 +10,8 @@ import {
   X,
   Swords,
   Flame,
-  Filter
+  Filter,
+  AlertCircle
 } from 'lucide-react';
 import {
   STATIONS,
@@ -23,6 +25,8 @@ import {
   pickDefaultRivalStation,
   resolveLiveReading
 } from './StationDuelModal';
+import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 import type {
   CorridorId,
   LiveCounterMap,
@@ -32,6 +36,7 @@ import type {
 } from '../types';
 
 export type IntensityMetric = 'hour' | 'day' | 'ytd';
+export type MapStyle = 'google-streets' | 'google-satellite' | 'osm';
 
 export interface MapTabProps {
   isDark: boolean;
@@ -58,7 +63,7 @@ export interface MarkerIntensityVisual {
 }
 
 function escapeHtml(raw: string): string {
-  return raw
+  return String(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -78,7 +83,7 @@ export function formatCompactCount(value: number): string {
     return `${Math.round(value / 1000)}k`;
   }
   if (value >= 1_000) {
-    return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return `${(value / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
   }
   return String(Math.round(value));
 }
@@ -206,9 +211,9 @@ const createBikeCounterIcon = (
   const safeValue = escapeHtml(badgeText);
   const safePhoto = escapeHtml(station.photo);
   const corridorColor = escapeHtml(CORRIDOR_MAP[station.corridor]?.color ?? '#10b981');
-  const size = intensity.iconSize;
+  const size = Number(intensity.iconSize) || 40;
   const half = Math.round(size / 2);
-  const badgeClass = badgeOverrideClass ?? intensity.badgeColorClass;
+  const badgeClass = escapeHtml(badgeOverrideClass ?? intensity.badgeColorClass);
 
   const surgeRing = intensity.hasSurgeHalo
     ? `<span class="absolute -inset-2 rounded-full animate-ping opacity-45 pointer-events-none" style="background-color: ${escapeHtml(intensity.haloColor)};"></span>`
@@ -221,7 +226,7 @@ const createBikeCounterIcon = (
         <img src="${safePhoto}" alt="${safeId}" class="w-full h-full object-cover" />
       </div>
 
-      <div class="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded-full text-[10px] shadow-md whitespace-nowrap font-mono ${badgeClass}">
+      <div class="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded-full text-[10px] shadow-md whitespace-nowrap font-mono tabular-nums ${badgeClass}">
         ${safeValue}
       </div>
 
@@ -247,11 +252,14 @@ export function MapTab({
   onSelectCounter,
   liveData: liveDataProp
 }: MapTabProps) {
+  const { lang, t, formatNumber, getMonthShort, localizeCorridor, localizeCommune, localizeMomentum } =
+    useI18n();
+
   const nowIso = new Date().toISOString();
   const currentYm = nowIso.slice(0, 7);
   const priorYearYm = `${parseInt(currentYm.slice(0, 4), 10) - 1}-${currentYm.slice(5, 7)}`;
 
-  const [mapStyle, setMapStyle] = useState<'carto' | 'osm' | 'google-streets' | 'google-satellite'>('carto');
+  const [mapStyle, setMapStyle] = useState<MapStyle>('google-streets');
   const [intensityMetric, setIntensityMetric] = useState<IntensityMetric>('day');
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
   const [primaryMonth, setPrimaryMonth] = useState<string>(currentYm);
@@ -262,6 +270,12 @@ export function MapTab({
   const [selectedCommune, setSelectedCommune] = useState<string | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showCommuneChips, setShowCommuneChips] = useState<boolean>(false);
+
+  // Tile provider resiliency notice
+  const [tileFallbackNotice, setTileFallbackNotice] = useState<string | null>(null);
+  const tileErrorCountRef = useRef<number>(0);
+  const hasAutoSwitchedRef = useRef<boolean>(false);
+  const prevSearchActiveRef = useRef<boolean>(false);
 
   // Live telemetry state (when parent does not pass liveData)
   const [fetchedLiveData, setFetchedLiveData] = useState<LiveCounterMap>({});
@@ -353,24 +367,67 @@ export function MapTab({
   }, [effectiveLiveData, intensityMetric]);
 
   const openDuelForStation = (stationId: string) => {
+    const rivalId = pickDefaultRivalStation(stationId);
     setDuelStationA(stationId);
-    setDuelStationB(pickDefaultRivalStation(stationId));
+    setDuelStationB(rivalId);
     setDuelOpen(true);
+    trackEvent('station_duel', {
+      station_id: stationId,
+      compare_station_id: rivalId,
+      action: 'open_map_popup'
+    });
+  };
+
+  const handleMapStyleChange = (nextStyle: MapStyle) => {
+    tileErrorCountRef.current = 0;
+    setTileFallbackNotice(null);
+    setMapStyle(nextStyle);
+    trackEvent('map_layer_change', {
+      map_layer: nextStyle,
+      ui_theme: isDark ? 'dark' : 'light',
+      ui_lang: lang
+    });
+  };
+
+  const handleTileError = useCallback(() => {
+    tileErrorCountRef.current += 1;
+    if (tileErrorCountRef.current >= 3 && !hasAutoSwitchedRef.current) {
+      hasAutoSwitchedRef.current = true;
+      tileErrorCountRef.current = 0;
+      const nextStyle: MapStyle = mapStyle === 'osm' ? 'google-streets' : 'osm';
+      const nextProvider =
+        nextStyle === 'osm' ? t('mapLayerOsm') : t('mapLayerGoogleStreets');
+      setMapStyle(nextStyle);
+      setTileFallbackNotice(t('mapTileFallbackNotice', { provider: nextProvider }));
+      trackEvent('map_layer_change', {
+        map_layer: `${nextStyle}-fallback`,
+        ui_theme: isDark ? 'dark' : 'light',
+        ui_lang: lang
+      });
+    }
+  }, [mapStyle, t, isDark, lang]);
+
+  const handleSearchChange = (nextVal: string) => {
+    setSearchQuery(nextVal);
+    const isActive = nextVal.trim().length > 0;
+    if (isActive !== prevSearchActiveRef.current) {
+      prevSearchActiveRef.current = isActive;
+      trackEvent('map_filter_change', {
+        filter_type: 'search',
+        filter_value: isActive ? 'active' : 'cleared'
+      });
+    }
   };
 
   const getTileUrl = () => {
     switch (mapStyle) {
       case 'osm':
-        return 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-      case 'google-streets':
-        return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+        return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
       case 'google-satellite':
-        return 'https://mt1.google.com/vt/lyrs=s,h&x={x}&y={y}&z={z}';
-      case 'carto':
+        return `https://mt{s}.google.com/vt/lyrs=s,h&hl=${lang}&x={x}&y={y}&z={z}`;
+      case 'google-streets':
       default:
-        return isDark
-          ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-          : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+        return `https://mt{s}.google.com/vt/lyrs=m&hl=${lang}&x={x}&y={y}&z={z}`;
     }
   };
 
@@ -378,48 +435,65 @@ export function MapTab({
     if (mapStyle === 'osm') {
       return '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
     }
-    if (mapStyle.startsWith('google')) {
-      return '&copy; Google Maps';
-    }
-    return '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
+    return '&copy; Google Maps';
+  };
+
+  const formatYmLabel = (ym: string) => {
+    const monthNum = parseInt(ym.slice(5, 7), 10);
+    const monthShort = Number.isFinite(monthNum) ? getMonthShort(monthNum - 1) : ym.slice(5, 7);
+    return `${monthShort || ym.slice(5, 7)} ${ym.slice(0, 4)}`;
   };
 
   const hasActiveFilters =
     selectedCorridor !== 'all' || selectedCommune !== 'all' || searchQuery.trim().length > 0;
 
+  const activeMetricLabel =
+    intensityMetric === 'hour'
+      ? t('mapMetricHour')
+      : intensityMetric === 'ytd'
+        ? t('mapMetricYtd')
+        : t('mapMetricToday');
+
+  const layerOptions: ReadonlyArray<{ id: MapStyle; label: string; activeBg: string }> = [
+    { id: 'google-streets', label: t('mapLayerGoogleStreets'), activeBg: 'bg-emerald-500' },
+    { id: 'google-satellite', label: t('mapLayerGoogleSatellite'), activeBg: 'bg-indigo-600' },
+    { id: 'osm', label: t('mapLayerOsm'), activeBg: 'bg-blue-600' }
+  ];
+
   return (
     <div
-      className={`flex-1 border rounded-3xl p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} min-h-[640px]`}
+      className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} min-h-[640px]`}
     >
       {/* Top Header & Controls */}
       <div className="flex justify-between items-start mb-3 z-10 flex-wrap gap-3">
         <div>
-          <h2 className="text-xl font-bold flex items-center gap-2">
+          <h2 className="text-xl font-bold flex items-center gap-2 flex-wrap">
             <MapPin className="text-emerald-500" size={22} />
-            Corridor Map 2.0
-            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
-              {filteredStations.length}/{STATIONS.length} Stations
+            {t('mapTitle')}
+            <span className="text-xs font-mono tabular-nums font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+              {t('mapStationsCount', {
+                visible: filteredStations.length,
+                total: STATIONS.length
+              })}
             </span>
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Proportional flow intensity markers with surge halos • Click any totem to inspect or duel
-          </p>
+          <p className="text-xs text-slate-400 mt-0.5">{t('mapSubtitle')}</p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {/* Flow Intensity Metric Switcher (Past Hour / Today / YTD) */}
           <div
             role="group"
-            aria-label="Flow intensity metric"
+            aria-label={t('mapFlowMetricAria')}
             className={`flex items-center gap-1 p-1 rounded-xl border ${
               isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'
             }`}
           >
             {(
               [
-                { id: 'hour', label: 'Past Hour' },
-                { id: 'day', label: 'Today' },
-                { id: 'ytd', label: 'YTD' }
+                { id: 'hour', label: t('mapMetricHour') },
+                { id: 'day', label: t('mapMetricToday') },
+                { id: 'ytd', label: t('mapMetricYtd') }
               ] as const
             ).map((opt) => (
               <button
@@ -428,6 +502,10 @@ export function MapTab({
                 onClick={() => {
                   setIsCompareMode(false);
                   setIntensityMetric(opt.id);
+                  trackEvent('map_filter_change', {
+                    filter_type: 'metric',
+                    filter_value: opt.id
+                  });
                 }}
                 className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                   !isCompareMode && intensityMetric === opt.id
@@ -445,10 +523,17 @@ export function MapTab({
           {/* Head-to-Head Station Duel Button */}
           <button
             type="button"
-            onClick={() => setDuelOpen(true)}
+            onClick={() => {
+              setDuelOpen(true);
+              trackEvent('station_duel', {
+                station_id: duelStationA,
+                compare_station_id: duelStationB,
+                action: 'open_header'
+              });
+            }}
             className="px-3 py-1.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
           >
-            <Swords size={14} /> Station Duel
+            <Swords size={14} /> {t('mapStationDuel')}
           </button>
 
           {/* Comparative Month Mode Controls */}
@@ -459,7 +544,14 @@ export function MapTab({
           >
             <button
               type="button"
-              onClick={() => setIsCompareMode(!isCompareMode)}
+              onClick={() => {
+                const next = !isCompareMode;
+                setIsCompareMode(next);
+                trackEvent('map_filter_change', {
+                  filter_type: 'compare_months',
+                  filter_value: next ? 'active' : 'cleared'
+                });
+              }}
               className={`px-2.5 py-1 text-xs font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer ${
                 isCompareMode
                   ? 'bg-emerald-500 text-white shadow'
@@ -468,13 +560,13 @@ export function MapTab({
                     : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              <GitCompare size={14} /> Compare Months
+              <GitCompare size={14} /> {t('mapCompareMonths')}
             </button>
 
             {isCompareMode && (
-              <div className="flex items-center gap-1.5 text-xs font-bold">
+              <div className="flex items-center gap-1.5 text-xs font-bold tabular-nums">
                 <select
-                  aria-label="Primary month"
+                  aria-label={t('mapPrimaryMonthAria')}
                   value={primaryMonth}
                   onChange={(e) => setPrimaryMonth(e.target.value)}
                   className={`px-2 py-0.5 rounded-md text-xs font-bold outline-none border ${
@@ -489,14 +581,14 @@ export function MapTab({
                     const ym = d.toISOString().slice(0, 7);
                     return (
                       <option key={ym} value={ym}>
-                        {ym}
+                        {formatYmLabel(ym)}
                       </option>
                     );
                   })}
                 </select>
-                <span className="text-slate-400">vs</span>
+                <span className="text-slate-400">{t('mapVsLabel')}</span>
                 <select
-                  aria-label="Comparison month"
+                  aria-label={t('mapCompareMonthAria')}
                   value={compareMonth}
                   onChange={(e) => setCompareMonth(e.target.value)}
                   className={`px-2 py-0.5 rounded-md text-xs font-bold outline-none border ${
@@ -511,7 +603,7 @@ export function MapTab({
                     const ym = d.toISOString().slice(0, 7);
                     return (
                       <option key={ym} value={ym}>
-                        {ym}
+                        {formatYmLabel(ym)}
                       </option>
                     );
                   })}
@@ -520,52 +612,41 @@ export function MapTab({
             )}
           </div>
 
-          {/* Map Layer Selector */}
+          {/* Map Layer Selector (Google Maps / Satellite / OpenStreetMap) */}
           <div
+            role="group"
+            aria-label={t('mapLayerAria')}
             className={`flex items-center gap-1 p-1 rounded-xl border ${
               isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'
             }`}
           >
-            <Layers size={14} className="ml-1.5 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => setMapStyle('carto')}
-              className={`px-2 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                mapStyle === 'carto'
-                  ? 'bg-emerald-500 text-white shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              CARTO
-            </button>
-            <button
-              type="button"
-              onClick={() => setMapStyle('osm')}
-              className={`px-2 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                mapStyle === 'osm'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              OSM
-            </button>
-            <button
-              type="button"
-              onClick={() => setMapStyle('google-streets')}
-              className={`px-2 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                mapStyle === 'google-streets'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Google
-            </button>
+            <Layers size={14} className="ml-1.5 mr-0.5 text-slate-400 shrink-0" />
+            {layerOptions.map((opt) => {
+              const active = mapStyle === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleMapStyleChange(opt.id)}
+                  className={`relative z-0 px-2.5 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                    active
+                      ? 'text-white'
+                      : isDark
+                        ? 'text-slate-400 hover:text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="active-map-layer"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className={`absolute inset-0 rounded-lg -z-10 shadow-sm ${opt.activeBg}`}
+                    />
+                  )}
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -582,9 +663,9 @@ export function MapTab({
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search station ID, street, postal code, commune..."
-              aria-label="Search Brussels bike stations"
+              onChange={(e) => handleSearchChange(e.target.value)}
+              placeholder={t('mapSearchPlaceholder')}
+              aria-label={t('mapSearchAria')}
               className={`w-full pl-9 pr-8 py-1.5 rounded-xl text-xs border outline-none transition-all ${
                 isDark
                   ? 'bg-black/50 border-white/10 text-white placeholder:text-slate-500 focus:border-emerald-500/60'
@@ -594,8 +675,8 @@ export function MapTab({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear station search"
+                onClick={() => handleSearchChange('')}
+                aria-label={t('mapClearSearchAria')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
               >
                 <X size={13} />
@@ -609,14 +690,15 @@ export function MapTab({
             onClick={() => setShowCommuneChips((prev) => !prev)}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
               showCommuneChips || selectedCommune !== 'all'
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500 dark:text-emerald-400'
                 : isDark
                   ? 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
                   : 'bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900'
             }`}
           >
             <Filter size={13} />
-            Communes {selectedCommune !== 'all' ? `(${selectedCommune})` : ''}
+            {t('mapCommunesBtn')}{' '}
+            {selectedCommune !== 'all' ? `(${localizeCommune(selectedCommune)})` : ''}
           </button>
 
           {hasActiveFilters && (
@@ -626,20 +708,35 @@ export function MapTab({
                 setSelectedCorridor('all');
                 setSelectedCommune('all');
                 setSearchQuery('');
+                prevSearchActiveRef.current = false;
+                trackEvent('map_filter_change', {
+                  filter_type: 'reset',
+                  filter_value: 'cleared'
+                });
               }}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
-              Reset filters
+              {t('mapResetFilters')}
             </button>
           )}
         </div>
 
         {/* Corridor Filter Chips */}
-        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by corridor">
+        <div
+          className="flex items-center gap-1.5 flex-wrap"
+          role="group"
+          aria-label={t('mapFilterCorridorAria')}
+        >
           <button
             type="button"
-            onClick={() => setSelectedCorridor('all')}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
+            onClick={() => {
+              setSelectedCorridor('all');
+              trackEvent('map_filter_change', {
+                filter_type: 'corridor',
+                filter_value: 'all'
+              });
+            }}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer tabular-nums ${
               selectedCorridor === 'all'
                 ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
                 : isDark
@@ -647,7 +744,7 @@ export function MapTab({
                   : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            All Corridors ({STATIONS.length})
+            {t('mapAllCorridors', { count: STATIONS.length })}
           </button>
           {CORRIDORS.map((corridor) => {
             const count = STATIONS.filter((s) => s.corridor === corridor.id).length;
@@ -656,8 +753,15 @@ export function MapTab({
               <button
                 key={corridor.id}
                 type="button"
-                onClick={() => setSelectedCorridor(active ? 'all' : corridor.id)}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                onClick={() => {
+                  const next = active ? 'all' : corridor.id;
+                  setSelectedCorridor(next);
+                  trackEvent('map_filter_change', {
+                    filter_type: 'corridor',
+                    filter_value: next
+                  });
+                }}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition-all cursor-pointer tabular-nums ${
                   active
                     ? 'text-white border-transparent shadow-sm'
                     : isDark
@@ -670,7 +774,7 @@ export function MapTab({
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: active ? '#ffffff' : corridor.color }}
                 />
-                {corridor.name}
+                {localizeCorridor(corridor.id)}
                 <span className="opacity-75">({count})</span>
               </button>
             );
@@ -678,48 +782,127 @@ export function MapTab({
         </div>
 
         {/* Collapsible Commune Filter Chips */}
-        {showCommuneChips && (
-          <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter by commune">
-            <button
-              type="button"
-              onClick={() => setSelectedCommune('all')}
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
-                selectedCommune === 'all'
-                  ? 'bg-blue-600 text-white border-blue-600'
-                  : isDark
-                    ? 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
-              }`}
+        <AnimatePresence initial={false}>
+          {showCommuneChips && (
+            <motion.div
+              key="commune-chips-drawer"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className="overflow-hidden"
             >
-              All Communes
-            </button>
-            {communes.map((commune) => {
-              const active = selectedCommune === commune;
-              return (
+              <div
+                className="flex items-center gap-1.5 flex-wrap pt-0.5"
+                role="group"
+                aria-label={t('mapFilterCommuneAria')}
+              >
                 <button
-                  key={commune}
                   type="button"
-                  onClick={() => setSelectedCommune(active ? 'all' : commune)}
+                  onClick={() => {
+                    setSelectedCommune('all');
+                    trackEvent('map_filter_change', {
+                      filter_type: 'commune',
+                      filter_value: 'all'
+                    });
+                  }}
                   className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
-                    active
+                    selectedCommune === 'all'
                       ? 'bg-blue-600 text-white border-blue-600'
                       : isDark
                         ? 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
                         : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {commune}
+                  {t('mapAllCommunes')}
                 </button>
-              );
-            })}
-          </div>
-        )}
+                {communes.map((commune) => {
+                  const active = selectedCommune === commune;
+                  return (
+                    <button
+                      key={commune}
+                      type="button"
+                      onClick={() => {
+                        const next = active ? 'all' : commune;
+                        setSelectedCommune(next);
+                        trackEvent('map_filter_change', {
+                          filter_type: 'commune',
+                          filter_value: next
+                        });
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : isDark
+                            ? 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {localizeCommune(commune)}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Interactive Map View with Explicit Height to Prevent Leaflet 0px Height Collapse */}
-      <div className="w-full h-[500px] min-h-[480px] rounded-2xl overflow-hidden relative z-0 border border-black/10 shadow-inner">
+      {/* Subtle Dismissible Tile Provider Fallback Notice */}
+      <AnimatePresence>
+        {tileFallbackNotice && (
+          <motion.div
+            key="tile-fallback-notice"
+            role="status"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18 }}
+            className={`mb-3 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              isDark
+                ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                : 'bg-amber-50 border-amber-300 text-amber-900'
+            }`}
+          >
+            <span className="flex items-center gap-2 font-medium">
+              <AlertCircle size={14} className="text-amber-500 shrink-0" />
+              {tileFallbackNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setTileFallbackNotice(null)}
+              className="px-2 py-0.5 rounded-lg text-[11px] font-bold hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+            >
+              {t('mapDismissNotice')}
+              <X size={12} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Interactive Map View with Explicit Height & Dark-Tile CSS Support */}
+      <div
+        className={`w-full h-[500px] min-h-[480px] rounded-2xl overflow-hidden relative z-0 border border-black/10 shadow-inner ${
+          isDark ? 'leaflet-dark' : ''
+        } ${isDark && mapStyle !== 'google-satellite' ? 'map-dark-tiles' : ''}`}
+      >
         <MapContainer center={[50.8467, 4.3525]} zoom={12} style={{ height: '500px', width: '100%' }}>
-          <TileLayer key={mapStyle + String(isDark)} url={getTileUrl()} attribution={getAttribution()} />
+          {mapStyle === 'osm' ? (
+            <TileLayer
+              key={`osm-${lang}-${String(isDark)}`}
+              url={getTileUrl()}
+              attribution={getAttribution()}
+              eventHandlers={{ tileerror: handleTileError }}
+            />
+          ) : (
+            <TileLayer
+              key={`${mapStyle}-${lang}-${String(isDark)}`}
+              url={getTileUrl()}
+              subdomains={['0', '1', '2', '3']}
+              attribution={getAttribution()}
+              eventHandlers={{ tileerror: handleTileError }}
+            />
+          )}
 
           {filteredStations.map((station) => {
             const telemetry = stationTelemetry.byId[station.id];
@@ -780,56 +963,66 @@ export function MapTab({
                           className="text-[10px] font-bold px-1.5 py-0.5 rounded text-white"
                           style={{ backgroundColor: corridorMeta.color }}
                         >
-                          {corridorMeta.name}
+                          {localizeCorridor(station.corridor)}
                         </span>
                       </div>
 
                       <h4 className="font-bold text-sm mt-1.5">{station.street}</h4>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        {station.commune} ({station.postalCode}) • {station.district}
+                        {localizeCommune(station.commune)} ({station.postalCode}) • {station.district}
                       </p>
 
                       {isCompareMode ? (
-                        <div className="my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-xs">
+                        <div className="my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-xs tabular-nums">
                           <div className="flex justify-between py-0.5">
-                            <span className="text-slate-500 font-bold">{primaryMonth}:</span>
+                            <span className="text-slate-500 font-bold">
+                              {formatYmLabel(primaryMonth)}:
+                            </span>
                             <span className="font-black text-emerald-600">
-                              {compMetric.current.toLocaleString()} bikes
+                              {formatNumber(compMetric.current)} {t('bikesUnit')}
                             </span>
                           </div>
                           <div className="flex justify-between py-0.5">
-                            <span className="text-slate-500 font-bold">{compareMonth}:</span>
+                            <span className="text-slate-500 font-bold">
+                              {formatYmLabel(compareMonth)}:
+                            </span>
                             <span className="font-black text-slate-700">
-                              {compMetric.base.toLocaleString()} bikes
+                              {formatNumber(compMetric.base)} {t('bikesUnit')}
                             </span>
                           </div>
                           <div className="flex justify-between py-0.5 border-t mt-1 pt-1 font-bold">
-                            <span>Delta:</span>
+                            <span>{t('mapPopupDelta')}</span>
                             <span className={compMetric.diff >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
                               {compMetric.diff >= 0
-                                ? `+${compMetric.diff.toLocaleString()}`
-                                : compMetric.diff.toLocaleString()}{' '}
+                                ? `+${formatNumber(compMetric.diff)}`
+                                : formatNumber(compMetric.diff)}{' '}
                               ({compMetric.perc > 0 ? '+' : ''}
                               {compMetric.perc}%)
                             </span>
                           </div>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-3 gap-1.5 my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-center">
+                        <div className="grid grid-cols-3 gap-1.5 my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-center tabular-nums">
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">Hour</p>
+                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                              {t('mapPopupHour')}
+                            </p>
                             <p className="text-xs font-black text-blue-600">
-                              {telemetry.reading.hour_cnt.toLocaleString()}
+                              {formatNumber(telemetry.reading.hour_cnt)}
                             </p>
                           </div>
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">Today</p>
+                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                              {t('mapPopupToday')}
+                            </p>
                             <p className="text-xs font-black text-emerald-600">
-                              {telemetry.reading.day_cnt.toLocaleString()}
+                              {formatNumber(telemetry.reading.day_cnt)}
                             </p>
                           </div>
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">YTD</p>
+                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                              {t('mapPopupYtd')}
+                            </p>
                             <p className="text-xs font-black text-indigo-600">
                               {formatCompactCount(telemetry.reading.year_cnt)}
                             </p>
@@ -837,10 +1030,12 @@ export function MapTab({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between text-[10px] text-slate-500 mb-2">
-                        <span>Avg speed: {station.speedAvgLabel}</span>
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 mb-2 tabular-nums">
+                        <span>
+                          {t('mapPopupAvgSpeed')} {station.speedAvgLabel}
+                        </span>
                         <span className="font-bold uppercase">
-                          {telemetry.momentum.status} (
+                          {localizeMomentum(telemetry.momentum.status)} (
                           {telemetry.momentum.compositeDeltaPct > 0 ? '+' : ''}
                           {telemetry.momentum.compositeDeltaPct}%)
                         </span>
@@ -850,20 +1045,25 @@ export function MapTab({
                         <button
                           type="button"
                           onClick={() => {
+                            trackEvent('station_open', {
+                              station_id: station.id,
+                              corridor_id: station.corridor,
+                              source_surface: 'map_popup'
+                            });
                             if (onSelectCounter) {
                               onSelectCounter(station.id, station);
                             }
                           }}
                           className="py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
                         >
-                          Inspect &rarr;
+                          {t('mapPopupInspect')} &rarr;
                         </button>
                         <button
                           type="button"
                           onClick={() => openDuelForStation(station.id)}
                           className="py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
                         >
-                          <Swords size={12} /> Duel
+                          <Swords size={12} /> {t('mapPopupDuel')}
                         </button>
                       </div>
                     </div>
@@ -876,28 +1076,26 @@ export function MapTab({
       </div>
 
       {/* Flow Intensity & Surge Halo Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-[11px] text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-[11px] text-slate-500 dark:text-slate-400">
         <div className="flex items-center gap-3 flex-wrap">
-          <span className="font-bold flex items-center gap-1 text-slate-300">
+          <span className="font-bold flex items-center gap-1 text-slate-700 dark:text-slate-300">
             <Flame size={13} className="text-rose-400" />
-            Intensity ({intensityMetric === 'hour' ? 'Past Hour' : intensityMetric === 'ytd' ? 'YTD' : 'Today'}):
+            {t('mapLegendIntensity', { metric: activeMetricLabel })}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> Surge halo (&ge;+25%)
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> {t('mapLegendSurge')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> Elevated (&ge;+10%)
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> {t('mapLegendElevated')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Normal flow
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> {t('mapLegendNormal')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block" /> Quiet (&le;-20%)
+            <span className="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block" /> {t('mapLegendQuiet')}
           </span>
         </div>
-        <span className="font-mono text-[10px]">
-          Marker size &amp; halo radius scale proportionally to live flow
-        </span>
+        <span className="font-mono text-[10px]">{t('mapLegendScaleNote')}</span>
       </div>
 
       {/* Head-to-Head Station Duel Modal */}

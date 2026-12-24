@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Download,
@@ -16,6 +17,7 @@ import {
   formatCorridorReportAsJson,
 } from '../services/corridorIntelligence';
 import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 
 export interface ShareSnapshotModalProps {
   isOpen: boolean;
@@ -162,7 +164,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   corridorReport,
   selectedStationId,
 }) => {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, localizeCorridor } = useI18n();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -176,8 +178,6 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const score = Math.round(weather?.rideabilityScore ?? 84);
@@ -196,8 +196,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const carsStr = formatNumber(eco.carCommutesAvoided);
   const rideabilityStr = `${score}/100 · ${temp}`;
   const topCorridorStr = topCorridor
-    ? `${topCorridor.name} (${formatNumber(topCorridor.totalDayCount)})`
-    : 'European Quarter';
+    ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(topCorridor.totalDayCount)})`
+    : localizeCorridor('eu-quarter');
+  const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
   const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://fb.netdev.be';
   const summaryText = [
@@ -206,14 +207,21 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     `${t('snapshotToday')}: ${todayStr} (+${formatNumber(hourTotal)}/h)`,
     `${t('snapshotRideability')}: ${rideabilityStr}`,
     `${t('snapshotCo2')}: ${co2Display} | ${kmStr} | ${carsStr} ${t('carTripsDisplacedLabel')}`,
-    selectedStationId ? `Station: ${selectedStationId}` : `${t('snapshotTopCorridor')}: ${topCorridorStr}`,
+    selectedStationId
+      ? t('snapshotStationPrefix', { id: selectedStationId })
+      : `${t('snapshotTopCorridor')}: ${topCorridorStr}`,
     shareUrl,
   ].join('\n');
 
   const handleDownloadPng = () => {
+    trackEvent('data_export', {
+      export_format: 'png_card',
+      station_id: selectedStationId,
+      tab_name: 'dashboard',
+    });
     const canvas = renderPulseCanvas({
       title: t('appTitle'),
-      dateLabel: `${dateStamp} • Brussels Region`,
+      dateLabel: regionDateLabel,
       ytdLabel: t('snapshotYtd'),
       ytdValue: ytdStr,
       todayLabel: t('snapshotToday'),
@@ -239,6 +247,11 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   };
 
   const handleCopySummary = async () => {
+    trackEvent('data_export', {
+      export_format: 'copy_summary',
+      station_id: selectedStationId,
+      tab_name: 'dashboard',
+    });
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(summaryText);
@@ -251,6 +264,11 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   };
 
   const handleNativeShare = async () => {
+    trackEvent('data_export', {
+      export_format: 'native_share',
+      station_id: selectedStationId,
+      tab_name: 'dashboard',
+    });
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -265,11 +283,21 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   };
 
   const handleExportCsv = () => {
+    trackEvent('data_export', {
+      export_format: 'csv_corridors',
+      station_id: selectedStationId,
+      tab_name: 'dashboard',
+    });
     const csv = formatCorridorReportAsCsv(corridorReport);
     triggerBlobDownload(csv, 'text/csv;charset=utf-8', `brussels-bike-corridors-${dateStamp}.csv`);
   };
 
   const handleExportJson = () => {
+    trackEvent('data_export', {
+      export_format: 'json_snapshot',
+      station_id: selectedStationId,
+      tab_name: 'dashboard',
+    });
     const json = formatCorridorReportAsJson(corridorReport, { pretty: true });
     triggerBlobDownload(
       json,
@@ -281,248 +309,267 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   return (
-    <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="share-snapshot-title"
-    >
-      <div
-        className={`w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 sm:p-6 rounded-3xl border shadow-2xl transition-all ${
-          isDark
-            ? 'bg-[#0f172a] border-white/20 text-slate-100'
-            : 'bg-white border-slate-200 text-slate-900'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Modal Header */}
-        <div className="flex justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
-          <div>
-            <h3 id="share-snapshot-title" className="text-lg font-black flex items-center gap-2">
-              <Share2 size={18} className="text-emerald-500" /> {t('shareModalTitle')}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {t('shareModalSubtitle')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('closeModal')}
-            className={`p-1.5 rounded-full transition-colors ${
-              isDark
-                ? 'hover:bg-white/10 text-slate-400 hover:text-white'
-                : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Live SVG Pulse Card Preview */}
-        <div className="my-4 rounded-2xl overflow-hidden border border-emerald-500/30 shadow-lg">
-          <svg
-            viewBox="0 0 1200 630"
-            className="w-full h-auto block"
-            role="img"
-            aria-label={t('shareModalTitle')}
-          >
-            <defs>
-              <linearGradient id="pulseCardBg" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#050914" />
-                <stop offset="55%" stopColor="#0b1d2e" />
-                <stop offset="100%" stopColor="#062c24" />
-              </linearGradient>
-            </defs>
-            <rect width="1200" height="630" fill="url(#pulseCardBg)" />
-            <circle cx="1030" cy="110" r="210" fill="rgba(16,185,129,0.14)" />
-            <circle cx="160" cy="560" r="200" fill="rgba(59,130,246,0.12)" />
-            <rect
-              x="24"
-              y="24"
-              width="1152"
-              height="582"
-              rx="20"
-              fill="none"
-              stroke="rgba(16,185,129,0.35)"
-              strokeWidth="3"
-            />
-            <text x="64" y="82" fill="#34d399" fontSize="20" fontWeight="700" fontFamily="system-ui, sans-serif">
-              FB.NETDEV.BE • BRUSSELS MOBILITY OPEN DATA
-            </text>
-            <text x="64" y="138" fill="#f8fafc" fontSize="42" fontWeight="900" fontFamily="system-ui, sans-serif">
-              {t('appTitle')}
-            </text>
-            <text x="64" y="174" fill="#94a3b8" fontSize="20" fontWeight="600" fontFamily="system-ui, sans-serif">
-              {dateStamp} • Brussels Region
-            </text>
-
-            {/* Row 1 Cards */}
-            <g transform="translate(64,212)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotYtd')}
-              </text>
-              <text x="22" y="92" fill="#ffffff" fontSize="38" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {ytdStr}
-              </text>
-            </g>
-
-            <g transform="translate(430,212)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotToday')}
-              </text>
-              <text x="22" y="92" fill="#38bdf8" fontSize="38" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {todayStr}
-              </text>
-            </g>
-
-            <g transform="translate(796,212)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotRideability')}
-              </text>
-              <text x="22" y="92" fill="#34d399" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {rideabilityStr}
-              </text>
-            </g>
-
-            {/* Row 2 Cards */}
-            <g transform="translate(64,360)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotKm')}
-              </text>
-              <text x="22" y="92" fill="#e2e8f0" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {kmStr}
-              </text>
-            </g>
-
-            <g transform="translate(430,360)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotCo2')}
-              </text>
-              <text x="22" y="92" fill="#34d399" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {co2Display}
-              </text>
-            </g>
-
-            <g transform="translate(796,360)">
-              <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
-              <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
-                {t('snapshotCars')}
-              </text>
-              <text x="22" y="92" fill="#fbbf24" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
-                {carsStr}
-              </text>
-            </g>
-
-            <text x="64" y="548" fill="#cbd5e1" fontSize="20" fontWeight="700" fontFamily="system-ui, sans-serif">
-              {t('snapshotTopCorridor')}: {topCorridorStr}
-            </text>
-            <text x="64" y="580" fill="#64748b" fontSize="16" fontWeight="600" fontFamily="system-ui, sans-serif">
-              CC-BY-SA-4.0 • https://fb.netdev.be
-            </text>
-          </svg>
-        </div>
-
-        {/* Share & Download Actions */}
-        <div className="flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={handleDownloadPng}
-            className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-          >
-            <Download size={15} /> {t('downloadPng')}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCopySummary}
-            className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
-              isDark
-                ? 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
-                : 'bg-slate-100 border-slate-200 hover:bg-slate-200 text-slate-900'
-            }`}
-          >
-            {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
-            {copied ? t('copied') : t('copySummary')}
-          </button>
-
-          {canNativeShare && (
-            <button
-              type="button"
-              onClick={handleNativeShare}
-              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Share2 size={15} /> {t('shareNative')}
-            </button>
-          )}
-        </div>
-
-        {/* Open-Data Export Triggers */}
-        <div
-          className={`mt-4 p-4 rounded-2xl border ${
-            isDark ? 'bg-black/30 border-white/10' : 'bg-slate-50 border-slate-200'
-          }`}
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-snapshot-title"
         >
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
-            {t('openDataExportTitle')}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isDark
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-              }`}
-            >
-              <FileSpreadsheet size={14} /> {t('exportCsv')}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportJson}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isDark
-                  ? 'bg-blue-500/15 border-blue-500/30 text-blue-300 hover:bg-blue-500/25'
-                  : 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
-              }`}
-            >
-              <FileJson size={14} /> {t('exportJson')}
-            </button>
-
-            <a
-              href="/api/export.csv"
-              download={`brussels-live-counters-${dateStamp}.csv`}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
-                isDark
-                  ? 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <ExternalLink size={13} /> {t('apiCsvLink')}
-            </a>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="pt-4 mt-4 border-t border-slate-500/20 flex justify-between items-center">
-          <span className="text-[10px] text-slate-500 dark:text-slate-400">{t('closeHint')}</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 bg-slate-800 dark:bg-white/10 text-white rounded-xl text-xs font-bold hover:bg-slate-700 dark:hover:bg-white/20 transition-colors cursor-pointer"
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className={`w-full max-w-2xl max-h-[92vh] overflow-y-auto custom-scrollbar p-5 sm:p-6 rounded-3xl border shadow-2xl ${
+              isDark
+                ? 'bg-[#0f172a] border-white/20 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            onClick={(e) => e.stopPropagation()}
           >
-            {t('closeModal')}
-          </button>
-        </div>
-      </div>
-    </div>
+            {/* Modal Header */}
+            <div className="flex justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
+              <div>
+                <h3 id="share-snapshot-title" className="text-lg font-black flex items-center gap-2">
+                  <Share2 size={18} className="text-emerald-500" /> {t('shareModalTitle')}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('shareModalSubtitle')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t('closeModal')}
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                  isDark
+                    ? 'hover:bg-white/10 text-slate-400 hover:text-white'
+                    : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Live SVG Pulse Card Preview */}
+            <div className="my-4 rounded-2xl overflow-hidden border border-emerald-500/30 shadow-lg">
+              <svg
+                viewBox="0 0 1200 630"
+                className="w-full h-auto block"
+                role="img"
+                aria-label={t('shareModalTitle')}
+              >
+                <defs>
+                  <linearGradient id="pulseCardBg" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#050914" />
+                    <stop offset="55%" stopColor="#0b1d2e" />
+                    <stop offset="100%" stopColor="#062c24" />
+                  </linearGradient>
+                </defs>
+                <rect width="1200" height="630" fill="url(#pulseCardBg)" />
+                <circle cx="1030" cy="110" r="210" fill="rgba(16,185,129,0.14)" />
+                <circle cx="160" cy="560" r="200" fill="rgba(59,130,246,0.12)" />
+                <rect
+                  x="24"
+                  y="24"
+                  width="1152"
+                  height="582"
+                  rx="20"
+                  fill="none"
+                  stroke="rgba(16,185,129,0.35)"
+                  strokeWidth="3"
+                />
+                <text x="64" y="82" fill="#34d399" fontSize="20" fontWeight="700" fontFamily="system-ui, sans-serif">
+                  FB.NETDEV.BE • BRUSSELS MOBILITY OPEN DATA
+                </text>
+                <text x="64" y="138" fill="#f8fafc" fontSize="42" fontWeight="900" fontFamily="system-ui, sans-serif">
+                  {t('appTitle')}
+                </text>
+                <text x="64" y="174" fill="#94a3b8" fontSize="20" fontWeight="600" fontFamily="system-ui, sans-serif">
+                  {regionDateLabel}
+                </text>
+
+                {/* Row 1 Cards */}
+                <g transform="translate(64,212)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotYtd')}
+                  </text>
+                  <text x="22" y="92" fill="#ffffff" fontSize="38" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {ytdStr}
+                  </text>
+                </g>
+
+                <g transform="translate(430,212)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotToday')}
+                  </text>
+                  <text x="22" y="92" fill="#38bdf8" fontSize="38" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {todayStr}
+                  </text>
+                </g>
+
+                <g transform="translate(796,212)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotRideability')}
+                  </text>
+                  <text x="22" y="92" fill="#34d399" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {rideabilityStr}
+                  </text>
+                </g>
+
+                {/* Row 2 Cards */}
+                <g transform="translate(64,360)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotKm')}
+                  </text>
+                  <text x="22" y="92" fill="#e2e8f0" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {kmStr}
+                  </text>
+                </g>
+
+                <g transform="translate(430,360)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotCo2')}
+                  </text>
+                  <text x="22" y="92" fill="#34d399" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {co2Display}
+                  </text>
+                </g>
+
+                <g transform="translate(796,360)">
+                  <rect width="340" height="124" rx="14" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" />
+                  <text x="22" y="36" fill="#94a3b8" fontSize="16" fontWeight="700" fontFamily="system-ui, sans-serif">
+                    {t('snapshotCars')}
+                  </text>
+                  <text x="22" y="92" fill="#fbbf24" fontSize="36" fontWeight="900" fontFamily="system-ui, sans-serif">
+                    {carsStr}
+                  </text>
+                </g>
+
+                <text x="64" y="548" fill="#cbd5e1" fontSize="20" fontWeight="700" fontFamily="system-ui, sans-serif">
+                  {t('snapshotTopCorridor')}: {topCorridorStr}
+                </text>
+                <text x="64" y="580" fill="#64748b" fontSize="16" fontWeight="600" fontFamily="system-ui, sans-serif">
+                  CC-BY-SA-4.0 • https://fb.netdev.be
+                </text>
+              </svg>
+            </div>
+
+            {/* Share & Download Actions */}
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download size={15} /> {t('downloadPng')}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopySummary}
+                className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
+                    : 'bg-slate-100 border-slate-200 hover:bg-slate-200 text-slate-900'
+                }`}
+              >
+                {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
+                {copied ? t('copied') : t('copySummary')}
+              </button>
+
+              {canNativeShare && (
+                <button
+                  type="button"
+                  onClick={handleNativeShare}
+                  className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Share2 size={15} /> {t('shareNative')}
+                </button>
+              )}
+            </div>
+
+            {/* Open-Data Export Triggers */}
+            <div
+              className={`mt-4 p-4 rounded-2xl border ${
+                isDark ? 'bg-black/30 border-white/10' : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
+                {t('openDataExportTitle')}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                  }`}
+                >
+                  <FileSpreadsheet size={14} /> {t('exportCsv')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-blue-500/15 border-blue-500/30 text-blue-300 hover:bg-blue-500/25'
+                      : 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
+                  }`}
+                >
+                  <FileJson size={14} /> {t('exportJson')}
+                </button>
+
+                <a
+                  href="/api/export.csv"
+                  download={`brussels-live-counters-${dateStamp}.csv`}
+                  onClick={() =>
+                    trackEvent('data_export', {
+                      export_format: 'csv_live',
+                      station_id: selectedStationId,
+                      tab_name: 'dashboard',
+                    })
+                  }
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${
+                    isDark
+                      ? 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <ExternalLink size={13} /> {t('apiCsvLink')}
+                </a>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="pt-4 mt-4 border-t border-slate-500/20 flex justify-between items-center">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">{t('closeHint')}</span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 bg-slate-800 dark:bg-white/10 text-white rounded-xl text-xs font-bold hover:bg-slate-700 dark:hover:bg-white/20 transition-colors cursor-pointer"
+              >
+                {t('closeModal')}
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

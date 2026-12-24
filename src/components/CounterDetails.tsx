@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Calendar,
@@ -26,6 +27,8 @@ import {
 } from '../data/stations';
 import { escapeCsvField } from '../services/corridorIntelligence';
 import { StationDuelModal } from './StationDuelModal';
+import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 import type { LiveCounterReading, StationMetadata } from '../types';
 
 export interface CounterDetailsProps {
@@ -88,16 +91,18 @@ export function CounterDetails({
   onCompareStation,
   isDark
 }: CounterDetailsProps) {
+  const { t, formatNumber, localizeCorridor, localizeCommune, localizeMonthFull } = useI18n();
+
   const [dailyData, setDailyData] = useState<DailyHistoryRow[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [showDuelModal, setShowDuelModal] = useState<boolean>(false);
   const [records, setRecords] = useState<{
-    bestDay: { date: string; count: number };
-    bestMonth: { month: string; count: number };
+    bestDay: { date: string | null; count: number };
+    bestMonth: { monthKey: string | null; count: number };
     totalPeriod: number;
   }>({
-    bestDay: { date: '-', count: 0 },
-    bestMonth: { month: '-', count: 0 },
+    bestDay: { date: null, count: 0 },
+    bestMonth: { monthKey: null, count: 0 },
     totalPeriod: 0
   });
 
@@ -174,7 +179,7 @@ export function CounterDetails({
 
         const dayMap: Record<string, number> = {};
         let maxDayCount = 0;
-        let maxDayDate = '-';
+        let maxDayDate: string | null = null;
         let totalSum = 0;
 
         entries.forEach((item: Record<string, unknown>) => {
@@ -214,7 +219,7 @@ export function CounterDetails({
           return { date: d.length >= 10 ? d.slice(5) : d, fullDate: d, count: c };
         });
 
-        let bestMonthKey = '';
+        let bestMonthKey: string | null = null;
         let bestMonthCount = 0;
         Object.keys(monthSums).forEach((m) => {
           if (monthSums[m] > bestMonthCount) {
@@ -223,38 +228,15 @@ export function CounterDetails({
           }
         });
 
-        let bestMonthName = 'Selected Period';
-        if (bestMonthKey) {
-          const [y, m] = bestMonthKey.split('-');
-          const monthNames = [
-            'January',
-            'February',
-            'March',
-            'April',
-            'May',
-            'June',
-            'July',
-            'August',
-            'September',
-            'October',
-            'November',
-            'December'
-          ];
-          const monthIdx = parseInt(m, 10) - 1;
-          if (monthNames[monthIdx]) {
-            bestMonthName = `${monthNames[monthIdx]} ${y}`;
-          }
-        }
-
         if (!controller.signal.aborted) {
           setDailyData(dailySeries);
           setRecords({
             bestDay: {
-              date: maxDayDate !== '-' ? maxDayDate : 'Peak Baseline',
+              date: maxDayDate,
               count: maxDayCount || station.peakDayBikes
             },
             bestMonth: {
-              month: bestMonthName,
+              monthKey: bestMonthKey,
               count: bestMonthCount || Math.round(totalSum * 0.9) || station.peakDayBikes * 22
             },
             totalPeriod: totalSum
@@ -275,6 +257,14 @@ export function CounterDetails({
     return () => controller.abort();
   }, [counterId, startDate, endDate, station.peakDayBikes]);
 
+  const bestMonthDisplay = useMemo(() => {
+    if (!records.bestMonth.monthKey) return t('counterSelectedPeriod');
+    const [y, m] = records.bestMonth.monthKey.split('-');
+    const monthIdx = parseInt(m, 10) - 1;
+    const monthName = localizeMonthFull(monthIdx);
+    return monthName ? `${monthName} ${y}` : t('counterSelectedPeriod');
+  }, [records.bestMonth.monthKey, localizeMonthFull, t]);
+
   const handlePresetChange = (preset: '7d' | '30d' | '90d') => {
     setActivePreset(preset);
     const end = new Date();
@@ -283,6 +273,10 @@ export function CounterDetails({
     start.setDate(start.getDate() - days);
     setStartDate(formatDateStr(start));
     setEndDate(formatDateStr(end));
+    trackEvent('station_history_range', {
+      station_id: station.id,
+      date_range: preset
+    });
   };
 
   const handleDownloadCsv = () => {
@@ -297,9 +291,17 @@ export function CounterDetails({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    trackEvent('data_export', {
+      export_format: 'csv_station',
+      station_id: station.id
+    });
   };
 
   const handleCompareClick = () => {
+    trackEvent('station_duel', {
+      station_id: station.id,
+      action: 'open_drawer'
+    });
     if (onCompareStation) {
       onCompareStation(station.id);
     } else {
@@ -311,368 +313,398 @@ export function CounterDetails({
     ? 'bg-[#0f172a] border-white/10 text-white'
     : 'bg-white border-slate-200 text-slate-900 shadow-2xl';
 
+  const presetLabel = (preset: '7d' | '30d' | '90d') => {
+    if (preset === '7d') return t('counterLast7d');
+    if (preset === '30d') return t('counterLast30d');
+    return t('counterLast90d');
+  };
+
   return (
     <>
-      <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex justify-end transition-all cursor-pointer"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
-      >
-        <div
-          ref={drawerRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="counter-details-title"
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          className={`w-full max-w-3xl h-full border-l p-6 flex flex-col overflow-y-auto custom-scrollbar cursor-default outline-none ${cardBgClass}`}
+      <AnimatePresence>
+        <motion.div
+          key="counter-details-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex justify-end cursor-pointer"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
         >
-          {/* Header with Canonical Counter Switcher Dropdown */}
-          <div className="flex justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
-            <div className="flex flex-col gap-1.5 flex-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  id="counter-details-title"
-                  className="px-2.5 py-1 bg-emerald-500/20 text-emerald-500 font-mono font-bold text-xs rounded-full"
-                >
-                  {station.id}
-                </span>
-
-                <select
-                  aria-label="Select bicycle counting station"
-                  value={station.id}
-                  onChange={(e) => {
-                    if (onSelectCounter) onSelectCounter(e.target.value);
-                  }}
-                  className={`px-3 py-1 text-sm font-black rounded-xl outline-none cursor-pointer border transition-all max-w-full ${
-                    isDark
-                      ? 'bg-black/90 border-emerald-500/40 text-emerald-400 hover:border-emerald-400'
-                      : 'bg-slate-50 border-emerald-500 text-emerald-800 hover:border-emerald-600'
-                  }`}
-                >
-                  {STATIONS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.shortLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
-                <MapPin size={12} className="text-emerald-500 shrink-0" />
-                <span>{station.caption}</span>
-                <span>&bull;</span>
-                <span className="text-emerald-400 font-bold">{station.district}</span>
-                {corridorMeta && (
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[10px] font-bold text-white"
-                    style={{ backgroundColor: corridorMeta.color }}
-                  >
-                    {corridorMeta.name}
-                  </span>
-                )}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-              {/* Compare Station (Head-to-Head Duel) Button */}
-              <button
-                type="button"
-                onClick={handleCompareClick}
-                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
-              >
-                <Swords size={14} /> Compare station
-              </button>
-
-              {/* Direct Google Maps Deep Link */}
-              <a
-                href={`https://www.google.com/maps/search/?api=1&query=${station.coordinates.lat},${station.coordinates.lng}`}
-                target="_blank"
-                rel="noreferrer"
-                className="px-3 py-1.5 bg-emerald-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md hover:bg-emerald-600 transition-all"
-              >
-                <MapPin size={14} /> Maps <ExternalLink size={12} />
-              </a>
-
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close station details"
-                className={`p-2 rounded-full transition-colors cursor-pointer ${
-                  isDark
-                    ? 'bg-white/10 hover:bg-white/20 text-white'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                <X size={20} />
-              </button>
-            </div>
-          </div>
-
-          {/* Counter Station WebP Photo Box & Live Stats */}
-          <div className="grid grid-cols-12 gap-4 my-6">
-            {/* WebP Station Photo Preview */}
-            <div className="col-span-12 sm:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 group min-h-[160px] shadow-lg bg-slate-900">
-              <img
-                src={station.photo}
-                alt={station.shortLabel}
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = `/images/counters/${station.id}.jpg`;
-                }}
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent flex flex-col justify-end p-3 text-white">
-                <span className="text-[10px] uppercase font-bold tracking-widest bg-emerald-500/80 px-2 py-0.5 rounded-md w-max">
-                  {station.commune} ({station.postalCode})
-                </span>
-                <p className="text-xs font-bold mt-1 line-clamp-1">{station.caption}</p>
-              </div>
-            </div>
-
-            {/* Quick Metrics Grid */}
-            <div className="col-span-12 sm:col-span-7 grid grid-cols-2 gap-3">
-              <div
-                className={`p-3.5 rounded-2xl border ${
-                  isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">
-                  Today Total
-                </p>
-                <h3 className="text-2xl font-black text-blue-500 mt-0.5">
-                  {liveCount?.day_cnt !== undefined
-                    ? liveCount.day_cnt.toLocaleString()
-                    : station.peakDayBikes.toLocaleString()}
-                </h3>
-                <p className="text-[10px] text-slate-500 mt-0.5">Bikes counted today</p>
-              </div>
-
-              <div
-                className={`p-3.5 rounded-2xl border ${
-                  isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">
-                  Past Hour
-                </p>
-                <h3 className="text-2xl font-black text-emerald-500 mt-0.5">
-                  {liveCount?.hour_cnt !== undefined
-                    ? liveCount.hour_cnt.toLocaleString()
-                    : station.peakHourBikes.toLocaleString()}
-                </h3>
-                <p className="text-[10px] text-slate-500 mt-0.5">Bikes past hour</p>
-              </div>
-
-              <div
-                className={`p-3.5 rounded-2xl border ${
-                  isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold flex items-center gap-1">
-                  <Gauge size={12} className="text-amber-500" /> Avg Cyclist Speed
-                </p>
-                <h3 className="text-xl font-black text-amber-500 mt-0.5">
-                  {station.speedAvgLabel}
-                </h3>
-                <p className="text-[10px] text-slate-500 mt-0.5">Mobility API Sensor</p>
-              </div>
-
-              <div
-                className={`p-3.5 rounded-2xl border ${
-                  isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold flex items-center gap-1">
-                  <Clock size={12} className="text-purple-400" /> Peak Hour
-                </p>
-                <h3 className="text-xs font-bold text-purple-300 mt-1 line-clamp-1">
-                  {station.peakHourLabel}
-                </h3>
-                <p className="text-[10px] text-slate-500 mt-0.5">Daily max flow</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Podium Records */}
-          <div
-            className={`p-5 rounded-2xl border mb-6 ${
-              isDark
-                ? 'bg-emerald-500/5 border-emerald-500/20 text-white'
-                : 'bg-emerald-50/80 border-emerald-200 text-slate-900'
-            }`}
+          <motion.div
+            ref={drawerRef}
+            key="counter-details-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="counter-details-title"
+            tabIndex={-1}
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-3xl h-full border-l p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar cursor-default outline-none ${cardBgClass}`}
           >
-            <div className="flex items-center gap-2 mb-3">
-              <Award className="text-emerald-500" size={20} />
-              <h3
-                className={`font-black text-sm uppercase tracking-wider ${
-                  isDark ? 'text-white' : 'text-slate-950'
-                }`}
-              >
-                Counter Records Podium
-              </h3>
-            </div>
-            <div className="grid grid-cols-3 gap-4 text-center">
-              <div
-                className={`p-3 rounded-xl border ${
-                  isDark
-                    ? 'bg-black/40 border-emerald-500/20'
-                    : 'bg-white border-emerald-300 shadow-sm'
-                }`}
-              >
-                <p
-                  className={`text-[10px] uppercase font-bold ${
-                    isDark ? 'text-slate-300' : 'text-slate-700'
-                  }`}
-                >
-                  Best Day
-                </p>
-                <h4
-                  className={`text-xl font-black mt-1 ${
-                    isDark ? 'text-emerald-400' : 'text-emerald-700'
-                  }`}
-                >
-                  {records.bestDay.count.toLocaleString()}
-                </h4>
-                <p
-                  className={`text-[10px] font-bold mt-0.5 ${
-                    isDark ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                >
-                  {records.bestDay.date}
-                </p>
-              </div>
-              <div
-                className={`p-3 rounded-xl border ${
-                  isDark
-                    ? 'bg-black/40 border-emerald-500/20'
-                    : 'bg-white border-emerald-300 shadow-sm'
-                }`}
-              >
-                <p
-                  className={`text-[10px] uppercase font-bold ${
-                    isDark ? 'text-slate-300' : 'text-slate-700'
-                  }`}
-                >
-                  Best Month
-                </p>
-                <h4
-                  className={`text-xl font-black mt-1 ${
-                    isDark ? 'text-blue-400' : 'text-blue-700'
-                  }`}
-                >
-                  {records.bestMonth.count.toLocaleString()}
-                </h4>
-                <p
-                  className={`text-[10px] font-bold mt-0.5 ${
-                    isDark ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                >
-                  {records.bestMonth.month}
-                </p>
-              </div>
-              <div
-                className={`p-3 rounded-xl border ${
-                  isDark
-                    ? 'bg-black/40 border-emerald-500/20'
-                    : 'bg-white border-emerald-300 shadow-sm'
-                }`}
-              >
-                <p
-                  className={`text-[10px] uppercase font-bold ${
-                    isDark ? 'text-slate-300' : 'text-slate-700'
-                  }`}
-                >
-                  Period Total
-                </p>
-                <h4
-                  className={`text-xl font-black mt-1 ${
-                    isDark ? 'text-amber-400' : 'text-amber-700'
-                  }`}
-                >
-                  {records.totalPeriod.toLocaleString()}
-                </h4>
-                <p
-                  className={`text-[10px] font-bold mt-0.5 ${
-                    isDark ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                >
-                  Selected date query
-                </p>
-              </div>
-            </div>
-          </div>
+            {/* Header with Canonical Counter Switcher Dropdown */}
+            <div className="flex justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
+              <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    id="counter-details-title"
+                    className="px-2.5 py-1 bg-emerald-500/20 text-emerald-500 font-mono font-bold text-xs rounded-full"
+                  >
+                    {station.id}
+                  </span>
 
-          {/* Historical Backfill Date Range Selector & CSV Export */}
-          <div className="flex flex-col gap-3 mb-4">
-            <div className="flex justify-between items-center flex-wrap gap-2">
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <Calendar size={16} className="text-emerald-500" /> Historical Backfill Query
-              </h3>
-              <div className="flex items-center gap-2 flex-wrap">
-                {(['7d', '30d', '90d'] as const).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => handlePresetChange(preset)}
-                    className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                      activePreset === preset
-                        ? 'bg-emerald-500 text-white shadow-sm'
-                        : isDark
-                          ? 'bg-white/5 hover:bg-white/10 text-slate-300'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  <select
+                    aria-label={t('counterSelectAria')}
+                    value={station.id}
+                    onChange={(e) => {
+                      if (onSelectCounter) onSelectCounter(e.target.value);
+                    }}
+                    className={`px-3 py-1 text-sm font-black rounded-xl outline-none cursor-pointer border transition-all max-w-full ${
+                      isDark
+                        ? 'bg-black/90 border-emerald-500/40 text-emerald-400 hover:border-emerald-400'
+                        : 'bg-slate-50 border-emerald-500 text-emerald-800 hover:border-emerald-600'
                     }`}
                   >
-                    Last {preset.toUpperCase()}
-                  </button>
-                ))}
+                    {STATIONS.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5 flex-wrap">
+                  <MapPin size={12} className="text-emerald-500 shrink-0" />
+                  <span>{station.caption}</span>
+                  <span>&bull;</span>
+                  <span className="text-emerald-500 dark:text-emerald-400 font-bold">
+                    {station.district}
+                  </span>
+                  {corridorMeta && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold text-white"
+                      style={{ backgroundColor: corridorMeta.color }}
+                    >
+                      {localizeCorridor(station.corridor)}
+                    </span>
+                  )}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                {/* Compare Station (Head-to-Head Duel) Button */}
+                <button
+                  type="button"
+                  onClick={handleCompareClick}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                >
+                  <Swords size={14} /> {t('counterCompareStation')}
+                </button>
+
+                {/* Direct Google Maps Deep Link */}
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${station.coordinates.lat},${station.coordinates.lng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('cta_click', {
+                      cta_id: 'google_maps_station',
+                      station_id: station.id
+                    })
+                  }
+                  className="px-3 py-1.5 bg-emerald-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-md hover:bg-emerald-600 transition-all"
+                >
+                  <MapPin size={14} /> {t('counterMapsBtn')} <ExternalLink size={12} />
+                </a>
 
                 <button
                   type="button"
-                  onClick={handleDownloadCsv}
-                  disabled={isLoading || dailyData.length === 0}
-                  aria-label={`Download CSV for ${station.id}`}
-                  className={`px-3 py-1 text-xs font-bold rounded-lg flex items-center gap-1.5 border transition-all ${
-                    isLoading || dailyData.length === 0
-                      ? 'opacity-50 cursor-not-allowed border-slate-500/20 text-slate-400'
-                      : isDark
-                        ? 'bg-white/5 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-400 cursor-pointer'
-                        : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-700 cursor-pointer'
+                  onClick={onClose}
+                  aria-label={t('counterCloseAria')}
+                  className={`p-2 rounded-full transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-white/10 hover:bg-white/20 text-white'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                   }`}
                 >
-                  <Download size={13} /> CSV
+                  <X size={20} />
                 </button>
               </div>
             </div>
-          </div>
 
-          {/* Daily Breakdown Chart */}
-          <div className="flex-1 min-h-[260px] mb-6">
-            {isLoading ? (
-              <div className="h-64 flex items-center justify-center text-slate-400 text-sm animate-pulse">
-                Fetching 15-minute interval datasets from Brussels Mobility API...
+            {/* Counter Station WebP Photo Box & Live Stats */}
+            <div className="grid grid-cols-12 gap-4 my-6">
+              {/* WebP Station Photo Preview */}
+              <div className="col-span-12 sm:col-span-5 relative rounded-2xl overflow-hidden border border-white/10 group min-h-[160px] shadow-lg bg-slate-900">
+                <img
+                  src={station.photo}
+                  alt={`${t('counterStationPhoto')}: ${station.shortLabel}`}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = `/images/counters/${station.id}.jpg`;
+                  }}
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent flex flex-col justify-end p-3 text-white">
+                  <span className="text-[10px] uppercase font-bold tracking-widest bg-emerald-500/80 px-2 py-0.5 rounded-md w-max">
+                    {localizeCommune(station.commune)} ({station.postalCode})
+                  </span>
+                  <p className="text-xs font-bold mt-1 line-clamp-1">{station.caption}</p>
+                </div>
               </div>
-            ) : (
-              <ResponsiveContainer width="100%" height={240}>
-                <BarChart data={dailyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                  <XAxis dataKey="date" stroke={isDark ? '#94a3b8' : '#64748b'} fontSize={10} />
-                  <YAxis stroke={isDark ? '#94a3b8' : '#64748b'} fontSize={10} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                      borderColor: isDark ? '#1e293b' : '#e2e8f0',
-                      color: isDark ? '#f8fafc' : '#0f172a',
-                      borderRadius: '8px'
-                    }}
-                  />
-                  <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-      </div>
+
+              {/* Quick Metrics Grid */}
+              <div className="col-span-12 sm:col-span-7 grid grid-cols-2 gap-3">
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">
+                    {t('counterTodayTotal')}
+                  </p>
+                  <h3 className="text-2xl font-black text-blue-500 mt-0.5 tabular-nums">
+                    {liveCount?.day_cnt !== undefined
+                      ? formatNumber(liveCount.day_cnt)
+                      : formatNumber(station.peakDayBikes)}
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t('counterTodaySub')}</p>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold">
+                    {t('counterPastHour')}
+                  </p>
+                  <h3 className="text-2xl font-black text-emerald-500 mt-0.5 tabular-nums">
+                    {liveCount?.hour_cnt !== undefined
+                      ? formatNumber(liveCount.hour_cnt)
+                      : formatNumber(station.peakHourBikes)}
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t('counterPastHourSub')}</p>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold flex items-center gap-1">
+                    <Gauge size={12} className="text-amber-500" /> {t('counterAvgSpeed')}
+                  </p>
+                  <h3 className="text-xl font-black text-amber-500 mt-0.5 tabular-nums">
+                    {station.speedAvgLabel}
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t('counterMobilitySensor')}</p>
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    isDark ? 'bg-white/5 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-400 uppercase tracking-wider font-bold flex items-center gap-1">
+                    <Clock size={12} className="text-purple-400" /> {t('counterPeakHour')}
+                  </p>
+                  <h3 className="text-xs font-bold text-purple-600 dark:text-purple-300 mt-1 line-clamp-1 tabular-nums">
+                    {station.peakHourLabel}
+                  </h3>
+                  <p className="text-[10px] text-slate-500 mt-0.5">{t('counterDailyMaxFlow')}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Podium Records */}
+            <div
+              className={`p-5 rounded-2xl border mb-6 ${
+                isDark
+                  ? 'bg-emerald-500/5 border-emerald-500/20 text-white'
+                  : 'bg-emerald-50/80 border-emerald-200 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center gap-2 mb-3">
+                <Award className="text-emerald-500" size={20} />
+                <h3
+                  className={`font-black text-sm uppercase tracking-wider ${
+                    isDark ? 'text-white' : 'text-slate-950'
+                  }`}
+                >
+                  {t('counterRecordsPodium')}
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
+                <div
+                  className={`p-3 rounded-xl border ${
+                    isDark
+                      ? 'bg-black/40 border-emerald-500/20'
+                      : 'bg-white border-emerald-300 shadow-sm'
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] uppercase font-bold ${
+                      isDark ? 'text-slate-300' : 'text-slate-700'
+                    }`}
+                  >
+                    {t('counterBestDay')}
+                  </p>
+                  <h4
+                    className={`text-xl font-black mt-1 tabular-nums ${
+                      isDark ? 'text-emerald-400' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatNumber(records.bestDay.count)}
+                  </h4>
+                  <p
+                    className={`text-[10px] font-bold mt-0.5 tabular-nums ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {records.bestDay.date ?? t('counterPeakBaseline')}
+                  </p>
+                </div>
+                <div
+                  className={`p-3 rounded-xl border ${
+                    isDark
+                      ? 'bg-black/40 border-emerald-500/20'
+                      : 'bg-white border-emerald-300 shadow-sm'
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] uppercase font-bold ${
+                      isDark ? 'text-slate-300' : 'text-slate-700'
+                    }`}
+                  >
+                    {t('counterBestMonth')}
+                  </p>
+                  <h4
+                    className={`text-xl font-black mt-1 tabular-nums ${
+                      isDark ? 'text-blue-400' : 'text-blue-700'
+                    }`}
+                  >
+                    {formatNumber(records.bestMonth.count)}
+                  </h4>
+                  <p
+                    className={`text-[10px] font-bold mt-0.5 ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {bestMonthDisplay}
+                  </p>
+                </div>
+                <div
+                  className={`p-3 rounded-xl border ${
+                    isDark
+                      ? 'bg-black/40 border-emerald-500/20'
+                      : 'bg-white border-emerald-300 shadow-sm'
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] uppercase font-bold ${
+                      isDark ? 'text-slate-300' : 'text-slate-700'
+                    }`}
+                  >
+                    {t('counterPeriodTotal')}
+                  </p>
+                  <h4
+                    className={`text-xl font-black mt-1 tabular-nums ${
+                      isDark ? 'text-amber-400' : 'text-amber-700'
+                    }`}
+                  >
+                    {formatNumber(records.totalPeriod)}
+                  </h4>
+                  <p
+                    className={`text-[10px] font-bold mt-0.5 ${
+                      isDark ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {t('counterSelectedQuery')}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Historical Backfill Date Range Selector & CSV Export */}
+            <div className="flex flex-col gap-3 mb-4">
+              <div className="flex justify-between items-center flex-wrap gap-2">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Calendar size={16} className="text-emerald-500" /> {t('counterBackfillTitle')}
+                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(['7d', '30d', '90d'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handlePresetChange(preset)}
+                      className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                        activePreset === preset
+                          ? 'bg-emerald-500 text-white shadow-sm'
+                          : isDark
+                            ? 'bg-white/5 hover:bg-white/10 text-slate-300'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {presetLabel(preset)}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadCsv}
+                    disabled={isLoading || dailyData.length === 0}
+                    aria-label={t('counterDownloadCsvAria', { id: station.id })}
+                    className={`px-3 py-1 text-xs font-bold rounded-lg flex items-center gap-1.5 border transition-all ${
+                      isLoading || dailyData.length === 0
+                        ? 'opacity-50 cursor-not-allowed border-slate-500/20 text-slate-400'
+                        : isDark
+                          ? 'bg-white/5 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-400 cursor-pointer'
+                          : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-700 cursor-pointer'
+                    }`}
+                  >
+                    <Download size={13} /> {t('counterCsvBtn')}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Daily Breakdown Chart */}
+            <div className="flex-1 min-h-[260px] mb-6">
+              {isLoading ? (
+                <div className="h-64 flex items-center justify-center text-slate-400 text-sm animate-pulse">
+                  {t('counterLoadingHistory')}
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height={240}>
+                  <BarChart data={dailyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
+                    <XAxis dataKey="date" stroke={isDark ? '#94a3b8' : '#475569'} fontSize={10} />
+                    <YAxis stroke={isDark ? '#94a3b8' : '#475569'} fontSize={10} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                        borderColor: isDark ? '#1e293b' : '#cbd5e1',
+                        color: isDark ? '#f8fafc' : '#0f172a',
+                        borderRadius: '8px'
+                      }}
+                      formatter={(val: unknown) => [
+                        `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                        t('counterTodayTotal')
+                      ]}
+                    />
+                    <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </motion.div>
+        </motion.div>
+      </AnimatePresence>
 
       {/* Inline Head-to-Head Station Duel Modal when parent doesn't supply onCompareStation */}
       {!onCompareStation && (

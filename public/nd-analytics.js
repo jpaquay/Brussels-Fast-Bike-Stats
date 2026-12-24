@@ -1,5 +1,5 @@
 /**
- * netdev.be Unified Estate Analytics Loader (nd-analytics.js v3.1)
+ * netdev.be Unified Estate Analytics Loader (nd-analytics.js v3.2)
  * -----------------------------------------------------------------------------
  * Primary Property: "netdev.be - GA4"
  * Section Rollup  : "netdev-rollup"
@@ -27,6 +27,7 @@
  *   - DebugView: Visit ?nd_debug=1 to enable GA4 DebugView mode.
  *   - DOM Safety: Built exclusively with document.createElement & textContent (zero innerHTML).
  *   - Zero PII: Strict allow-list on event names & param keys; values sanitized to [a-z0-9_./:-].
+ *   - Trilingual Cookie Banner: EN / FR / NL live-syncable via window.ndSetLang(lang).
  *   - TODO(security): gtag.js cannot use SRI because Google serves it dynamically per ID;
  *     mitigated by strict CSP script-src pinning to https://*.googletagmanager.com.
  */
@@ -40,6 +41,31 @@
   var COOKIE_DOMAIN = 'netdev.be';
   var CONSENT_COOKIE = 'nd_consent';
   var INTERNAL_COOKIE = 'nd_internal';
+  var LANG_STORAGE_KEY = 'fb-bxl-lang';
+
+  var BANNER_COPY = {
+    en: {
+      ariaLabel: 'Cookie consent',
+      message:
+        'Analytics cookies help measure what resonates across *.netdev.be (zero ads, zero cross-site tracking).',
+      decline: 'Decline',
+      accept: 'Accept'
+    },
+    fr: {
+      ariaLabel: 'Consentement aux cookies',
+      message:
+        'Les cookies analytiques mesurent la fréquentation sur *.netdev.be (zéro publicité, zéro suivi inter-sites).',
+      decline: 'Refuser',
+      accept: 'Accepter'
+    },
+    nl: {
+      ariaLabel: 'Cookievoorkeuren',
+      message:
+        'Analytische cookies meten het gebruik op *.netdev.be (geen advertenties, geen cross-site tracking).',
+      decline: 'Weigeren',
+      accept: 'Accepteren'
+    }
+  };
 
   // Live G-XXXXXXXXXX Measurement IDs synced via sync-ga4-streams.mjs
   var STREAM_OVERRIDES = {
@@ -218,6 +244,7 @@
   };
 
   var ALLOWED_EVENTS = {
+    // Estate-wide events
     contact_intent: 1,
     showcase_open: 1,
     lab_run: 1,
@@ -231,10 +258,25 @@
     module_deploy: 1,
     blueprint_estimate: 1,
     tender_qualify: 1,
-    agent_invoke: 1
+    agent_invoke: 1,
+    // fb.netdev.be v3.2 app telemetry events
+    tab_switch: 1,
+    language_change: 1,
+    theme_change: 1,
+    stream_toggle: 1,
+    station_history_range: 1,
+    station_duel: 1,
+    map_layer_change: 1,
+    map_filter_change: 1,
+    analytics_interact: 1,
+    data_export: 1,
+    weather_refresh: 1,
+    voice_session: 1,
+    consent_choice: 1
   };
 
   var ALLOWED_PARAMS = {
+    // Estate-wide params
     method: 1,
     showcase: 1,
     target_section: 1,
@@ -246,7 +288,29 @@
     site_surface: 1,
     stream_id: 1,
     stream_label: 1,
-    page_context: 1
+    page_context: 1,
+    // fb.netdev.be v3.2 app telemetry & context params
+    ui_lang: 1,
+    ui_theme: 1,
+    tab_name: 1,
+    previous_tab: 1,
+    previous_lang: 1,
+    stream_state: 1,
+    corridor_id: 1,
+    source_surface: 1,
+    date_range: 1,
+    compare_station_id: 1,
+    action: 1,
+    map_layer: 1,
+    filter_type: 1,
+    filter_value: 1,
+    export_format: 1,
+    weather_source: 1,
+    rideability_tier: 1,
+    chat_mode: 1,
+    prompt_type: 1,
+    capture_mode: 1,
+    consent_state: 1
   };
 
   function cleanVal(val) {
@@ -256,6 +320,34 @@
       .replace(/[^a-z0-9_./:-]/g, '-')
       .replace(/-+/g, '-')
       .slice(0, 64);
+  }
+
+  function normalizeBannerLang(raw) {
+    if (typeof raw !== 'string') return 'en';
+    var l = raw.trim().toLowerCase();
+    if (l === 'fr' || l.indexOf('fr-') === 0) return 'fr';
+    if (l === 'nl' || l.indexOf('nl-') === 0) return 'nl';
+    return 'en';
+  }
+
+  function detectInitialLang() {
+    try {
+      var u = new URL(window.location.href);
+      var qLang = u.searchParams.get('lang');
+      if (qLang) return normalizeBannerLang(qLang);
+    } catch (_) {}
+    try {
+      if (window.localStorage) {
+        var stored = window.localStorage.getItem(LANG_STORAGE_KEY);
+        if (stored) return normalizeBannerLang(stored);
+      }
+    } catch (_) {}
+    try {
+      if (document.documentElement && document.documentElement.lang) {
+        return normalizeBannerLang(document.documentElement.lang);
+      }
+    } catch (_) {}
+    return 'en';
   }
 
   function validMeasurementId(id) {
@@ -439,10 +531,16 @@
   var hostInfo = resolveHost(window.location.hostname);
   if (!hostInfo) {
     window.ndTrack = function () {};
+    window.ndSetContext = function () {};
+    window.ndSetLang = function () {};
     return;
   }
 
   var ctx = resolveContext(hostInfo, window.location.pathname);
+  var currentLang = detectInitialLang();
+  var runtimeContext = {
+    ui_lang: currentLang
+  };
   var debugMode = false;
 
   try {
@@ -482,6 +580,9 @@
       page_context: ctx.pageContext,
       content_pillar: ctx.pillar
     };
+    if (runtimeContext.ui_lang) p.ui_lang = runtimeContext.ui_lang;
+    if (runtimeContext.ui_theme) p.ui_theme = runtimeContext.ui_theme;
+    if (runtimeContext.tab_name) p.tab_name = runtimeContext.tab_name;
     if (isInternal) p.traffic_type = 'internal';
     if (debugMode) p.debug_mode = true;
     return p;
@@ -524,12 +625,21 @@
 
     var clean = buildBaseParams();
     if (rawParams && typeof rawParams === 'object') {
+      var isSearchFilter =
+        ename === 'map_filter_change' && cleanVal(rawParams.filter_type) === 'search';
       var keys = Object.keys(rawParams);
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
         if (ALLOWED_PARAMS[k]) {
-          var v = cleanVal(rawParams[k]);
-          if (v) clean[k] = v;
+          if (isSearchFilter && k === 'filter_value') {
+            var rawFilter = String(rawParams[k] === undefined || rawParams[k] === null ? '' : rawParams[k])
+              .trim()
+              .toLowerCase();
+            clean[k] = rawFilter === '' || rawFilter === 'cleared' ? 'cleared' : 'active';
+          } else {
+            var v = cleanVal(rawParams[k]);
+            if (v) clean[k] = v;
+          }
         }
       }
     }
@@ -538,19 +648,59 @@
 
   window.ndTrack = safeTrack;
 
+  window.ndSetContext = function (obj) {
+    if (!obj || typeof obj !== 'object') return;
+    if (obj.ui_lang !== undefined) {
+      var ul = cleanVal(obj.ui_lang);
+      if (ul) runtimeContext.ui_lang = ul;
+    }
+    if (obj.ui_theme !== undefined) {
+      var ut = cleanVal(obj.ui_theme);
+      if (ut) runtimeContext.ui_theme = ut;
+    }
+    if (obj.tab_name !== undefined) {
+      var tn = cleanVal(obj.tab_name);
+      if (tn) runtimeContext.tab_name = tn;
+    }
+  };
+
   var bannerEl = null;
+  var bannerMsgEl = null;
+  var bannerDeclineBtn = null;
+  var bannerAcceptBtn = null;
+
+  function applyBannerCopy() {
+    if (!bannerEl) return;
+    var copy = BANNER_COPY[currentLang] || BANNER_COPY.en;
+    bannerEl.setAttribute('aria-label', copy.ariaLabel);
+    if (bannerMsgEl) bannerMsgEl.textContent = copy.message;
+    if (bannerDeclineBtn) bannerDeclineBtn.textContent = copy.decline;
+    if (bannerAcceptBtn) bannerAcceptBtn.textContent = copy.accept;
+  }
+
+  window.ndSetLang = function (lang) {
+    currentLang = normalizeBannerLang(lang);
+    runtimeContext.ui_lang = currentLang;
+    applyBannerCopy();
+  };
+
   function hideBanner() {
     if (bannerEl && bannerEl.parentNode) {
       bannerEl.parentNode.removeChild(bannerEl);
     }
     bannerEl = null;
+    bannerMsgEl = null;
+    bannerDeclineBtn = null;
+    bannerAcceptBtn = null;
   }
 
   function showBanner() {
     if (bannerEl || !document.body) return;
+    var copy = BANNER_COPY[currentLang] || BANNER_COPY.en;
+
     var bar = document.createElement('div');
     bar.setAttribute('role', 'region');
-    bar.setAttribute('aria-label', 'Cookie consent');
+    bar.setAttribute('aria-label', copy.ariaLabel);
     bar.setAttribute('data-nd-banner', '1');
     bar.style.cssText =
       'position:fixed;bottom:16px;right:16px;left:16px;max-width:520px;margin:0 auto;z-index:2147483647;' +
@@ -560,7 +710,7 @@
 
     var msg = document.createElement('span');
     msg.style.cssText = 'flex:1 1 260px;color:#e2e8f0;';
-    msg.textContent = 'Analytics cookies help measure what resonates across *.netdev.be (zero ads, zero cross-site tracking).';
+    msg.textContent = copy.message;
 
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:8px;flex-shrink:0;';
@@ -572,13 +722,13 @@
     declineBtn.type = 'button';
     declineBtn.setAttribute('data-nd-action', 'decline');
     declineBtn.style.cssText = btnBase + 'background:#1e293b;color:#f8fafc;';
-    declineBtn.textContent = 'Decline';
+    declineBtn.textContent = copy.decline;
 
     var acceptBtn = document.createElement('button');
     acceptBtn.type = 'button';
     acceptBtn.setAttribute('data-nd-action', 'accept');
     acceptBtn.style.cssText = btnBase + 'background:#1e293b;color:#f8fafc;';
-    acceptBtn.textContent = 'Accept';
+    acceptBtn.textContent = copy.accept;
 
     declineBtn.addEventListener('click', function () {
       setCookie(CONSENT_COOKIE, 'denied', 180);
@@ -593,6 +743,7 @@
       setCookie(CONSENT_COOKIE, 'granted', 180);
       hideBanner();
       bootGtag();
+      safeTrack('consent_choice', { consent_state: 'granted', ui_lang: currentLang });
     });
 
     actions.appendChild(declineBtn);
@@ -601,6 +752,9 @@
     bar.appendChild(actions);
     document.body.appendChild(bar);
     bannerEl = bar;
+    bannerMsgEl = msg;
+    bannerDeclineBtn = declineBtn;
+    bannerAcceptBtn = acceptBtn;
   }
 
   function initConsent() {
@@ -698,20 +852,32 @@
     window.addEventListener('scroll', checkReadComplete, { passive: true });
   }
 
+  // Deduplicated SPA page_view tracking for both pushState and browser popstate
+  var lastPageViewPath = window.location.pathname;
+  function emitSpaPageView() {
+    var nextPath = window.location.pathname;
+    if (nextPath === lastPageViewPath) return;
+    lastPageViewPath = nextPath;
+    ctx = resolveContext(hostInfo, nextPath);
+    readCompleted = false;
+    pageEnteredAt = Date.now ? Date.now() : 0;
+    if (gtagLoaded && getCookie(CONSENT_COOKIE) === 'granted') {
+      var pv = buildBaseParams();
+      pv.page_path = nextPath;
+      gtag('event', 'page_view', pv);
+    }
+  }
+
   if (window.history && window.history.pushState) {
     var origPush = window.history.pushState;
     window.history.pushState = function () {
       var ret = origPush.apply(this, arguments);
-      ctx = resolveContext(hostInfo, window.location.pathname);
-      readCompleted = false;
-      pageEnteredAt = Date.now ? Date.now() : 0;
-      if (gtagLoaded && getCookie(CONSENT_COOKIE) === 'granted') {
-        var pv = buildBaseParams();
-        pv.page_path = window.location.pathname;
-        gtag('event', 'page_view', pv);
-      }
+      emitSpaPageView();
       return ret;
     };
+  }
+  if (window.addEventListener) {
+    window.addEventListener('popstate', emitSpaPageView);
   }
 
   initConsent();

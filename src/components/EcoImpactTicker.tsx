@@ -2,6 +2,7 @@ import React from 'react';
 import { Leaf, Car, Route, Flame, TrendingUp, Share2 } from 'lucide-react';
 import type { CorridorIntelligenceReport, SurgeStatus } from '../types';
 import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 
 export interface EcoImpactTickerProps {
   report: CorridorIntelligenceReport;
@@ -29,7 +30,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
   onSelectStation,
   onOpenShare,
 }) => {
-  const { t, formatNumber } = useI18n();
+  const { t, formatNumber, localizeCorridor, localizeMomentum } = useI18n();
   const { ecoImpact, networkTotals, corridors } = report;
 
   const co2Display =
@@ -46,19 +47,6 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
       return b.totalDayCount - a.totalDayCount;
     })
     .slice(0, 6);
-
-  const getStatusLabel = (status: SurgeStatus) => {
-    switch (status) {
-      case 'surge':
-        return t('surgeBadge');
-      case 'elevated':
-        return t('elevatedBadge');
-      case 'quiet':
-        return t('quietBadge');
-      default:
-        return t('normalBadge');
-    }
-  };
 
   return (
     <section
@@ -79,7 +67,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider">
               {t('ecoTitle')}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
               {t('ecoSubtitle', {
                 active: networkTotals.activeStations,
                 total: networkTotals.totalStations,
@@ -91,7 +79,10 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
         {onOpenShare && (
           <button
             type="button"
-            onClick={onOpenShare}
+            onClick={() => {
+              trackEvent('cta_click', { cta_id: 'eco_share_card', tab_name: 'dashboard' });
+              onOpenShare();
+            }}
             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
           >
             <Share2 size={13} /> {t('shareCardCta')}
@@ -113,7 +104,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 truncate">
               {t('kmCycledLabel')}
             </p>
-            <p className="text-xl sm:text-2xl font-black tracking-tight">
+            <p className="text-xl sm:text-2xl font-black tracking-tight tabular-nums">
               {formatNumber(Math.round(ecoImpact.estimatedKmCycled))}{' '}
               <span className="text-xs font-bold text-slate-400">km</span>
             </p>
@@ -132,7 +123,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 truncate">
               {t('co2AvoidedLabel')}
             </p>
-            <p className="text-xl sm:text-2xl font-black tracking-tight text-emerald-600 dark:text-emerald-400">
+            <p className="text-xl sm:text-2xl font-black tracking-tight text-emerald-600 dark:text-emerald-400 tabular-nums">
               {co2Display}
             </p>
           </div>
@@ -150,7 +141,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400 truncate">
               {t('carTripsDisplacedLabel')}
             </p>
-            <p className="text-xl sm:text-2xl font-black tracking-tight">
+            <p className="text-xl sm:text-2xl font-black tracking-tight tabular-nums">
               {formatNumber(ecoImpact.carCommutesAvoided)}
             </p>
           </div>
@@ -167,6 +158,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             const sign = corridor.deltaPct > 0 ? '+' : '';
             const isSurge = corridor.status === 'surge' || corridor.status === 'elevated';
             const topId = corridor.topStation?.stationId;
+            const corridorName = localizeCorridor(corridor.corridor);
             return (
               <button
                 key={corridor.corridor}
@@ -177,23 +169,23 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
                     ? 'bg-white/[0.04] border-white/10 hover:border-emerald-400/60 text-slate-100'
                     : 'bg-white border-slate-200 hover:border-emerald-500 text-slate-800 shadow-xs'
                 }`}
-                title={`${corridor.name}: ${formatNumber(corridor.totalDayCount)} ${t('bikesUnit')} (${sign}${corridor.deltaPct}% ${t('deltaVsBaseline')})`}
+                title={`${corridorName}: ${formatNumber(corridor.totalDayCount)} ${t('bikesUnit')} (${sign}${corridor.deltaPct}% ${t('deltaVsBaseline')})`}
               >
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: corridor.color }}
                 />
-                <span className="font-bold">{corridor.name}</span>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <span className="font-bold">{corridorName}</span>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                   {formatNumber(corridor.totalDayCount)}
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-black border flex items-center gap-0.5 ${getSurgeBadgeStyle(
+                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-black border flex items-center gap-0.5 tabular-nums ${getSurgeBadgeStyle(
                     corridor.status,
                   )}`}
                 >
                   {isSurge && <Flame size={9} />}
-                  {getStatusLabel(corridor.status)} {sign}
+                  {localizeMomentum(corridor.status)} {sign}
                   {corridor.deltaPct}%
                 </span>
               </button>

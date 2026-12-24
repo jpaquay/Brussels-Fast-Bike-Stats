@@ -227,7 +227,7 @@ test('public/sw.js has valid JS syntax, safe caching rules, and zero secrets', (
   assert.equal(/GEMINI_API_KEY|ADMIN_API_TOKEN/.test(swCode), false, 'public/sw.js must not reference backend secrets');
 });
 
-test('index.html wires PWA manifest, theme-color, OpenGraph/Twitter tags, and retains analytics + maps loader', () => {
+test('index.html wires PWA manifest, theme-color, OpenGraph/Twitter tags, retains analytics, and drops maps-loader', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
   assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"\s*\/>/);
   assert.match(html, /<meta\s+name="theme-color"\s+content="#[0-9a-fA-F]{6}"\s*\/>/);
@@ -235,7 +235,7 @@ test('index.html wires PWA manifest, theme-color, OpenGraph/Twitter tags, and re
   assert.match(html, /property="og:description"/);
   assert.match(html, /name="twitter:card"/);
   assert.match(html, /<script\s+src="\/nd-analytics\.js"\s+defer><\/script>/);
-  assert.match(html, /<script\s+src="\/api\/maps-loader\.js"><\/script>/);
+  assert.equal(/maps-loader\.js/i.test(html), false, 'index.html must not load /api/maps-loader.js');
 });
 
 test('deploy.sh enforces explicit --project, Artifact Registry, multisite target, and --dry-run', () => {

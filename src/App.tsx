@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { useLiveVoice } from './hooks/useLiveVoice';
 import {
   Mic,
@@ -23,20 +24,80 @@ import {
   ArrowLeftRight,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { MapTab } from './components/MapTab';
-import { AnalyticsTab } from './components/AnalyticsTab';
-import { CounterDetails } from './components/CounterDetails';
-import { HelpTab } from './components/HelpTab';
-import { DocsTab } from './components/DocsTab';
 import { RideabilityCard } from './components/RideabilityCard';
 import { EcoImpactTicker } from './components/EcoImpactTicker';
-import { ShareSnapshotModal } from './components/ShareSnapshotModal';
 import { COUNTER_PHOTOS } from './data/counterPhotos';
-import { SHORT_STATION_LABELS, VALID_COUNTERS } from './data/stations';
+import { getStationById, SHORT_STATION_LABELS, VALID_COUNTERS } from './data/stations';
 import { computeCorridorIntelligence } from './services/corridorIntelligence';
 import type { BrusselsWeatherReport } from './services/weatherEngine';
 import { useI18n } from './i18n/useI18n';
 import { LANG_LABELS, SUPPORTED_LANGS, type SupportedLang } from './i18n/translations';
+import { setAnalyticsContext, trackEvent } from './services/analytics';
+
+const MapTab = lazy(() => import('./components/MapTab').then((m) => ({ default: m.MapTab })));
+const AnalyticsTab = lazy(() =>
+  import('./components/AnalyticsTab').then((m) => ({ default: m.AnalyticsTab })),
+);
+const HelpTab = lazy(() => import('./components/HelpTab').then((m) => ({ default: m.HelpTab })));
+const DocsTab = lazy(() => import('./components/DocsTab').then((m) => ({ default: m.DocsTab })));
+const CounterDetails = lazy(() =>
+  import('./components/CounterDetails').then((m) => ({ default: m.CounterDetails })),
+);
+const ShareSnapshotModal = lazy(() =>
+  import('./components/ShareSnapshotModal').then((m) => ({ default: m.ShareSnapshotModal })),
+);
+
+function isSafeMarkdownHref(href?: string): boolean {
+  if (!href) return false;
+  const trimmed = href.trim();
+  if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+const MARKDOWN_COMPONENTS = {
+  a: ({ href, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+    if (!isSafeMarkdownHref(href)) {
+      return <span className="underline decoration-dotted">{children}</span>;
+    }
+    return (
+      <a
+        href={href!.trim()}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-blue-500 hover:underline break-all"
+      >
+        {children}
+      </a>
+    );
+  },
+};
+
+function TabSkeleton({ isDark }: { isDark: boolean }) {
+  const blockClass = isDark ? 'bg-white/10' : 'bg-slate-200';
+  return (
+    <div
+      role="status"
+      aria-label="Loading"
+      className={`rounded-3xl border p-6 space-y-4 animate-pulse ${
+        isDark ? 'bg-white/[0.03] border-white/10' : 'bg-white border-slate-200 shadow-sm'
+      }`}
+    >
+      <div className={`h-6 w-48 rounded-xl ${blockClass}`} />
+      <div className={`h-4 w-72 rounded-lg ${blockClass}`} />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+        <div className={`h-32 rounded-2xl ${blockClass}`} />
+        <div className={`h-32 rounded-2xl ${blockClass}`} />
+        <div className={`h-32 rounded-2xl ${blockClass}`} />
+      </div>
+      <div className={`h-64 rounded-2xl ${blockClass}`} />
+    </div>
+  );
+}
 
 type ActiveTab = 'dashboard' | 'analytics' | 'hotspots' | 'help' | 'docs';
 
@@ -107,7 +168,8 @@ function syncDeepLinkUrl(params: {
 }
 
 export default function App() {
-  const { lang, setLang, t, formatNumber, getMonthShort } = useI18n();
+  const { lang, setLang, t, formatNumber, getMonthShort, localizeCommune, localizeCorridor } =
+    useI18n();
 
   // Start in LIGHT MODE by default per user request
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
@@ -160,8 +222,14 @@ export default function App() {
   );
   const [showInfoModal, setShowInfoModal] = useState<boolean>(false);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
+  const [hasOpenedShareModal, setHasOpenedShareModal] = useState<boolean>(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const openShareModal = useCallback(() => {
+    setHasOpenedShareModal(true);
+    setShowShareModal(true);
+  }, []);
 
   // Sync theme class
   useEffect(() => {
@@ -171,6 +239,11 @@ export default function App() {
       document.documentElement.classList.remove('dark');
     }
   }, [theme]);
+
+  // Keep GA4 context synchronized with current language, theme, and active tab
+  useEffect(() => {
+    setAnalyticsContext({ ui_lang: lang, ui_theme: theme, tab_name: activeTab });
+  }, [lang, theme, activeTab]);
 
   // Listen to browser online/offline status
   useEffect(() => {
@@ -221,6 +294,14 @@ export default function App() {
 
   const handleTabChange = (tab: ActiveTab, _path: string, e?: React.MouseEvent) => {
     if (e) e.preventDefault();
+    if (tab !== activeTab) {
+      trackEvent('tab_switch', {
+        tab_name: tab,
+        previous_tab: activeTab,
+        ui_lang: lang,
+        ui_theme: theme,
+      });
+    }
     setActiveTab(tab);
     syncDeepLinkUrl({
       tab,
@@ -244,6 +325,15 @@ export default function App() {
       setIsWeatherLoading(false);
     }
   }, []);
+
+  const handleWeatherRefresh = useCallback(() => {
+    trackEvent('weather_refresh', {
+      weather_source: realWeather?.source || 'live',
+      rideability_tier: realWeather?.rideabilityTier,
+      tab_name: activeTab,
+    });
+    fetchLiveBrusselsWeather();
+  }, [fetchLiveBrusselsWeather, realWeather, activeTab]);
 
   // Fetch Live Bike Data & Devices
   const fetchBikeData = useCallback(async () => {
@@ -328,10 +418,33 @@ export default function App() {
   }, [chatMessages]);
 
   const toggleTheme = (newTheme: 'dark' | 'light') => {
+    if (newTheme !== theme) {
+      trackEvent('theme_change', { ui_theme: newTheme, tab_name: activeTab });
+    }
     setTheme(newTheme);
   };
 
-  const handleSelectCounter = (counterId: string, meta?: any) => {
+  const handleLanguageChange = (nextLang: SupportedLang) => {
+    if (nextLang !== lang) {
+      trackEvent('language_change', {
+        ui_lang: nextLang,
+        previous_lang: lang,
+        tab_name: activeTab,
+      });
+    }
+    setLang(nextLang);
+  };
+
+  const handleToggleStream = () => {
+    const next = !isStreaming;
+    setIsStreaming(next);
+    trackEvent('stream_toggle', {
+      stream_state: next ? 'on' : 'off',
+      tab_name: activeTab,
+    });
+  };
+
+  const handleSelectCounter = (counterId: string, meta?: any, sourceSurface = 'dashboard') => {
     if (!counterId) {
       setSelectedCounterId('');
       setSelectedCounterMeta(null);
@@ -348,6 +461,7 @@ export default function App() {
     const foundMeta =
       meta ||
       devicesList.find((d: any) => d.properties?.device_name === counterId || d.id === counterId);
+    const stationInfo = getStationById(counterId);
     setSelectedCounterId(counterId);
     setSelectedCounterMeta(foundMeta);
     setShowDetailsModal(true);
@@ -357,9 +471,11 @@ export default function App() {
       compare: compareCounterId,
       lang,
     });
-    if (typeof (window as any).ndTrack === 'function') {
-      (window as any).ndTrack('station_open', { station_id: counterId });
-    }
+    trackEvent('station_open', {
+      station_id: counterId,
+      corridor_id: stationInfo?.corridor,
+      source_surface: sourceSurface,
+    });
   };
 
   const handleCompareCounter = (counterId: string) => {
@@ -371,6 +487,13 @@ export default function App() {
       compare: nextCompare,
       lang,
     });
+    if (nextCompare) {
+      trackEvent('station_duel', {
+        station_id: selectedCounterId || 'CB1142',
+        compare_station_id: nextCompare,
+        action: 'compare_banner',
+      });
+    }
   };
 
   const handleSendMessage = async (
@@ -382,16 +505,21 @@ export default function App() {
     const text = forceInput || chatInput;
     if (!text.trim()) return;
 
-    if (typeof (window as any).ndTrack === 'function') {
-      (window as any).ndTrack('ai_ask', { chat_mode: chatMode, prompt_type: type, lang });
-    }
+    trackEvent('ai_ask', {
+      chat_mode: chatMode,
+      prompt_type: type,
+      ui_lang: lang,
+    });
 
     setChatInput('');
     setIsLoading(true);
 
     if (chatMode === 'image' && !forceInput) {
       setChatMode('chat');
-      setChatMessages((prev) => [...prev, { role: 'user', text: `Generate image: ${text}` }]);
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
+      ]);
       try {
         const res = await fetch('/api/image', {
           method: 'POST',
@@ -402,10 +530,11 @@ export default function App() {
         if (data.imageUrl) {
           setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl, type: 'image' }]);
         } else {
-          setChatMessages((prev) => [...prev, { role: 'model', text: 'Failed to generate image.' }]);
+          setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqImageFailed') }]);
         }
       } catch (err) {
         console.error(err);
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
       } finally {
         setIsLoading(false);
       }
@@ -414,7 +543,10 @@ export default function App() {
 
     if (chatMode === 'map' && !forceInput) {
       setChatMode('chat');
-      setChatMessages((prev) => [...prev, { role: 'user', text: `Map Query: ${text}` }]);
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
+      ]);
       try {
         const res = await fetch('/api/maps-chat', {
           method: 'POST',
@@ -424,11 +556,12 @@ export default function App() {
         const data = await res.json();
         const urlsText =
           data.urls && data.urls.length > 0
-            ? `\n\n**Sources:**\n${data.urls.map((u: string) => `- ${u}`).join('\n')}`
+            ? `\n\n**${t('gracqMapSourcesHeading')}**\n${data.urls.map((u: string) => `- ${u}`).join('\n')}`
             : '';
         setChatMessages((prev) => [...prev, { role: 'model', text: data.text + urlsText, type: 'map' }]);
       } catch (err) {
         console.error(err);
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
       } finally {
         setIsLoading(false);
       }
@@ -468,12 +601,12 @@ export default function App() {
 
   const handleGenerateImage = () => {
     setChatMode((prev) => (prev === 'image' ? 'chat' : 'image'));
-    if (chatMode !== 'image') setChatInput('A futuristic bike in Brussels...');
+    if (chatMode !== 'image') setChatInput(t('gracqSampleImagePrompt'));
   };
 
   const handleMapsGrounding = () => {
     setChatMode((prev) => (prev === 'map' ? 'chat' : 'map'));
-    if (chatMode !== 'map') setChatInput('Where is the closest bike repair shop near Grand Place?');
+    if (chatMode !== 'map') setChatInput(t('gracqSampleMapPrompt'));
   };
 
   // Corridor & Ecological Impact Intelligence (memoized client-side rollup)
@@ -530,6 +663,7 @@ export default function App() {
     return {
       curMonthIdx,
       curDay,
+      dailyPace,
       reconciledYtdTotal,
       effectiveTodayCount,
       effectiveHourCount,
@@ -582,6 +716,7 @@ export default function App() {
   const primaryCompareId = selectedCounterId || 'CB1142';
 
   return (
+    <MotionConfig reducedMotion="user">
     <div
       className={`w-full h-full font-sans overflow-hidden flex flex-col relative transition-colors duration-300 ${bgClass}`}
     >
@@ -589,7 +724,7 @@ export default function App() {
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-600 focus:text-white focus:text-xs focus:font-bold focus:shadow-lg"
       >
-        Skip to main content
+        {t('skipToMainContent')}
       </a>
 
       {/* Bottom Background Mesh Gradient Only */}
@@ -628,7 +763,7 @@ export default function App() {
           {/* Real-time Streaming ON / OFF Toggle Button (Default OFF) */}
           <button
             type="button"
-            onClick={() => setIsStreaming(!isStreaming)}
+            onClick={handleToggleStream}
             className={`px-2.5 py-1 text-[10px] sm:text-[11px] font-bold rounded-full flex items-center gap-1.5 transition-all cursor-pointer border ${
               isStreaming
                 ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/40 shadow-sm shadow-emerald-500/20'
@@ -650,7 +785,7 @@ export default function App() {
             <select
               aria-label={t('allCounters', { count: activeDevices.length })}
               value={selectedCounterId}
-              onChange={(e) => handleSelectCounter(e.target.value)}
+              onChange={(e) => handleSelectCounter(e.target.value, undefined, 'header_select')}
               className={`px-3 py-1 text-xs font-bold rounded-xl outline-none cursor-pointer border transition-all max-w-[240px] ${
                 isDark
                   ? 'bg-black/80 border-white/20 text-emerald-400 hover:border-emerald-500'
@@ -674,87 +809,77 @@ export default function App() {
 
         {/* Right Aligned Items: Nav Links, Language Switcher, Share, Info, Theme Switcher */}
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-          <nav className="flex items-center gap-1" aria-label="Main navigation">
-            <a
-              href="/dashboard"
-              aria-current={activeTab === 'dashboard' ? 'page' : undefined}
-              onClick={(e) => handleTabChange('dashboard', '/dashboard', e)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === 'dashboard'
+          <nav className="flex items-center gap-1" aria-label={t('mainNavAria')}>
+            {(
+              [
+                { tab: 'dashboard', path: '/dashboard', label: t('navDashboard') },
+                { tab: 'hotspots', path: '/map', label: t('navMap') },
+                { tab: 'analytics', path: '/stats', label: t('navStats') },
+                { tab: 'help', path: '/help', label: t('navHelp') },
+                { tab: 'docs', path: '/docs', label: t('navDocs'), isDocs: true },
+              ] as const
+            ).map((item) => {
+              const isActive = activeTab === item.tab;
+              const activePillClass =
+                item.tab === 'help'
                   ? isDark
-                    ? 'bg-white/10 text-white'
-                    : 'bg-slate-200 text-slate-900 shadow-sm'
+                    ? 'bg-emerald-500/20 border border-emerald-500/30'
+                    : 'bg-emerald-100'
+                  : item.tab === 'docs'
+                    ? isDark
+                      ? 'bg-blue-500/30 border border-blue-500/40'
+                      : 'bg-blue-100'
+                    : isDark
+                      ? 'bg-white/10'
+                      : 'bg-slate-200 shadow-sm';
+              const textClass = isActive
+                ? item.tab === 'help'
+                  ? isDark
+                    ? 'text-emerald-400'
+                    : 'text-emerald-800'
+                  : item.tab === 'docs'
+                    ? isDark
+                      ? 'text-blue-400'
+                      : 'text-blue-800'
+                    : isDark
+                      ? 'text-white'
+                      : 'text-slate-900'
+                : item.tab === 'docs'
+                  ? isDark
+                    ? 'text-blue-400 hover:text-blue-300'
+                    : 'text-blue-700 hover:text-blue-900'
                   : isDark
                     ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              {t('navDashboard')}
-            </a>
-            <a
-              href="/map"
-              aria-current={activeTab === 'hotspots' ? 'page' : undefined}
-              onClick={(e) => handleTabChange('hotspots', '/map', e)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === 'hotspots'
-                  ? isDark
-                    ? 'bg-white/10 text-white'
-                    : 'bg-slate-200 text-slate-900 shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              {t('navMap')}
-            </a>
-            <a
-              href="/stats"
-              aria-current={activeTab === 'analytics' ? 'page' : undefined}
-              onClick={(e) => handleTabChange('analytics', '/stats', e)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === 'analytics'
-                  ? isDark
-                    ? 'bg-white/10 text-white'
-                    : 'bg-slate-200 text-slate-900 shadow-sm'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              {t('navStats')}
-            </a>
-            <a
-              href="/help"
-              aria-current={activeTab === 'help' ? 'page' : undefined}
-              onClick={(e) => handleTabChange('help', '/help', e)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all ${
-                activeTab === 'help'
-                  ? isDark
-                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                    : 'bg-emerald-100 text-emerald-800'
-                  : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              {t('navHelp')}
-            </a>
-            <a
-              href="/docs"
-              aria-current={activeTab === 'docs' ? 'page' : undefined}
-              onClick={(e) => handleTabChange('docs', '/docs', e)}
-              className={`px-2.5 py-1 rounded-full text-xs font-bold transition-all flex items-center gap-1 ${
-                activeTab === 'docs'
-                  ? isDark
-                    ? 'bg-blue-500/30 text-blue-400 border border-blue-500/40'
-                    : 'bg-blue-100 text-blue-800'
-                  : isDark
-                    ? 'bg-blue-500/20 text-blue-400 hover:bg-blue-500/30'
-                    : 'bg-blue-100 text-blue-700'
-              }`}
-            >
-              <BookOpen size={13} /> {t('navDocs')}
-            </a>
+                    : 'text-slate-500 hover:text-slate-900';
+
+              return (
+                <a
+                  key={item.tab}
+                  href={item.path}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={(e) => handleTabChange(item.tab, item.path, e)}
+                  className={`relative px-2.5 py-1 rounded-full text-xs font-bold transition-colors ${textClass} ${
+                    !isActive && item.tab === 'docs'
+                      ? isDark
+                        ? 'bg-blue-500/15 hover:bg-blue-500/25'
+                        : 'bg-blue-50 hover:bg-blue-100'
+                      : ''
+                  }`}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="active-nav-pill"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                      className={`absolute inset-0 rounded-full ${activePillClass}`}
+                    />
+                  )}
+                  <span className="relative z-10 flex items-center gap-1">
+                    {'isDocs' in item && item.isDocs && <BookOpen size={13} />}
+                    {item.label}
+                  </span>
+                </a>
+              );
+            })}
           </nav>
 
           {/* Trilingual EN / FR / NL Switcher */}
@@ -771,18 +896,25 @@ export default function App() {
                 <button
                   key={code}
                   type="button"
-                  onClick={() => setLang(code)}
+                  onClick={() => handleLanguageChange(code)}
                   aria-pressed={active}
                   title={LANG_LABELS[code].native}
-                  className={`px-2 py-0.5 rounded-full transition-all cursor-pointer ${
+                  className={`relative px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
                     active
-                      ? 'bg-emerald-600 text-white shadow-xs'
+                      ? 'text-white'
                       : isDark
                         ? 'text-slate-400 hover:text-white'
                         : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {LANG_LABELS[code].short}
+                  {active && (
+                    <motion.span
+                      layoutId="active-lang-pill"
+                      transition={{ type: 'spring', stiffness: 450, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-emerald-600 shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{LANG_LABELS[code].short}</span>
                 </button>
               );
             })}
@@ -791,7 +923,10 @@ export default function App() {
           <div className="flex items-center gap-1.5 pl-1.5 border-l border-slate-500/20">
             <button
               type="button"
-              onClick={() => setShowShareModal(true)}
+              onClick={() => {
+                trackEvent('cta_click', { cta_id: 'header_share_pulse', tab_name: activeTab });
+                openShareModal();
+              }}
               className={`p-1.5 rounded-full transition-all cursor-pointer ${
                 isDark
                   ? 'hover:bg-white/10 text-emerald-400'
@@ -804,7 +939,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setShowInfoModal(true)}
+              onClick={() => {
+                trackEvent('cta_click', { cta_id: 'header_info_modal', tab_name: activeTab });
+                setShowInfoModal(true);
+              }}
               className={`p-1.5 rounded-full transition-all cursor-pointer ${
                 isDark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
               }`}
@@ -853,8 +991,11 @@ export default function App() {
       {!isChatOpen && (
         <button
           type="button"
-          onClick={() => setIsChatOpen(true)}
-          className="fixed bottom-16 right-4 sm:top-20 sm:bottom-auto sm:right-6 z-40 px-4 py-2.5 bg-blue-600 text-white rounded-2xl font-bold text-xs flex items-center gap-2 shadow-2xl hover:bg-blue-500 transition-all border border-blue-400/40 hover:scale-105 cursor-pointer"
+          onClick={() => {
+            trackEvent('cta_click', { cta_id: 'open_gracq_ai', tab_name: activeTab });
+            setIsChatOpen(true);
+          }}
+          className="fixed bottom-16 right-4 sm:right-6 z-40 px-4 py-2.5 bg-blue-600 text-white rounded-2xl font-bold text-xs flex items-center gap-2 shadow-2xl hover:bg-blue-500 transition-all border border-blue-400/40 hover:scale-105 cursor-pointer"
         >
           <Sparkles size={16} className="text-amber-300 animate-pulse" /> {t('gracqAssistant')}
         </button>
@@ -884,7 +1025,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   fetchBikeData();
-                  fetchLiveBrusselsWeather();
+                  handleWeatherRefresh();
                 }}
                 className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
               >
@@ -894,6 +1035,16 @@ export default function App() {
           )}
 
           {/* DYNAMIC TAB CONTENT */}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              className="flex flex-col gap-5 sm:gap-6"
+            >
+              <Suspense fallback={<TabSkeleton isDark={isDark} />}>
           {activeTab === 'dashboard' && (
             <>
               {/* SIDE-BY-SIDE ROW 1 (RESPONSIVE): TOTAL FLOW (12 -> lg:7) + RIDEABILITY CARD (12 -> lg:5) */}
@@ -913,13 +1064,13 @@ export default function App() {
                             })}
                       </p>
                       <h1
-                        className={`text-4xl sm:text-5xl font-black tracking-tighter ${
+                        className={`text-4xl sm:text-5xl font-black tracking-tighter tabular-nums ${
                           isDark ? 'text-white' : 'text-slate-900'
                         }`}
                       >
                         {formatNumber(dashboardMetrics.heroDisplayNumber)}
                       </h1>
-                      <div className="flex items-center gap-2 mt-2.5 flex-wrap">
+                      <div className="flex items-center gap-2 mt-2.5 flex-wrap tabular-nums">
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 ${
                             isStreaming
@@ -943,7 +1094,7 @@ export default function App() {
                         <span
                           className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
                         >
-                          {t('fullYearProj')} <strong>13.51M</strong> {t('yoyGrowth')}
+                          {t('fullYearProj')} <strong className="tabular-nums">13.51M</strong> {t('yoyGrowth')}
                         </span>
                       </div>
                     </div>
@@ -951,7 +1102,10 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowShareModal(true)}
+                        onClick={() => {
+                          trackEvent('cta_click', { cta_id: 'hero_share_pulse', tab_name: activeTab });
+                          openShareModal();
+                        }}
                         className={`px-3 py-2 rounded-2xl border font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                           isDark
                             ? 'bg-white/5 border-white/15 hover:border-emerald-400 text-emerald-300'
@@ -978,7 +1132,7 @@ export default function App() {
                     <select
                       aria-label={t('allCounters', { count: activeDevices.length })}
                       value={selectedCounterId}
-                      onChange={(e) => handleSelectCounter(e.target.value)}
+                      onChange={(e) => handleSelectCounter(e.target.value, undefined, 'mobile_select')}
                       className={`w-full px-3 py-2 text-xs font-bold rounded-xl outline-none border ${
                         isDark
                           ? 'bg-black/60 border-white/20 text-emerald-400'
@@ -999,6 +1153,87 @@ export default function App() {
                     </select>
                   </div>
 
+                  {/* Hero Bottom 3-Column Summary Strip */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-500/15">
+                    {(() => {
+                      const targetPct = Math.min(
+                        100,
+                        Math.max(0, (dashboardMetrics.reconciledYtdTotal / 13_510_000) * 100),
+                      );
+                      const leadingCorridor = corridorReport.corridors[0];
+                      const leadingName = leadingCorridor
+                        ? localizeCorridor(leadingCorridor.corridor)
+                        : localizeCorridor('eu-quarter');
+                      return (
+                        <>
+                          <div
+                            className={`rounded-2xl p-3 border ${
+                              isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              <span className="truncate">{t('heroTargetProgress')}</span>
+                              <span className="text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                                {targetPct.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div
+                              className="w-full h-1.5 rounded-full bg-slate-500/20 overflow-hidden mt-2"
+                              role="progressbar"
+                              aria-valuenow={Math.round(targetPct)}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={t('heroTargetProgress')}
+                            >
+                              <div
+                                className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                                style={{ width: `${targetPct}%` }}
+                              />
+                            </div>
+                            <p className="text-[11px] font-bold mt-1.5 text-slate-700 dark:text-slate-200 tabular-nums truncate">
+                              {formatNumber(dashboardMetrics.reconciledYtdTotal)} / 13.51M
+                            </p>
+                          </div>
+
+                          <div
+                            className={`rounded-2xl p-3 border ${
+                              isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
+                            }`}
+                          >
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                              {t('heroLeadingCorridor')}
+                            </p>
+                            <p className="text-xs sm:text-sm font-black mt-1 truncate">
+                              {leadingName}
+                            </p>
+                            <p className="text-[11px] font-bold text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
+                              {formatNumber(leadingCorridor?.totalDayCount ?? 0)} {t('bikesUnit')}
+                            </p>
+                          </div>
+
+                          <div
+                            className={`rounded-2xl p-3 border ${
+                              isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
+                            }`}
+                          >
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                              {t('heroActiveNetwork')}
+                            </p>
+                            <p className="text-xs sm:text-sm font-black mt-1 tabular-nums">
+                              {t('analyticsStationsRatio', {
+                                active: corridorReport.networkTotals.activeStations,
+                                total: corridorReport.networkTotals.totalStations,
+                              })}
+                            </p>
+                            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                              {formatNumber(dashboardMetrics.dailyPace)} {t('analyticsPerDayUnit')}
+                            </p>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+
                   {/* Deep-Linkable Station Comparison Strip (?compare=...) */}
                   {compareCounterId && (
                     <div
@@ -1016,11 +1251,11 @@ export default function App() {
                             secondary: compareCounterId,
                           })}
                         </span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold">
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">
                           {primaryCompareId}:{' '}
                           {formatNumber(bikeData?.[primaryCompareId]?.day_cnt ?? 0)}
                         </span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 font-bold">
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 font-bold tabular-nums">
                           {compareCounterId}:{' '}
                           {formatNumber(bikeData?.[compareCounterId]?.day_cnt ?? 0)}
                         </span>
@@ -1040,7 +1275,7 @@ export default function App() {
                 <RideabilityCard
                   weather={realWeather}
                   isLoading={isWeatherLoading}
-                  onRefresh={fetchLiveBrusselsWeather}
+                  onRefresh={handleWeatherRefresh}
                   isDark={isDark}
                 />
               </div>
@@ -1049,8 +1284,8 @@ export default function App() {
               <EcoImpactTicker
                 report={corridorReport}
                 isDark={isDark}
-                onSelectStation={(stationId) => handleSelectCounter(stationId)}
-                onOpenShare={() => setShowShareModal(true)}
+                onSelectStation={(stationId) => handleSelectCounter(stationId, undefined, 'eco_ticker')}
+                onOpenShare={openShareModal}
               />
 
               {/* ROW 3: LEADERBOARD PODIUM */}
@@ -1064,7 +1299,10 @@ export default function App() {
                   </div>
                   <a
                     href="/map"
-                    onClick={(e) => handleTabChange('hotspots', '/map', e)}
+                    onClick={(e) => {
+                      trackEvent('cta_click', { cta_id: 'leaderboard_view_map', tab_name: activeTab });
+                      handleTabChange('hotspots', '/map', e);
+                    }}
                     className="text-xs font-bold text-emerald-600 dark:text-emerald-500 hover:underline flex items-center gap-1"
                   >
                     {t('viewComparativeMap')} &rarr;
@@ -1102,11 +1340,11 @@ export default function App() {
                         role="button"
                         tabIndex={0}
                         aria-label={`${item.cId} ${item.name}`}
-                        onClick={() => handleSelectCounter(item.cId)}
+                        onClick={() => handleSelectCounter(item.cId, undefined, 'leaderboard')}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            handleSelectCounter(item.cId);
+                            handleSelectCounter(item.cId, undefined, 'leaderboard');
                           }
                         }}
                         className={`rounded-2xl overflow-hidden border cursor-pointer group transition-all ${
@@ -1119,6 +1357,8 @@ export default function App() {
                           <img
                             src={pInfo?.photo || `/images/counters/${item.cId}.webp`}
                             alt={item.cId}
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             onError={(e: any) => {
                               e.target.src = `/images/counters/${item.cId}.jpg`;
@@ -1134,10 +1374,10 @@ export default function App() {
                           </span>
                           <h4 className="text-xs font-bold truncate">{item.name}</h4>
                           <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-500/20">
-                            <span className="text-sm font-black text-blue-600 dark:text-blue-500">
+                            <span className="text-sm font-black text-blue-600 dark:text-blue-500 tabular-nums">
                               {formatNumber(item.count)} {t('bikesUnit')}
                             </span>
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
                               <Gauge size={10} /> {item.speed}
                             </span>
                           </div>
@@ -1166,6 +1406,9 @@ export default function App() {
                     const dayCnt = liveMetric?.day_cnt;
                     const isSel = selectedCounterId === cId;
                     const isComparing = compareCounterId === cId;
+                    const districtLabel = pInfo?.district
+                      ? localizeCommune(pInfo.district)
+                      : t('cityBrussels');
 
                     return (
                       <div
@@ -1173,11 +1416,11 @@ export default function App() {
                         role="button"
                         tabIndex={0}
                         aria-label={shortLabel}
-                        onClick={() => handleSelectCounter(cId, dev)}
+                        onClick={() => handleSelectCounter(cId, dev, 'station_grid')}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            handleSelectCounter(cId, dev);
+                            handleSelectCounter(cId, dev, 'station_grid');
                           }
                         }}
                         className={`rounded-2xl border overflow-hidden cursor-pointer group transition-all ${
@@ -1194,13 +1437,15 @@ export default function App() {
                           <img
                             src={pInfo?.photo || `/images/counters/${cId}.webp`}
                             alt={cId}
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             onError={(e: any) => {
                               e.target.src = `/images/counters/${cId}.jpg`;
                             }}
                           />
                           <div className="absolute top-2 right-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-white">
-                            {pInfo?.district || 'Brussels'}
+                            {districtLabel}
                           </div>
                         </div>
 
@@ -1211,7 +1456,7 @@ export default function App() {
                             </span>
                             <div className="flex items-center gap-1.5">
                               {dayCnt !== undefined && (
-                                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded">
+                                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded tabular-nums">
                                   {t('todayCount', { count: formatNumber(dayCnt) })}
                                 </span>
                               )}
@@ -1253,24 +1498,43 @@ export default function App() {
               isDark={isDark}
               cardBgClass={cardBgClass}
               selectedCounterId={selectedCounterId}
-              onSelectCounter={(cId, meta) => handleSelectCounter(cId, meta)}
+              liveData={bikeData || undefined}
+              onSelectCounter={(cId, meta) => handleSelectCounter(cId, meta, 'map')}
             />
           )}
           {activeTab === 'help' && <HelpTab isDark={isDark} cardBgClass={cardBgClass} />}
           {activeTab === 'docs' && <DocsTab isDark={isDark} cardBgClass={cardBgClass} />}
+              </Suspense>
+            </motion.div>
+          </AnimatePresence>
         </section>
       </main>
 
       {/* Gracq AI Agent Fixed Slide-Over Drawer Panel */}
-      <aside
-        role="dialog"
-        aria-modal={isChatOpen}
-        aria-label={t('gracqAssistant')}
-        aria-hidden={!isChatOpen}
-        className={`fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl transition-transform duration-300 ease-out transform ${
-          isChatOpen ? 'translate-x-0 visible' : 'translate-x-full invisible pointer-events-none'
-        }`}
-      >
+      <AnimatePresence>
+        {isChatOpen && (
+          <>
+            <motion.div
+              key="gracq-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setIsChatOpen(false)}
+              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40"
+              aria-hidden="true"
+            />
+            <motion.aside
+              key="gracq-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('gracqAssistant')}
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+              className="fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl"
+            >
         <div
           className={`w-full h-full flex flex-col border-l backdrop-blur-2xl overflow-hidden ${
             isDark
@@ -1376,31 +1640,47 @@ export default function App() {
                     {voiceError
                       ? voiceError
                       : isReconnecting
-                        ? goAwayNotice || 'Reconnecting voice...'
+                        ? goAwayNotice || t('voiceReconnecting')
                         : isSpeaking
-                          ? 'Gracq speaking...'
+                          ? t('voiceSpeaking')
                           : isRecording
-                            ? `Listening (${captureMode === 'worklet' ? 'AudioWorklet' : 'PCM'})`
-                            : 'Voice 2.0 connected'}
+                            ? captureMode === 'worklet'
+                              ? t('voiceListeningWorklet')
+                              : t('voiceListeningPcm')
+                            : t('voiceConnected')}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {isSpeaking && (
                     <button
                       type="button"
-                      onClick={stopAllPlayback}
+                      onClick={() => {
+                        trackEvent('voice_session', {
+                          action: 'mute',
+                          capture_mode: captureMode,
+                          ui_lang: lang,
+                        });
+                        stopAllPlayback();
+                      }}
                       className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer"
                     >
-                      Mute
+                      {t('voiceMuteBtn')}
                     </button>
                   )}
                   {isConnected && (
                     <button
                       type="button"
-                      onClick={disconnect}
+                      onClick={() => {
+                        trackEvent('voice_session', {
+                          action: 'disconnect',
+                          capture_mode: captureMode,
+                          ui_lang: lang,
+                        });
+                        disconnect();
+                      }}
                       className="px-2 py-0.5 rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer"
                     >
-                      Disconnect
+                      {t('voiceDisconnectBtn')}
                     </button>
                   )}
                 </div>
@@ -1429,8 +1709,11 @@ export default function App() {
             </div>
 
             {chatMessages.map((msg, i) => (
-              <div
+              <motion.div
                 key={i}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18 }}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
@@ -1443,14 +1726,18 @@ export default function App() {
                   }`}
                 >
                   {msg.type === 'image' ? (
-                    <img src={msg.text} alt="Generated" className="rounded-lg max-w-full" />
+                    <img
+                      src={msg.text}
+                      alt={t('gracqGeneratedImageAlt')}
+                      className="rounded-lg max-w-full"
+                    />
                   ) : (
                     <div className="markdown-body text-sm">
-                      <ReactMarkdown>{msg.text}</ReactMarkdown>
+                      <ReactMarkdown components={MARKDOWN_COMPONENTS}>{msg.text}</ReactMarkdown>
                     </div>
                   )}
                 </div>
-              </div>
+              </motion.div>
             ))}
             {isLoading && (
               <div className="flex justify-start">
@@ -1495,7 +1782,18 @@ export default function App() {
               {isConnected ? (
                 <button
                   type="button"
-                  onClick={isRecording ? stopRecording : startRecording}
+                  onClick={() => {
+                    trackEvent('voice_session', {
+                      action: isRecording ? 'stop_recording' : 'start_recording',
+                      capture_mode: captureMode,
+                      ui_lang: lang,
+                    });
+                    if (isRecording) {
+                      stopRecording();
+                    } else {
+                      startRecording();
+                    }
+                  }}
                   className={`absolute right-12 p-1.5 rounded-lg transition-colors cursor-pointer ${
                     isRecording
                       ? 'text-red-500 animate-pulse bg-red-500/10'
@@ -1511,7 +1809,14 @@ export default function App() {
               ) : (
                 <button
                   type="button"
-                  onClick={connect}
+                  onClick={() => {
+                    trackEvent('voice_session', {
+                      action: 'connect',
+                      capture_mode: captureMode,
+                      ui_lang: lang,
+                    });
+                    connect();
+                  }}
                   className={`absolute right-12 p-1.5 rounded-lg transition-colors cursor-pointer ${
                     isDark
                       ? 'text-blue-400 hover:text-blue-300 hover:bg-white/10'
@@ -1527,7 +1832,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={!chatInput.trim() || isLoading}
-                aria-label="Send"
+                aria-label={t('gracqSendAria')}
                 className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 transition-colors shrink-0 shadow-sm cursor-pointer"
               >
                 <Send size={16} />
@@ -1535,186 +1840,216 @@ export default function App() {
             </form>
           </div>
         </div>
-      </aside>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* Info & Data Sources Modal (ARIA + Escape + Backdrop Handler) */}
-      {showInfoModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="info-modal-title"
-          className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-4 cursor-pointer"
-          onClick={() => setShowInfoModal(false)}
-        >
-          <div
-            className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl transition-all cursor-default ${
-              isDark
-                ? 'bg-[#0f172a] border-white/20 text-slate-100'
-                : 'bg-white border-slate-200 text-slate-900'
-            }`}
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {showInfoModal && (
+          <motion.div
+            key="info-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="info-modal-title"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-4 cursor-pointer"
+            onClick={() => setShowInfoModal(false)}
           >
-            <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
-              <h3
-                id="info-modal-title"
-                className={`text-lg font-bold flex items-center gap-2 ${
-                  isDark ? 'text-white' : 'text-slate-900'
-                }`}
-              >
-                <Info size={18} className="text-emerald-500" /> {t('infoModalTitle')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowInfoModal(false)}
-                aria-label={t('closeModal')}
-                className={`p-1 rounded-full cursor-pointer ${
-                  isDark
-                    ? 'hover:bg-white/10 text-slate-400 hover:text-white'
-                    : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="py-4 space-y-3 text-xs leading-relaxed">
-              <p className={isDark ? 'text-slate-300 font-medium' : 'text-slate-600'}>
-                {t('infoModalDesc')}
-              </p>
-
-              <div className="space-y-2 pt-2">
-                <a
-                  href="https://bike.brussels/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                    isDark
-                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:border-emerald-400'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:border-emerald-500'
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl cursor-default ${
+                isDark
+                  ? 'bg-[#0f172a] border-white/20 text-slate-100'
+                  : 'bg-white border-slate-200 text-slate-900'
+              }`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
+                <h3
+                  id="info-modal-title"
+                  className={`text-lg font-bold flex items-center gap-2 ${
+                    isDark ? 'text-white' : 'text-slate-900'
                   }`}
                 >
-                  <div>
-                    <p className="font-bold">{t('infoBikeBrussels')}</p>
-                    <p
-                      className={`text-[10px] ${
-                        isDark ? 'text-emerald-400/80' : 'text-emerald-700'
-                      }`}
-                    >
-                      {t('infoBikeBrusselsSub')}
-                    </p>
-                  </div>
-                  <ExternalLink size={14} className="text-emerald-500" />
-                </a>
-
-                <a
-                  href="/docs"
-                  onClick={(e) => {
-                    setShowInfoModal(false);
-                    handleTabChange('docs', '/docs', e);
-                  }}
-                  className={`w-full flex items-center justify-between p-3 rounded-xl border transition-colors text-left ${
+                  <Info size={18} className="text-emerald-500" /> {t('infoModalTitle')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowInfoModal(false)}
+                  aria-label={t('closeModal')}
+                  className={`p-1 rounded-full cursor-pointer ${
                     isDark
-                      ? 'bg-blue-500/10 border-blue-500/40 text-blue-300 hover:border-blue-400'
-                      : 'bg-blue-50 border-blue-200 text-blue-800 hover:border-blue-500'
+                      ? 'hover:bg-white/10 text-slate-400 hover:text-white'
+                      : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <div>
-                    <p className="font-bold">{t('infoSwagger')}</p>
-                    <p className={`text-[10px] ${isDark ? 'text-blue-400/80' : 'text-blue-700'}`}>
-                      {t('infoSwaggerSub')}
-                    </p>
-                  </div>
-                  <BookOpen size={14} className="text-blue-500" />
-                </a>
-
-                <a
-                  href="https://data.mobility.brussels/en/info/rt_counting/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                    isDark
-                      ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
-                      : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
-                  }`}
-                >
-                  <div>
-                    <p className="font-bold">{t('infoMobility')}</p>
-                    <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      {t('infoMobilitySub')}
-                    </p>
-                  </div>
-                  <ExternalLink size={14} className="text-emerald-500" />
-                </a>
-
-                <a
-                  href="https://johndoe.be/lab/bbc/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                    isDark
-                      ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
-                      : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
-                  }`}
-                >
-                  <div>
-                    <p className="font-bold">{t('infoLab')}</p>
-                    <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                      {t('infoLabSub')}
-                    </p>
-                  </div>
-                  <ExternalLink size={14} className="text-emerald-500" />
-                </a>
+                  <X size={18} />
+                </button>
               </div>
-            </div>
 
-            <div className="pt-4 border-t border-slate-500/20 flex justify-between items-center">
-              <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                {t('closeHint')}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowInfoModal(false)}
-                className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-all cursor-pointer"
-              >
-                {t('closeModal')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              <div className="py-4 space-y-3 text-xs leading-relaxed">
+                <p className={isDark ? 'text-slate-300 font-medium' : 'text-slate-600'}>
+                  {t('infoModalDesc')}
+                </p>
+
+                <div className="space-y-2 pt-2">
+                  <a
+                    href="https://bike.brussels/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      trackEvent('cta_click', { cta_id: 'info_bike_brussels', tab_name: activeTab })
+                    }
+                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                      isDark
+                        ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:border-emerald-400'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:border-emerald-500'
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold">{t('infoBikeBrussels')}</p>
+                      <p
+                        className={`text-[10px] ${
+                          isDark ? 'text-emerald-400/80' : 'text-emerald-700'
+                        }`}
+                      >
+                        {t('infoBikeBrusselsSub')}
+                      </p>
+                    </div>
+                    <ExternalLink size={14} className="text-emerald-500" />
+                  </a>
+
+                  <a
+                    href="/docs"
+                    onClick={(e) => {
+                      setShowInfoModal(false);
+                      handleTabChange('docs', '/docs', e);
+                    }}
+                    className={`w-full flex items-center justify-between p-3 rounded-xl border transition-colors text-left ${
+                      isDark
+                        ? 'bg-blue-500/10 border-blue-500/40 text-blue-300 hover:border-blue-400'
+                        : 'bg-blue-50 border-blue-200 text-blue-800 hover:border-blue-500'
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold">{t('infoSwagger')}</p>
+                      <p className={`text-[10px] ${isDark ? 'text-blue-400/80' : 'text-blue-700'}`}>
+                        {t('infoSwaggerSub')}
+                      </p>
+                    </div>
+                    <BookOpen size={14} className="text-blue-500" />
+                  </a>
+
+                  <a
+                    href="https://data.mobility.brussels/en/info/rt_counting/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      trackEvent('cta_click', { cta_id: 'info_mobility_opendata', tab_name: activeTab })
+                    }
+                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                      isDark
+                        ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
+                        : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold">{t('infoMobility')}</p>
+                      <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        {t('infoMobilitySub')}
+                      </p>
+                    </div>
+                    <ExternalLink size={14} className="text-emerald-500" />
+                  </a>
+
+                  <a
+                    href="https://johndoe.be/lab/bbc/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      trackEvent('cta_click', { cta_id: 'info_ben_baudart', tab_name: activeTab })
+                    }
+                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                      isDark
+                        ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
+                        : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
+                    }`}
+                  >
+                    <div>
+                      <p className="font-bold">{t('infoLab')}</p>
+                      <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                        {t('infoLabSub')}
+                      </p>
+                    </div>
+                    <ExternalLink size={14} className="text-emerald-500" />
+                  </a>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-500/20 flex justify-between items-center">
+                <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {t('closeHint')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowInfoModal(false)}
+                  className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-all cursor-pointer"
+                >
+                  {t('closeModal')}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Shareable Brussels Bike Pulse Snapshot & Open-Data Export Modal */}
-      <ShareSnapshotModal
-        isOpen={showShareModal}
-        onClose={() => setShowShareModal(false)}
-        isDark={isDark}
-        ytdTotal={dashboardMetrics.reconciledYtdTotal}
-        todayTotal={dashboardMetrics.effectiveTodayCount}
-        hourTotal={dashboardMetrics.effectiveHourCount}
-        weather={realWeather}
-        corridorReport={corridorReport}
-        selectedStationId={selectedCounterId || undefined}
-      />
+      {hasOpenedShareModal && (
+        <Suspense fallback={null}>
+          <ShareSnapshotModal
+            isOpen={showShareModal}
+            onClose={() => setShowShareModal(false)}
+            isDark={isDark}
+            ytdTotal={dashboardMetrics.reconciledYtdTotal}
+            todayTotal={dashboardMetrics.effectiveTodayCount}
+            hourTotal={dashboardMetrics.effectiveHourCount}
+            weather={realWeather}
+            corridorReport={corridorReport}
+            selectedStationId={selectedCounterId || undefined}
+          />
+        </Suspense>
+      )}
 
       {/* Counter Details Modal Drawer with Direct Counter Selector */}
       {showDetailsModal && selectedCounterId && (
-        <CounterDetails
-          counterId={selectedCounterId}
-          counterMeta={selectedCounterMeta}
-          liveCount={bikeData?.[selectedCounterId]}
-          onClose={() => {
-            setShowDetailsModal(false);
-            setSelectedCounterId('');
-            syncDeepLinkUrl({
-              tab: activeTab,
-              station: '',
-              compare: compareCounterId,
-              lang,
-            });
-          }}
-          onSelectCounter={(cId) => handleSelectCounter(cId)}
-          isDark={isDark}
-        />
+        <Suspense fallback={null}>
+          <CounterDetails
+            counterId={selectedCounterId}
+            counterMeta={selectedCounterMeta}
+            liveCount={bikeData?.[selectedCounterId]}
+            onClose={() => {
+              setShowDetailsModal(false);
+              setSelectedCounterId('');
+              syncDeepLinkUrl({
+                tab: activeTab,
+                station: '',
+                compare: compareCounterId,
+                lang,
+              });
+            }}
+            onSelectCounter={(cId) => handleSelectCounter(cId, undefined, 'counter_details')}
+            onCompareStation={handleCompareCounter}
+            isDark={isDark}
+          />
+        </Suspense>
       )}
 
       {/* Responsive Footer Bar */}
@@ -1745,6 +2080,7 @@ export default function App() {
             <a
               href="https://web3.netdev.be/"
               target="_self"
+              onClick={() => trackEvent('cta_click', { cta_id: 'footer_web3', tab_name: activeTab })}
               className="text-amber-500 dark:text-amber-400 hover:underline font-bold"
             >
               web3.netdev.be
@@ -1754,7 +2090,7 @@ export default function App() {
         </div>
 
         {/* Right Aligned Section */}
-        <div className="md:col-span-3 flex gap-3 items-center justify-center md:justify-end">
+        <div className="md:col-span-3 flex gap-3 items-center justify-center md:justify-end flex-wrap">
           <a
             href="/docs"
             onClick={(e) => handleTabChange('docs', '/docs', e)}
@@ -1764,10 +2100,23 @@ export default function App() {
           </a>
           <button
             type="button"
-            onClick={() => setShowInfoModal(true)}
+            onClick={() => {
+              trackEvent('cta_click', { cta_id: 'footer_info_modal', tab_name: activeTab });
+              setShowInfoModal(true);
+            }}
             className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer"
           >
             <Info size={12} /> {t('footerInfo')}
+          </button>
+          <button
+            type="button"
+            data-nd-consent="1"
+            onClick={() =>
+              trackEvent('cta_click', { cta_id: 'footer_cookie_prefs', tab_name: activeTab })
+            }
+            className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            {t('footerCookiePrefs')}
           </button>
           <span className="text-slate-400 hidden sm:inline">|</span>
           <span className={`font-bold hidden sm:inline ${isDark ? 'text-white' : 'text-slate-900'}`}>
@@ -1775,7 +2124,10 @@ export default function App() {
             <a
               href="https://console.firebase.google.com/"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
+              onClick={() =>
+                trackEvent('cta_click', { cta_id: 'footer_firebase', tab_name: activeTab })
+              }
               className="text-amber-600 dark:text-amber-400 hover:underline font-bold"
             >
               FIREBASE
@@ -1784,7 +2136,10 @@ export default function App() {
             <a
               href="https://console.cloud.google.com/"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
+              onClick={() =>
+                trackEvent('cta_click', { cta_id: 'footer_cloudrun', tab_name: activeTab })
+              }
               className="text-blue-600 dark:text-blue-400 hover:underline font-bold"
             >
               CLOUD RUN
@@ -1793,5 +2148,6 @@ export default function App() {
         </div>
       </footer>
     </div>
+    </MotionConfig>
   );
 }

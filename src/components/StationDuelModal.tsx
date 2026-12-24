@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Swords,
@@ -25,11 +26,12 @@ import {
 } from 'recharts';
 import {
   STATIONS,
-  CORRIDOR_MAP,
   getStationById,
   isValidCounterId
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
+import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 import type {
   LiveCounterMap,
   LiveCounterReading,
@@ -297,21 +299,16 @@ function formatDateParam(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, '');
 }
 
-function formatSigned(value: number, suffix = ''): string {
-  const sign = value > 0 ? '+' : '';
-  return `${sign}${value.toLocaleString()}${suffix}`;
-}
-
 function getSurgeBadgeClasses(status: SurgeStatus): string {
   switch (status) {
     case 'surge':
-      return 'bg-rose-500/20 text-rose-400 border-rose-500/40';
+      return 'bg-rose-500/20 text-rose-500 dark:text-rose-400 border-rose-500/40';
     case 'elevated':
-      return 'bg-amber-500/20 text-amber-400 border-amber-500/40';
+      return 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/40';
     case 'quiet':
-      return 'bg-sky-500/20 text-sky-400 border-sky-500/40';
+      return 'bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/40';
     default:
-      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+      return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30';
   }
 }
 
@@ -324,6 +321,8 @@ export function StationDuelModal({
   liveData,
   onSelectStation
 }: StationDuelModalProps) {
+  const { t, formatNumber, localizeCorridor, localizeCommune, localizeMomentum } = useI18n();
+
   const safeInitA =
     initialStationA && isValidCounterId(initialStationA)
       ? initialStationA
@@ -343,6 +342,11 @@ export function StationDuelModal({
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  const formatSigned = (value: number, suffix = ''): string => {
+    const sign = value > 0 ? '+' : '';
+    return `${sign}${formatNumber(value)}${suffix}`;
+  };
 
   // Sync initial props whenever modal opens with new targets
   useEffect(() => {
@@ -489,6 +493,11 @@ export function StationDuelModal({
   );
 
   const handleCopyShareLink = async () => {
+    trackEvent('station_duel', {
+      station_id: stationA.id,
+      compare_station_id: stationB.id,
+      action: 'share_link'
+    });
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
@@ -502,14 +511,16 @@ export function StationDuelModal({
   };
 
   const handleSwap = () => {
-    setStationAId(stationB.id);
-    setStationBId(stationA.id);
+    const nextA = stationB.id;
+    const nextB = stationA.id;
+    setStationAId(nextA);
+    setStationBId(nextB);
+    trackEvent('station_duel', {
+      station_id: nextA,
+      compare_station_id: nextB,
+      action: 'swap'
+    });
   };
-
-  if (!isOpen) return null;
-
-  const corridorA = CORRIDOR_MAP[stationA.corridor];
-  const corridorB = CORRIDOR_MAP[stationB.corridor];
 
   const surfaceClass = isDark
     ? 'bg-[#0b1220] border-white/10 text-white'
@@ -522,470 +533,550 @@ export function StationDuelModal({
   const sharePctA = Math.round((summary.day.valueA / dayTotalCombined) * 100);
   const sharePctB = 100 - sharePctA;
 
+  const corridorColorA =
+    stationA.corridor === 'eu-quarter'
+      ? '#2563eb'
+      : stationA.corridor === 'canal-axis'
+        ? '#0891b2'
+        : stationA.corridor === 'pentagon'
+          ? '#7c3aed'
+          : stationA.corridor === 'sonian-forest'
+            ? '#059669'
+            : stationA.corridor === 'ixelles-ulb'
+              ? '#d97706'
+              : '#dc2626';
+
+  const corridorColorB =
+    stationB.corridor === 'eu-quarter'
+      ? '#2563eb'
+      : stationB.corridor === 'canal-axis'
+        ? '#0891b2'
+        : stationB.corridor === 'pentagon'
+          ? '#7c3aed'
+          : stationB.corridor === 'sonian-forest'
+            ? '#059669'
+            : stationB.corridor === 'ixelles-ulb'
+              ? '#d97706'
+              : '#dc2626';
+
+  const renderWinnerLabel = (winner: 'A' | 'B' | 'tie') => {
+    if (winner === 'tie') return t('duelTie');
+    return t('duelWinner', { id: winner === 'A' ? stationA.id : stationB.id });
+  };
+
   return (
-    <div
-      className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="station-duel-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
-      >
-        {/* Header */}
-        <div className="flex flex-wrap justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
-                <Swords size={20} />
-              </span>
-              <div>
-                <h2 id="station-duel-title" className="text-xl font-black tracking-tight">
-                  Head-to-Head Station Duel
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Live flow delta, 30-day historical overlay, and speed &amp; peak-hour showdown
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyShareLink}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
-                copiedShare
-                  ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
-                  : isDark
-                    ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
-              }`}
-              title={shareUrl}
-            >
-              {copiedShare ? <Check size={14} /> : <Share2 size={14} />}
-              {copiedShare ? 'Copied ?compare link!' : `Share ?compare=${stationA.id},${stationB.id}`}
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close station duel modal"
-              className={`p-2 rounded-full transition-colors cursor-pointer ${
-                isDark
-                  ? 'bg-white/10 hover:bg-white/20 text-white'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-              }`}
-            >
-              <X size={20} />
-            </button>
-          </div>
-        </div>
-
-        {/* Station A vs Station B Selector Bar */}
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-center my-5">
-          {/* Station A Picker */}
-          <div className={`p-3.5 rounded-2xl border-2 border-emerald-500/50 ${subCardClass}`}>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500">
-                Station A (Emerald)
-              </span>
-              <span
-                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${getSurgeBadgeClasses(summary.surgeA)}`}
-              >
-                {summary.surgeA} ({formatSigned(summary.momentumPctA, '%')})
-              </span>
-            </div>
-            <div className="flex items-center gap-3">
-              <img
-                src={stationA.photo}
-                alt={stationA.id}
-                className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shrink-0"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationA.id}.jpg`;
-                }}
-              />
-              <div className="flex-1 min-w-0">
-                <select
-                  aria-label="Select Station A"
-                  value={stationA.id}
-                  onChange={(e) => setStationAId(e.target.value)}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
-                    isDark
-                      ? 'bg-black/70 border-emerald-500/40 text-emerald-300'
-                      : 'bg-white border-emerald-400 text-emerald-900'
-                  }`}
-                >
-                  {STATIONS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.shortLabel}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: corridorA.color }}
-                  />
-                  <span className="truncate">
-                    {corridorA.name} • {stationA.commune}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Swap Button */}
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={handleSwap}
-              aria-label="Swap Station A and Station B"
-              className={`p-3 rounded-2xl border transition-all cursor-pointer ${
-                isDark
-                  ? 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
-                  : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-              }`}
-              title="Swap stations"
-            >
-              <ArrowLeftRight size={18} />
-            </button>
-          </div>
-
-          {/* Station B Picker */}
-          <div className={`p-3.5 rounded-2xl border-2 border-blue-500/50 ${subCardClass}`}>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-blue-500">
-                Station B (Blue)
-              </span>
-              <span
-                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${getSurgeBadgeClasses(summary.surgeB)}`}
-              >
-                {summary.surgeB} ({formatSigned(summary.momentumPctB, '%')})
-              </span>
-            </div>
-            <div className="flex items-center gap-3">
-              <img
-                src={stationB.photo}
-                alt={stationB.id}
-                className="w-11 h-11 rounded-xl object-cover border border-blue-500/40 shrink-0"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationB.id}.jpg`;
-                }}
-              />
-              <div className="flex-1 min-w-0">
-                <select
-                  aria-label="Select Station B"
-                  value={stationB.id}
-                  onChange={(e) => setStationBId(e.target.value)}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
-                    isDark
-                      ? 'bg-black/70 border-blue-500/40 text-blue-300'
-                      : 'bg-white border-blue-400 text-blue-900'
-                  }`}
-                >
-                  {STATIONS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.shortLabel}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: corridorB.color }}
-                  />
-                  <span className="truncate">
-                    {corridorB.name} • {stationB.commune}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Live Flow Delta Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
-          {[
-            {
-              label: 'Today Flow',
-              icon: <Activity size={14} className="text-emerald-500" />,
-              metric: summary.day,
-              unit: 'bikes'
-            },
-            {
-              label: 'Past Hour Flow',
-              icon: <Flame size={14} className="text-amber-500" />,
-              metric: summary.hour,
-              unit: 'bikes/h'
-            },
-            {
-              label: 'YTD Cumulative',
-              icon: <TrendingUp size={14} className="text-blue-500" />,
-              metric: summary.ytd,
-              unit: 'bikes'
-            }
-          ].map(({ label, icon, metric, unit }) => (
-            <div key={label} className={`p-4 rounded-2xl border ${subCardClass}`}>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                  {icon} {label}
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="station-duel-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            key="station-duel-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="station-duel-title"
+            tabIndex={-1}
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
+          >
+            {/* Header */}
+            <div className="flex flex-wrap justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
+                  <Swords size={20} />
                 </span>
-                <span
-                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
-                    metric.delta > 0
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : metric.delta < 0
-                        ? 'bg-blue-500/15 text-blue-400'
-                        : 'bg-slate-500/15 text-slate-400'
-                  }`}
-                >
-                  {formatSigned(metric.deltaPct, '%')}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 items-end">
                 <div>
-                  <p className="text-[10px] font-mono text-emerald-400">{stationA.id}</p>
-                  <p className="text-xl font-black text-emerald-500">
-                    {metric.valueA.toLocaleString()}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-[10px] font-mono text-blue-400">{stationB.id}</p>
-                  <p className="text-xl font-black text-blue-500">
-                    {metric.valueB.toLocaleString()}
-                  </p>
+                  <h2 id="station-duel-title" className="text-xl font-black tracking-tight">
+                    {t('duelTitle')}
+                  </h2>
+                  <p className="text-xs text-slate-400">{t('duelSubtitle')}</p>
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-500/15 flex justify-between">
-                <span>Live Delta (A − B)</span>
-                <span className="font-mono font-bold">
-                  {formatSigned(metric.delta, ` ${unit}`)}
-                </span>
-              </p>
-            </div>
-          ))}
-        </div>
-
-        {/* Proportional Daily Split Bar */}
-        <div className={`p-3.5 rounded-2xl border mb-5 ${subCardClass}`}>
-          <div className="flex justify-between text-xs font-bold mb-1.5">
-            <span className="text-emerald-500">
-              {stationA.id}: {sharePctA}% of combined daily flow
-            </span>
-            <span className="text-blue-500">
-              {stationB.id}: {sharePctB}%
-            </span>
-          </div>
-          <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-700/30">
-            <div
-              className="bg-emerald-500 h-full transition-all duration-500"
-              style={{ width: `${sharePctA}%` }}
-            />
-            <div
-              className="bg-blue-500 h-full transition-all duration-500"
-              style={{ width: `${sharePctB}%` }}
-            />
-          </div>
-        </div>
-
-        {/* 30-Day Dual Recharts Overlay */}
-        <div className={`p-4 rounded-2xl border mb-5 ${subCardClass}`}>
-          <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
-            <h3 className="text-sm font-bold flex items-center gap-2">
-              <Calendar size={16} className="text-emerald-500" />
-              30-Day Dual Historical Overlay
-            </h3>
-            <div className="flex items-center gap-3 text-xs font-mono">
-              <span className="text-emerald-500 font-bold">
-                {stationA.id}: {periodTotals.totalA.toLocaleString()} ({periodTotals.avgA.toLocaleString()}/d)
-              </span>
-              <span className="text-slate-400">vs</span>
-              <span className="text-blue-500 font-bold">
-                {stationB.id}: {periodTotals.totalB.toLocaleString()} ({periodTotals.avgB.toLocaleString()}/d)
-              </span>
-            </div>
-          </div>
-
-          <div className="h-[250px] w-full">
-            {isLoadingHistory ? (
-              <div className="h-full flex items-center justify-center text-sm text-slate-400 animate-pulse">
-                Loading 30-day comparative telemetry for {stationA.id} vs {stationB.id}...
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height={240}>
-                <AreaChart
-                  data={historySeries}
-                  margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyShareLink}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                    copiedShare
+                      ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
+                      : isDark
+                        ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                  }`}
+                  title={shareUrl}
                 >
-                  <defs>
-                    <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="duelFillB" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke={isDark ? '#334155' : '#e2e8f0'}
-                  />
-                  <XAxis
-                    dataKey="date"
-                    stroke={isDark ? '#94a3b8' : '#64748b'}
-                    fontSize={10}
-                  />
-                  <YAxis
-                    stroke={isDark ? '#94a3b8' : '#64748b'}
-                    fontSize={10}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                      borderColor: isDark ? '#1e293b' : '#e2e8f0',
-                      color: isDark ? '#f8fafc' : '#0f172a',
-                      borderRadius: '10px',
-                      fontSize: '12px'
+                  {copiedShare ? <Check size={14} /> : <Share2 size={14} />}
+                  {copiedShare
+                    ? t('duelCopiedLink')
+                    : t('duelShareLink', { pair: `${stationA.id},${stationB.id}` })}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label={t('duelCloseAria')}
+                  className={`p-2 rounded-full transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-white/10 hover:bg-white/20 text-white'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+
+            {/* Station A vs Station B Selector Bar */}
+            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-center my-5">
+              {/* Station A Picker */}
+              <div className={`p-3.5 rounded-2xl border-2 border-emerald-500/50 ${subCardClass}`}>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500">
+                    {t('duelStationALabel')}
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border tabular-nums ${getSurgeBadgeClasses(summary.surgeA)}`}
+                  >
+                    {localizeMomentum(summary.surgeA)} ({formatSigned(summary.momentumPctA, '%')})
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={stationA.photo}
+                    alt={stationA.id}
+                    className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shrink-0"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationA.id}.jpg`;
                     }}
                   />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Area
-                    type="monotone"
-                    dataKey="countA"
-                    name={`${stationA.id} (${stationA.commune})`}
-                    stroke="#10b981"
-                    strokeWidth={2.5}
-                    fill="url(#duelFillA)"
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="countB"
-                    name={`${stationB.id} (${stationB.commune})`}
-                    stroke="#3b82f6"
-                    strokeWidth={2.5}
-                    fill="url(#duelFillB)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        {/* Speed & Peak-Hour Showdown */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {/* Avg Speed Showdown */}
-          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Gauge size={14} className="text-amber-500" /> Speed Showdown
-              </span>
-              {summary.speed.winner !== 'tie' && (
-                <span className="text-[10px] font-bold text-amber-400 flex items-center gap-1">
-                  <Trophy size={11} />
-                  {summary.speed.winner === 'A' ? stationA.id : stationB.id}
-                </span>
-              )}
-            </div>
-            <div className="flex justify-between items-baseline">
-              <span className="text-lg font-black text-emerald-500">
-                {stationA.speedAvgLabel}
-              </span>
-              <span className="text-xs text-slate-400 font-mono">
-                {formatSigned(summary.speed.delta, ' km/h')}
-              </span>
-              <span className="text-lg font-black text-blue-500">
-                {stationB.speedAvgLabel}
-              </span>
-            </div>
-          </div>
-
-          {/* Peak Hour Showdown */}
-          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Clock size={14} className="text-purple-400" /> Peak-Hour Showdown
-              </span>
-              {summary.peakHour.winner !== 'tie' && (
-                <span className="text-[10px] font-bold text-purple-400 flex items-center gap-1">
-                  <Trophy size={11} />
-                  {summary.peakHour.winner === 'A' ? stationA.id : stationB.id}
-                </span>
-              )}
-            </div>
-            <div className="flex justify-between items-baseline">
-              <div>
-                <p className="text-base font-black text-emerald-500">
-                  {stationA.peakHourBikes} /h
-                </p>
-                <p className="text-[10px] text-slate-400">{stationA.peakHourTime}</p>
+                  <div className="flex-1 min-w-0">
+                    <select
+                      aria-label={t('duelSelectStationAAria')}
+                      value={stationA.id}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setStationAId(nextId);
+                        trackEvent('station_duel', {
+                          station_id: nextId,
+                          compare_station_id: stationB.id,
+                          action: 'select_station_a'
+                        });
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                        isDark
+                          ? 'bg-black/70 border-emerald-500/40 text-emerald-300'
+                          : 'bg-white border-emerald-400 text-emerald-900'
+                      }`}
+                    >
+                      {STATIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: corridorColorA }}
+                      />
+                      <span className="truncate">
+                        {localizeCorridor(stationA.corridor)} • {localizeCommune(stationA.commune)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <span className="text-xs text-slate-400 font-mono">
-                {formatSigned(summary.peakHour.delta)}
-              </span>
-              <div className="text-right">
-                <p className="text-base font-black text-blue-500">
-                  {stationB.peakHourBikes} /h
-                </p>
-                <p className="text-[10px] text-slate-400">{stationB.peakHourTime}</p>
-              </div>
-            </div>
-          </div>
 
-          {/* Peak Day Benchmark Showdown */}
-          <div className={`p-4 rounded-2xl border ${subCardClass}`}>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Trophy size={14} className="text-emerald-500" /> Peak-Day Baseline
-              </span>
-              {summary.peakDay.winner !== 'tie' && (
-                <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1">
-                  <Trophy size={11} />
-                  {summary.peakDay.winner === 'A' ? stationA.id : stationB.id}
-                </span>
-              )}
-            </div>
-            <div className="flex justify-between items-baseline">
-              <span className="text-lg font-black text-emerald-500">
-                {stationA.peakDayBikes.toLocaleString()}
-              </span>
-              <span className="text-xs text-slate-400 font-mono">
-                {formatSigned(summary.peakDay.delta)}
-              </span>
-              <span className="text-lg font-black text-blue-500">
-                {stationB.peakDayBikes.toLocaleString()}
-              </span>
-            </div>
-            {onSelectStation && (
-              <div className="flex justify-between mt-2 pt-2 border-t border-slate-500/15 text-[11px]">
+              {/* Swap Button */}
+              <div className="flex justify-center">
                 <button
                   type="button"
-                  onClick={() => onSelectStation(stationA.id)}
-                  className="text-emerald-400 hover:underline font-bold cursor-pointer"
+                  onClick={handleSwap}
+                  aria-label={t('duelSwapAria')}
+                  className={`p-3 rounded-2xl border transition-all cursor-pointer ${
+                    isDark
+                      ? 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                  }`}
+                  title={t('duelSwapTitle')}
                 >
-                  Inspect {stationA.id}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectStation(stationB.id)}
-                  className="text-blue-400 hover:underline font-bold cursor-pointer"
-                >
-                  Inspect {stationB.id}
+                  <ArrowLeftRight size={18} />
                 </button>
               </div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+
+              {/* Station B Picker */}
+              <div className={`p-3.5 rounded-2xl border-2 border-blue-500/50 ${subCardClass}`}>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-blue-500">
+                    {t('duelStationBLabel')}
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border tabular-nums ${getSurgeBadgeClasses(summary.surgeB)}`}
+                  >
+                    {localizeMomentum(summary.surgeB)} ({formatSigned(summary.momentumPctB, '%')})
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={stationB.photo}
+                    alt={stationB.id}
+                    className="w-11 h-11 rounded-xl object-cover border border-blue-500/40 shrink-0"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationB.id}.jpg`;
+                    }}
+                  />
+                  <div className="flex-1 min-w-0">
+                    <select
+                      aria-label={t('duelSelectStationBAria')}
+                      value={stationB.id}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setStationBId(nextId);
+                        trackEvent('station_duel', {
+                          station_id: stationA.id,
+                          compare_station_id: nextId,
+                          action: 'select_station_b'
+                        });
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                        isDark
+                          ? 'bg-black/70 border-blue-500/40 text-blue-300'
+                          : 'bg-white border-blue-400 text-blue-900'
+                      }`}
+                    >
+                      {STATIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: corridorColorB }}
+                      />
+                      <span className="truncate">
+                        {localizeCorridor(stationB.corridor)} • {localizeCommune(stationB.commune)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Flow Delta Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
+              {[
+                {
+                  label: t('duelTodayFlow'),
+                  icon: <Activity size={14} className="text-emerald-500" />,
+                  metric: summary.day,
+                  unit: t('bikesUnit')
+                },
+                {
+                  label: t('duelPastHourFlow'),
+                  icon: <Flame size={14} className="text-amber-500" />,
+                  metric: summary.hour,
+                  unit: t('duelBikesPerHourUnit')
+                },
+                {
+                  label: t('duelYtdCumulative'),
+                  icon: <TrendingUp size={14} className="text-blue-500" />,
+                  metric: summary.ytd,
+                  unit: t('bikesUnit')
+                }
+              ].map(({ label, icon, metric, unit }) => (
+                <div key={label} className={`p-4 rounded-2xl border ${subCardClass}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                      {icon} {label}
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-full ${
+                        metric.delta > 0
+                          ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                          : metric.delta < 0
+                            ? 'bg-blue-500/15 text-blue-500 dark:text-blue-400'
+                            : 'bg-slate-500/15 text-slate-400'
+                      }`}
+                    >
+                      {formatSigned(metric.deltaPct, '%')}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 items-end tabular-nums">
+                    <div>
+                      <p className="text-[10px] font-mono text-emerald-500 dark:text-emerald-400">
+                        {stationA.id}
+                      </p>
+                      <p className="text-xl font-black text-emerald-500">
+                        {formatNumber(metric.valueA)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] font-mono text-blue-500 dark:text-blue-400">
+                        {stationB.id}
+                      </p>
+                      <p className="text-xl font-black text-blue-500">
+                        {formatNumber(metric.valueB)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-500/15 flex justify-between">
+                    <span>{t('duelLiveDelta')}</span>
+                    <span className="font-mono tabular-nums font-bold">
+                      {formatSigned(metric.delta, ` ${unit}`)}
+                    </span>
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {/* Proportional Daily Split Bar */}
+            <div className={`p-3.5 rounded-2xl border mb-5 ${subCardClass}`}>
+              <div className="flex justify-between text-xs font-bold mb-1.5 tabular-nums">
+                <span className="text-emerald-500">
+                  {t('duelCombinedShare', { id: stationA.id, pct: sharePctA })}
+                </span>
+                <span className="text-blue-500">
+                  {stationB.id}: {sharePctB}%
+                </span>
+              </div>
+              <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-700/30">
+                <div
+                  className="bg-emerald-500 h-full transition-all duration-500"
+                  style={{ width: `${sharePctA}%` }}
+                />
+                <div
+                  className="bg-blue-500 h-full transition-all duration-500"
+                  style={{ width: `${sharePctB}%` }}
+                />
+              </div>
+            </div>
+
+            {/* 30-Day Dual Recharts Overlay */}
+            <div className={`p-4 rounded-2xl border mb-5 ${subCardClass}`}>
+              <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Calendar size={16} className="text-emerald-500" />
+                  {t('duelHistoryTitle')}
+                </h3>
+                <div className="flex items-center gap-3 text-xs font-mono tabular-nums flex-wrap">
+                  <span className="text-emerald-500 font-bold">
+                    {stationA.id}: {formatNumber(periodTotals.totalA)} ({formatNumber(periodTotals.avgA)}
+                    {t('duelPerDaySuffix')})
+                  </span>
+                  <span className="text-slate-400">{t('mapVsLabel')}</span>
+                  <span className="text-blue-500 font-bold">
+                    {stationB.id}: {formatNumber(periodTotals.totalB)} ({formatNumber(periodTotals.avgB)}
+                    {t('duelPerDaySuffix')})
+                  </span>
+                </div>
+              </div>
+
+              <div className="h-[250px] w-full">
+                {isLoadingHistory ? (
+                  <div className="h-full flex items-center justify-center text-sm text-slate-400 animate-pulse">
+                    {t('duelLoadingHistory', {
+                      stationA: stationA.id,
+                      stationB: stationB.id
+                    })}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={240}>
+                    <AreaChart
+                      data={historySeries}
+                      margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                        </linearGradient>
+                        <linearGradient id="duelFillB" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke={isDark ? '#334155' : '#e2e8f0'}
+                      />
+                      <XAxis
+                        dataKey="date"
+                        stroke={isDark ? '#94a3b8' : '#475569'}
+                        fontSize={10}
+                      />
+                      <YAxis
+                        stroke={isDark ? '#94a3b8' : '#475569'}
+                        fontSize={10}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                          borderColor: isDark ? '#1e293b' : '#cbd5e1',
+                          color: isDark ? '#f8fafc' : '#0f172a',
+                          borderRadius: '10px',
+                          fontSize: '12px'
+                        }}
+                        formatter={(val: unknown, name: unknown) => [
+                          `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                          String(name)
+                        ]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="countA"
+                        name={`${stationA.id} (${localizeCommune(stationA.commune)})`}
+                        stroke="#10b981"
+                        strokeWidth={2.5}
+                        fill="url(#duelFillA)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="countB"
+                        name={`${stationB.id} (${localizeCommune(stationB.commune)})`}
+                        stroke="#3b82f6"
+                        strokeWidth={2.5}
+                        fill="url(#duelFillB)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Speed & Peak-Hour Showdown */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {/* Avg Speed Showdown */}
+              <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Gauge size={14} className="text-amber-500" /> {t('duelSpeedShowdown')}
+                  </span>
+                  <span className="text-[10px] font-bold text-amber-500 dark:text-amber-400 flex items-center gap-1">
+                    {summary.speed.winner !== 'tie' && <Trophy size={11} />}
+                    {renderWinnerLabel(summary.speed.winner)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline tabular-nums">
+                  <span className="text-lg font-black text-emerald-500">
+                    {stationA.speedAvgLabel}
+                  </span>
+                  <span className="text-xs text-slate-400 font-mono">
+                    {formatSigned(summary.speed.delta, ' km/h')}
+                  </span>
+                  <span className="text-lg font-black text-blue-500">
+                    {stationB.speedAvgLabel}
+                  </span>
+                </div>
+              </div>
+
+              {/* Peak Hour Showdown */}
+              <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Clock size={14} className="text-purple-400" /> {t('duelPeakHourShowdown')}
+                  </span>
+                  <span className="text-[10px] font-bold text-purple-500 dark:text-purple-400 flex items-center gap-1">
+                    {summary.peakHour.winner !== 'tie' && <Trophy size={11} />}
+                    {renderWinnerLabel(summary.peakHour.winner)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline tabular-nums">
+                  <div>
+                    <p className="text-base font-black text-emerald-500">
+                      {formatNumber(stationA.peakHourBikes)} {t('duelPerHourUnit')}
+                    </p>
+                    <p className="text-[10px] text-slate-400">{stationA.peakHourTime}</p>
+                  </div>
+                  <span className="text-xs text-slate-400 font-mono">
+                    {formatSigned(summary.peakHour.delta)}
+                  </span>
+                  <div className="text-right">
+                    <p className="text-base font-black text-blue-500">
+                      {formatNumber(stationB.peakHourBikes)} {t('duelPerHourUnit')}
+                    </p>
+                    <p className="text-[10px] text-slate-400">{stationB.peakHourTime}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Peak Day Benchmark Showdown */}
+              <div className={`p-4 rounded-2xl border ${subCardClass}`}>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Trophy size={14} className="text-emerald-500" /> {t('duelPeakDayBaseline')}
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-500 dark:text-emerald-400 flex items-center gap-1">
+                    {summary.peakDay.winner !== 'tie' && <Trophy size={11} />}
+                    {renderWinnerLabel(summary.peakDay.winner)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline tabular-nums">
+                  <span className="text-lg font-black text-emerald-500">
+                    {formatNumber(stationA.peakDayBikes)}
+                  </span>
+                  <span className="text-xs text-slate-400 font-mono">
+                    {formatSigned(summary.peakDay.delta)}
+                  </span>
+                  <span className="text-lg font-black text-blue-500">
+                    {formatNumber(stationB.peakDayBikes)}
+                  </span>
+                </div>
+                {onSelectStation && (
+                  <div className="flex justify-between mt-2 pt-2 border-t border-slate-500/15 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        trackEvent('station_open', {
+                          station_id: stationA.id,
+                          corridor_id: stationA.corridor,
+                          source_surface: 'duel'
+                        });
+                        onSelectStation(stationA.id);
+                      }}
+                      className="text-emerald-500 dark:text-emerald-400 hover:underline font-bold cursor-pointer"
+                    >
+                      {t('duelInspectStation', { id: stationA.id })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        trackEvent('station_open', {
+                          station_id: stationB.id,
+                          corridor_id: stationB.corridor,
+                          source_surface: 'duel'
+                        });
+                        onSelectStation(stationB.id);
+                      }}
+                      className="text-blue-500 dark:text-blue-400 hover:underline font-bold cursor-pointer"
+                    >
+                      {t('duelInspectStation', { id: stationB.id })}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

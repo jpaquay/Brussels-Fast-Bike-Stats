@@ -1,8 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { SurgeStatus } from '../types';
 import {
   DEFAULT_LANG,
   LANG_LOCALES,
   LANG_STORAGE_KEY,
+  localizeCommuneForLang,
+  localizeCorridorForLang,
+  localizeDayShortForLang,
+  localizeGearTipForLang,
+  localizeMomentumForLang,
+  localizeMonthFullForLang,
+  localizeWeatherConditionForLang,
   MONTH_LABELS,
   normalizeLang,
   SUPPORTED_LANGS,
@@ -18,6 +26,13 @@ export interface I18nContextValue {
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
   formatNumber: (value: number, options?: Intl.NumberFormatOptions) => string;
   getMonthShort: (monthIdx: number) => string;
+  localizeCorridor: (id: string) => string;
+  localizeCommune: (commune: string) => string;
+  localizeDayShort: (dayKey: string) => string;
+  localizeMonthFull: (monthIdx: number) => string;
+  localizeGearTip: (tip: string) => string;
+  localizeWeatherCondition: (condition: string) => string;
+  localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
 const I18nContext = createContext<I18nContextValue>({
@@ -27,6 +42,13 @@ const I18nContext = createContext<I18nContextValue>({
   t: (key, vars) => translate(DEFAULT_LANG, key, vars),
   formatNumber: (value, options) => value.toLocaleString(LANG_LOCALES[DEFAULT_LANG], options),
   getMonthShort: (monthIdx) => MONTH_LABELS[DEFAULT_LANG][monthIdx] ?? '',
+  localizeCorridor: (id) => localizeCorridorForLang(DEFAULT_LANG, id),
+  localizeCommune: (commune) => localizeCommuneForLang(DEFAULT_LANG, commune),
+  localizeDayShort: (dayKey) => localizeDayShortForLang(DEFAULT_LANG, dayKey),
+  localizeMonthFull: (monthIdx) => localizeMonthFullForLang(DEFAULT_LANG, monthIdx),
+  localizeGearTip: (tip) => localizeGearTipForLang(DEFAULT_LANG, tip),
+  localizeWeatherCondition: (condition) => localizeWeatherConditionForLang(DEFAULT_LANG, condition),
+  localizeMomentum: (status) => localizeMomentumForLang(DEFAULT_LANG, status),
 });
 
 function readUrlLang(): SupportedLang | null {
@@ -80,6 +102,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (typeof document !== 'undefined') {
       document.documentElement.lang = lang;
     }
+    if (typeof window !== 'undefined') {
+      (window as any).ndSetLang?.(lang);
+    }
   }, [lang]);
 
   useEffect(() => {
@@ -98,6 +123,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const normalized = normalizeLang(nextLang);
     setLangState(normalized);
     if (typeof window !== 'undefined') {
+      (window as any).ndSetLang?.(normalized);
       try {
         window.localStorage.setItem(LANG_STORAGE_KEY, normalized);
       } catch {
@@ -125,6 +151,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const months = MONTH_LABELS[lang] ?? MONTH_LABELS[DEFAULT_LANG];
         return months[monthIdx] ?? '';
       },
+      localizeCorridor: (id) => localizeCorridorForLang(lang, id),
+      localizeCommune: (commune) => localizeCommuneForLang(lang, commune),
+      localizeDayShort: (dayKey) => localizeDayShortForLang(lang, dayKey),
+      localizeMonthFull: (monthIdx) => localizeMonthFullForLang(lang, monthIdx),
+      localizeGearTip: (tip) => localizeGearTipForLang(lang, tip),
+      localizeWeatherCondition: (condition) => localizeWeatherConditionForLang(lang, condition),
+      localizeMomentum: (status) => localizeMomentumForLang(lang, status),
     };
   }, [lang, setLang]);
 

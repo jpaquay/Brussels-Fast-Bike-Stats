@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ResponsiveContainer,
   LineChart,
@@ -30,7 +31,10 @@ import {
   Check,
 } from 'lucide-react';
 import { COUNTER_PHOTOS } from '../data/counterPhotos';
+import { getStationById } from '../data/stations';
 import { computeCorridorIntelligence, escapeCsvField } from '../services/corridorIntelligence';
+import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export const HISTORICAL_EXPORT_YEARS = ["2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026"] as const;
@@ -276,6 +280,8 @@ function buildInitialCalendarAwareStats(liveTodaySum = 0) {
   return {
     schemaVersion: 'v2-verified-2026',
     asOfDate: now.toISOString().slice(0, 10),
+    currentMonthIdx,
+    currentDay,
     ytdRangeLabel: `Jan–${MONTHS[currentMonthIdx]} ${currentDay}`,
     completedMonthsSum,
     currentMonthMtd,
@@ -293,9 +299,9 @@ function buildInitialCalendarAwareStats(liveTodaySum = 0) {
 }
 
 const YEAR_DOT_COLORS: { [key: string]: string } = {
-  "2026": "#ffffff",
+  "2026": "#10b981",
   "2025": "#00b4d8",
-  "2024": "#80b418",
+  "2024": "#80b918",
   "2023": "#ffb703",
   "2022": "#fb8500",
   "2021": "#d90429",
@@ -325,6 +331,8 @@ const SHORT_STATION_NAMES: { [key: string]: string } = {
 };
 
 export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass: string }) {
+  const { t, formatNumber, getMonthShort, localizeCorridor, localizeDayShort } = useI18n();
+
   const initialStats = useMemo(() => buildInitialCalendarAwareStats(), []);
   const [aggStats, setAggStats] = useState(initialStats);
   const [activeYears, setActiveYears] = useState<string[]>(["2026", "2025", "2024", "2023", "2022"]);
@@ -351,6 +359,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     total30d: 145800,
     loading: false
   });
+
+  const lastTrackedTempRef = useRef<number>(21);
 
   // Fetch live-reconciled 6-hour SWR stats from backend (/api/aggregated-stats)
   // Guard with schemaVersion === 'v2-verified-2026' so legacy server revisions cannot overwrite verified data
@@ -489,18 +499,25 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
   const corridorShareData = useMemo(() => {
     if (apiCorridors && apiCorridors.corridors.length > 0) {
-      return apiCorridors;
+      return {
+        ...apiCorridors,
+        corridors: apiCorridors.corridors.map((c) => ({
+          ...c,
+          localizedName: localizeCorridor(c.id),
+        })),
+      };
     }
     const localReport = computeCorridorIntelligence(liveStationMap);
     const totalDay = localReport.corridors.reduce(
       (sum, c) => sum + (c.totalDayCount > 0 ? c.totalDayCount : c.baselineDayCount),
       0
     );
-    const corridors: CorridorShareItem[] = localReport.corridors.map((c) => {
+    const corridors = localReport.corridors.map((c) => {
       const effectiveDay = c.totalDayCount > 0 ? c.totalDayCount : c.baselineDayCount;
       return {
         id: c.corridor,
         name: c.name,
+        localizedName: localizeCorridor(c.corridor),
         description: c.description,
         activeStations: c.activeStationCount || c.stationCount,
         totalStations: c.stationCount,
@@ -515,7 +532,40 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       regionalDayCount: totalDay,
       corridors,
     };
-  }, [apiCorridors, liveStationMap]);
+  }, [apiCorridors, liveStationMap, localizeCorridor]);
+
+  const localizedScatterData = useMemo(
+    () =>
+      aggStats.dottedScatterData.map((row: Record<string, any>, idx: number) => {
+        const mIdx = typeof row.monthIdx === 'number' ? row.monthIdx - 1 : idx;
+        return {
+          ...row,
+          monthLabel: getMonthShort(mIdx) || row.month,
+        };
+      }),
+    [aggStats.dottedScatterData, getMonthShort]
+  );
+
+  const localizedDayOfWeekData = useMemo(
+    () =>
+      aggStats.dayOfWeekAverage.map((row: { day: string; count: number; fill: string }) => ({
+        ...row,
+        dayLabel: localizeDayShort(row.day),
+      })),
+    [aggStats.dayOfWeekAverage, localizeDayShort]
+  );
+
+  const localizedYtdRange = useMemo(() => {
+    const mIdx =
+      typeof aggStats.currentMonthIdx === 'number'
+        ? aggStats.currentMonthIdx
+        : new Date().getUTCMonth();
+    const dayNum =
+      typeof aggStats.currentDay === 'number'
+        ? aggStats.currentDay
+        : new Date().getUTCDate();
+    return `${getMonthShort(0)}–${getMonthShort(mIdx)} ${dayNum}`;
+  }, [aggStats.currentMonthIdx, aggStats.currentDay, getMonthShort]);
 
   const hourlySignatureData = useMemo(
     () => buildCommuterHourlySignature(aggStats.weekdayAvg, aggStats.weekendAvg),
@@ -540,84 +590,113 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     URL.revokeObjectURL(url);
     setCsvExported(true);
     setTimeout(() => setCsvExported(false), 2500);
+    trackEvent('data_export', {
+      export_format: 'csv_history',
+      tab_name: 'analytics',
+    });
   };
 
   const descTextClass = isDark ? 'text-slate-400' : 'text-slate-700 font-medium';
   const labelTextClass = isDark ? 'text-slate-400' : 'text-slate-700 font-bold';
+
+  const getYearColor = (yr: string) => {
+    if (yr === '2026') return isDark ? '#ffffff' : '#0f172a';
+    return YEAR_DOT_COLORS[yr] || '#10b981';
+  };
 
   const calculateVolumeImpact = (temp: number) => {
     if (temp < 0) {
       const drop = Math.min(50, Math.round(15 + Math.abs(temp) * 2.2));
       return {
         pct: `-${drop}%`,
-        color: "text-blue-600 dark:text-blue-400",
-        badge: `Freezing Cold (${temp}°C) — Ice Risk & Significant Reduction`
+        color: 'text-blue-600 dark:text-blue-400',
+        badge: t('tempBadgeFreezing', { temp }),
       };
     }
     if (temp <= 9) {
       const drop = Math.round(14 - temp * 1.2);
       return {
         pct: `-${drop}%`,
-        color: "text-blue-500 dark:text-blue-400",
-        badge: "Cold & Crisp — Winter Commute Reduction"
+        color: 'text-blue-500 dark:text-blue-400',
+        badge: t('tempBadgeCold'),
       };
     }
     if (temp <= 18) {
       const gain = Math.round(12 + (temp - 10) * 1.5);
       return {
         pct: `+${gain}%`,
-        color: "text-emerald-600 dark:text-emerald-400",
-        badge: "Mild & Fresh — Growing Cycling Flow"
+        color: 'text-emerald-600 dark:text-emerald-400',
+        badge: t('tempBadgeMild'),
       };
     }
     if (temp <= 28) {
       const gain = Math.round(25 + (temp - 19) * 0.9);
       return {
         pct: `+${gain}%`,
-        color: "text-emerald-600 dark:text-emerald-400",
-        badge: "Optimal Warmth & Sunshine — Peak Cycling Comfort"
+        color: 'text-emerald-600 dark:text-emerald-400',
+        badge: t('tempBadgeOptimal'),
       };
     }
     if (temp <= 34) {
       const gain = Math.round(33 - (temp - 28) * 1.5);
       return {
         pct: `+${gain}%`,
-        color: "text-amber-600 dark:text-amber-400",
-        badge: "High Summer Sunshine — Strong Commute Volume"
+        color: 'text-amber-600 dark:text-amber-400',
+        badge: t('tempBadgeSummer'),
       };
     }
     if (temp <= 37) {
       const gain = Math.round(24 - (temp - 34) * 4);
       return {
         pct: `+${gain}%`,
-        color: "text-orange-500 dark:text-orange-400",
-        badge: "Hot Summer Day (≤37°C) — Elevated Flow Maintained"
+        color: 'text-orange-500 dark:text-orange-400',
+        badge: t('tempBadgeHot'),
       };
     }
     if (temp <= 42) {
       const drop = Math.round(6 + (temp - 37) * 4.5);
       return {
         pct: `-${drop}%`,
-        color: "text-orange-600 dark:text-orange-400",
-        badge: "Heatwave Alert (>37°C) — Cyclist Volume Starts Decreasing"
+        color: 'text-orange-600 dark:text-orange-400',
+        badge: t('tempBadgeHeatwave'),
       };
     }
     const severeDrop = Math.min(75, Math.round(30 + (temp - 42) * 2.5));
     return {
       pct: `-${severeDrop}%`,
-      color: "text-red-600 dark:text-red-400",
-      badge: "Dangerous Extreme Heat (43°C+) — Sharp Heat Risk Drop"
+      color: 'text-red-600 dark:text-red-400',
+      badge: t('tempBadgeExtremeHeat'),
     };
   };
 
   const tempImpact = calculateVolumeImpact(simulatedTemp);
   const photoInfo = COUNTER_PHOTOS[selectedIsolatedCounter] || COUNTER_PHOTOS['CB1142'];
+  const isolatedStationMeta = getStationById(selectedIsolatedCounter);
 
   const toggleYear = (year: string) => {
+    const willBeActive = !activeYears.includes(year);
     setActiveYears(prev =>
       prev.includes(year) ? prev.filter(y => y !== year) : [...prev, year]
     );
+    trackEvent('analytics_interact', {
+      action: 'year_toggle',
+      filter_value: `${year}_${willBeActive ? 'on' : 'off'}`,
+    });
   };
+
+  const commitTempAnalytics = (tempVal: number) => {
+    if (lastTrackedTempRef.current === tempVal) return;
+    lastTrackedTempRef.current = tempVal;
+    trackEvent('analytics_interact', {
+      action: 'temp_sim',
+      filter_value: `${tempVal}c`,
+    });
+  };
+
+  const currentMonthIdxActive =
+    typeof aggStats.currentMonthIdx === 'number'
+      ? aggStats.currentMonthIdx
+      : new Date().getUTCMonth();
 
   return (
     <div className="flex flex-col gap-6 w-full pb-12 min-w-0">
@@ -628,32 +707,35 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-3 py-1 bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded-full uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles size={14} className="text-emerald-500" /> Interactive Analytics Explorer
+                <Sparkles size={14} className="text-emerald-500" /> {t('analyticsBadge')}
               </span>
-              <span className={`text-xs flex items-center gap-1 ${descTextClass}`}>
-                <RefreshCw size={11} className="text-emerald-500" /> Verified Official Totals • As of {aggStats.asOfDate}
+              <span className={`text-xs flex items-center gap-1 tabular-nums ${descTextClass}`}>
+                <RefreshCw size={11} className="text-emerald-500" />{' '}
+                {t('analyticsVerifiedAsOf', { date: aggStats.asOfDate })}
               </span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-black mt-2">Brussels Multi-Year Cycling Growth & Aggregated Statistics</h2>
-            <p className={`text-xs mt-1 ${descTextClass}`}>
-              Historical cumulative biker progression (2018-2026) — every year's 12 monthly totals sum 100% identically to its annual total
-            </p>
+            <h2 className="text-xl sm:text-2xl font-black mt-2">{t('analyticsMainTitle')}</h2>
+            <p className={`text-xs mt-1 ${descTextClass}`}>{t('analyticsMainSubtitle')}</p>
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
             <div className={`p-3.5 rounded-2xl border text-right ${isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'}`}>
-              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>2026 YTD ({aggStats.ytdRangeLabel})</p>
-              <p className="text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5">
-                {(aggStats.ytdTotal || 9576000).toLocaleString()} bikes
+              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
+                {t('analyticsYtdLabel', { range: localizedYtdRange })}
               </p>
-              <p className={`text-[10px] ${descTextClass}`}>Jan–Aug Actual: 8.73M + Sep MTD: 0.85M</p>
+              <p className="text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 tabular-nums">
+                {formatNumber(aggStats.ytdTotal || 9576000)} {t('bikesUnit')}
+              </p>
+              <p className={`text-[10px] tabular-nums ${descTextClass}`}>{t('analyticsYtdBreakdown')}</p>
             </div>
             <div className={`p-3.5 rounded-2xl border text-right ${isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'}`}>
-              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>2026 Full-Year Projection</p>
-              <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {(aggStats.projectedFullYear || 13510000).toLocaleString()} bikes
+              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
+                {t('analyticsProjTitle')}
               </p>
-              <p className={`text-[10px] ${descTextClass}`}>+0.5% vs 2025 All-Time Record (13.45M)</p>
+              <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+                {formatNumber(aggStats.projectedFullYear || 13510000)} {t('bikesUnit')}
+              </p>
+              <p className={`text-[10px] tabular-nums ${descTextClass}`}>{t('analyticsProjSub')}</p>
             </div>
           </div>
         </div>
@@ -662,24 +744,25 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className="flex items-center justify-between gap-3 mt-6 pt-4 border-t border-slate-500/20 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-xs font-bold mr-1 flex items-center gap-1 ${labelTextClass}`}>
-              <Filter size={14} /> Compare Years:
+              <Filter size={14} /> {t('analyticsCompareYears')}
             </span>
             {["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"].map(yr => {
               const isAct = activeYears.includes(yr);
-              const color = YEAR_DOT_COLORS[yr] || '#10b981';
+              const color = getYearColor(yr);
               return (
                 <button
                   key={yr}
                   type="button"
                   onClick={() => toggleYear(yr)}
-                  className={`px-3 py-1 text-xs font-bold rounded-xl transition-all border ${isAct ? 'shadow-sm' : 'opacity-50 hover:opacity-100'}`}
+                  className={`px-3 py-1 text-xs font-bold rounded-xl transition-all border cursor-pointer tabular-nums ${isAct ? 'shadow-sm' : 'opacity-50 hover:opacity-100'}`}
                   style={{
                     backgroundColor: isAct ? (isDark ? `${color}33` : `${color}22`) : 'transparent',
                     borderColor: color,
                     color: isAct ? (isDark ? '#ffffff' : color) : (isDark ? color : '#334155')
                   }}
                 >
-                  {yr} {yr === "2026" ? " (Current)" : ""}
+                  {yr}
+                  {yr === "2026" ? ` ${t('analyticsCurrentYearTag')}` : ""}
                 </button>
               );
             })}
@@ -689,77 +772,116 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <button
               type="button"
               onClick={handleExportHistoricalCsv}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               {csvExported ? <Check size={14} /> : <Download size={14} />}
-              {csvExported ? 'Exported 2019–2026 CSV' : 'Export 2019–2026 CSV'}
+              {csvExported ? t('analyticsExportedCsv') : t('analyticsExportCsv')}
             </button>
             <a
               href="/api/export.csv"
               download="brussels-bike-counters-live.csv"
-              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-blue-500/30 bg-blue-500/15 text-blue-600 dark:text-blue-400 hover:bg-blue-500/25 transition-colors flex items-center gap-1.5"
+              onClick={() =>
+                trackEvent('data_export', {
+                  export_format: 'csv_live',
+                  tab_name: 'analytics',
+                })
+              }
+              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-blue-500/30 bg-blue-500/15 text-blue-700 dark:text-blue-400 hover:bg-blue-500/25 transition-colors flex items-center gap-1.5"
             >
-              <Download size={14} /> Live Counters CSV
+              <Download size={14} /> {t('analyticsLiveCountersCsv')}
             </a>
           </div>
         </div>
       </div>
 
-      {/* DIAGRAM 1: Aggregated Dotted Scatter / Bubble View ("Statistiques tous les compteurs agrégés") */}
+      {/* DIAGRAM 1: Aggregated Dotted Scatter / Bubble View */}
       <div className={`border p-4 sm:p-6 rounded-3xl transition-colors min-w-0 ${cardBgClass}`}>
         <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
           <div>
             <h3 className="text-base font-bold flex items-center gap-2">
-              <Layers className="text-amber-500" size={18} /> Statistiques — Tous les compteurs agrégés (Dotted Bubble View)
+              <Layers className="text-amber-500" size={18} /> {t('analyticsPanel1Title')}
             </h3>
             <p className={`text-xs mt-0.5 ${descTextClass}`}>
-              Comparative monthly volume dots across years 2019 - 2026 ({aggStats.ytdRangeLabel} 2026 live-reconciled)
+              {t('analyticsPanel1Subtitle', { range: localizedYtdRange })}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
+          <div className="flex items-center gap-2 text-xs font-bold flex-wrap tabular-nums">
             {Object.keys(YEAR_DOT_COLORS).map(yr => (
               <span key={yr} className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block" style={{ backgroundColor: YEAR_DOT_COLORS[yr] }}></span>
+                <span
+                  className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block"
+                  style={{ backgroundColor: getYearColor(yr) }}
+                />
                 <span className={descTextClass}>{yr}</span>
               </span>
             ))}
           </div>
         </div>
 
-        <div className="h-[280px] sm:h-[380px] w-full bg-slate-950/80 rounded-2xl p-3 sm:p-4 border border-white/10">
+        <div
+          className={`h-[280px] sm:h-[380px] w-full rounded-2xl p-3 sm:p-4 border transition-colors ${
+            isDark ? 'bg-slate-950/80 border-white/10' : 'bg-slate-50 border-slate-200'
+          }`}
+        >
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={aggStats.dottedScatterData} margin={{ top: 15, right: 24, left: 6, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="2 4" stroke="#1e293b" />
-              <XAxis dataKey="month" stroke="#94a3b8" fontSize={12} />
-              <YAxis stroke="#94a3b8" fontSize={11} domain={[0, 1600000]} tickFormatter={(v) => `${(v/1000).toFixed(0)}k`} />
+            <LineChart data={localizedScatterData} margin={{ top: 15, right: 24, left: 6, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="2 4" stroke={isDark ? '#1e293b' : '#cbd5e1'} />
+              <XAxis dataKey="monthLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={12} />
+              <YAxis
+                stroke={isDark ? '#94a3b8' : '#334155'}
+                fontSize={11}
+                domain={[0, 1600000]}
+                tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+              />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#0f172a',
-                  borderColor: '#334155',
-                  color: '#f8fafc',
+                  backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                  borderColor: isDark ? '#334155' : '#cbd5e1',
+                  color: isDark ? '#f8fafc' : '#0f172a',
                   borderRadius: '12px',
-                  boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)'
+                  boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.25)'
                 }}
                 formatter={(value: any, name: any, props: any) => {
-                  if (value === null || value === undefined) return ["Upcoming Month", name];
-                  if (name === "2026" && props?.payload?.month === "Sep") {
-                    return [`${value.toLocaleString()} bikes (MTD • Full Sep Pace: 1,410,000)`, name];
+                  if (value === null || value === undefined) {
+                    return [t('analyticsUpcomingMonth'), name];
                   }
-                  return [value.toLocaleString() + " bikes", name];
+                  const rowMonthIdx = typeof props?.payload?.monthIdx === 'number' ? props.payload.monthIdx - 1 : -1;
+                  if (name === "2026" && rowMonthIdx === currentMonthIdxActive) {
+                    const pace = aggStats.currentMonthFullPace || REFERENCE_2026_FULL_MONTHS[currentMonthIdxActive] || 1410000;
+                    return [
+                      t('analyticsMtdTooltip', {
+                        count: formatNumber(Number(value)),
+                        month: getMonthShort(rowMonthIdx),
+                        pace: formatNumber(pace),
+                      }),
+                      name,
+                    ];
+                  }
+                  return [`${formatNumber(Number(value))} ${t('bikesUnit')}`, name];
                 }}
               />
-              {Object.keys(YEAR_DOT_COLORS).filter(yr => activeYears.length === 0 || activeYears.includes(yr)).map(yr => (
-                <Line
-                  key={yr}
-                  type="linear"
-                  dataKey={yr}
-                  stroke={YEAR_DOT_COLORS[yr]}
-                  strokeWidth={yr === "2026" ? 2.5 : 1}
-                  strokeDasharray={yr === "2026" ? "0" : "3 3"}
-                  dot={{ r: yr === "2026" ? 6 : 4, fill: YEAR_DOT_COLORS[yr], strokeWidth: 1, stroke: "#000" }}
-                  connectNulls={false}
-                />
-              ))}
+              {Object.keys(YEAR_DOT_COLORS)
+                .filter(yr => activeYears.length === 0 || activeYears.includes(yr))
+                .map(yr => {
+                  const lineColor = getYearColor(yr);
+                  return (
+                    <Line
+                      key={yr}
+                      type="linear"
+                      dataKey={yr}
+                      stroke={lineColor}
+                      strokeWidth={yr === "2026" ? 2.5 : 1}
+                      strokeDasharray={yr === "2026" ? "0" : "3 3"}
+                      dot={{
+                        r: yr === "2026" ? 6 : 4,
+                        fill: lineColor,
+                        strokeWidth: 1,
+                        stroke: isDark ? '#000000' : '#ffffff',
+                      }}
+                      connectNulls={false}
+                    />
+                  );
+                })}
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -773,18 +895,23 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
             <div>
               <h3 className="text-base font-bold flex items-center gap-2">
-                <BarChart3 className="text-blue-500" size={18} /> Monthly Biker Volume Comparison (Per Month)
+                <BarChart3 className="text-blue-500" size={18} /> {t('analyticsPanel2Title')}
               </h3>
-              <p className={`text-xs mt-0.5 ${descTextClass}`}>Aggregated bike counts per month across years 2019 to 2026 (Jan–Aug completed + Sep MTD)</p>
+              <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel2Subtitle')}</p>
             </div>
           </div>
 
           <div className="h-[260px] sm:h-[280px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={aggStats.dottedScatterData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+              <BarChart data={localizedScatterData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                <XAxis dataKey="month" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
-                <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} domain={[0, 1600000]} tickFormatter={(v) => `${(v/1000).toFixed(0)}k`} />
+                <XAxis dataKey="monthLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
+                <YAxis
+                  stroke={isDark ? '#94a3b8' : '#334155'}
+                  fontSize={10}
+                  domain={[0, 1600000]}
+                  tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                />
                 <Tooltip
                   contentStyle={{
                     backgroundColor: isDark ? '#0f172a' : '#ffffff',
@@ -792,10 +919,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     color: isDark ? '#f8fafc' : '#0f172a',
                     borderRadius: '12px'
                   }}
+                  formatter={(val: any, name: any) => [
+                    `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                    name,
+                  ]}
                 />
-                {["2023", "2024", "2025", "2026"].filter(yr => activeYears.length === 0 || activeYears.includes(yr)).map(yr => (
-                  <Bar key={yr} dataKey={yr} fill={YEAR_DOT_COLORS[yr] || '#10b981'} radius={[2, 2, 0, 0]} />
-                ))}
+                {["2023", "2024", "2025", "2026"]
+                  .filter(yr => activeYears.length === 0 || activeYears.includes(yr))
+                  .map(yr => (
+                    <Bar key={yr} dataKey={yr} fill={getYearColor(yr)} radius={[2, 2, 0, 0]} />
+                  ))}
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -805,16 +938,21 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className={`lg:col-span-4 border p-4 sm:p-6 rounded-3xl flex flex-col justify-between transition-colors min-w-0 ${cardBgClass}`}>
           <div>
             <h3 className="text-base font-bold flex items-center gap-2">
-              <Calendar className="text-emerald-500" size={18} /> Annual Totals (Per Year)
+              <Calendar className="text-emerald-500" size={18} /> {t('analyticsPanel3Title')}
             </h3>
-            <p className={`text-xs mt-0.5 ${descTextClass}`}>Total counts by year (2018 - 2026 YTD + Full-Year Projection)</p>
+            <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel3Subtitle')}</p>
 
             <div className="h-[220px] w-full mt-4">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={aggStats.perYearTotals} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
                   <XAxis dataKey="year" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} />
-                  <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} domain={[0, 15000000]} tickFormatter={(v) => `${(v/1000000).toFixed(0)}M`} />
+                  <YAxis
+                    stroke={isDark ? '#94a3b8' : '#334155'}
+                    fontSize={10}
+                    domain={[0, 15000000]}
+                    tickFormatter={(v) => `${(v / 1000000).toFixed(0)}M`}
+                  />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: isDark ? '#0f172a' : '#ffffff',
@@ -823,8 +961,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       borderRadius: '12px'
                     }}
                     formatter={(val: any, name: any) => [
-                      val.toLocaleString() + " bikes",
-                      name === "remainingProjected" ? "Projected Remaining (Sep–Dec)" : "Recorded Total / YTD"
+                      `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                      name === "remainingProjected"
+                        ? t('analyticsProjectedRemaining')
+                        : t('analyticsRecordedTotalYtd'),
                     ]}
                   />
                   <Bar dataKey="total" stackId="annual" fill="#10b981" radius={[0, 0, 0, 0]} />
@@ -834,10 +974,13 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-500/20 text-xs flex justify-between items-center flex-wrap gap-1">
-            <span className={descTextClass}>2025 Record: <strong>13.45M bikes</strong></span>
+          <div className="pt-3 border-t border-slate-500/20 text-xs flex justify-between items-center flex-wrap gap-1 tabular-nums">
             <span className={descTextClass}>
-              2026 YTD: <strong>{(aggStats.ytdTotal / 1000000).toFixed(2)}M</strong> (Proj: <strong>13.51M</strong>)
+              {t('analyticsRecord2025')} <strong>13.45M {t('bikesUnit')}</strong>
+            </span>
+            <span className={descTextClass}>
+              2026 YTD: <strong>{(aggStats.ytdTotal / 1000000).toFixed(2)}M</strong> (
+              {t('analyticsProjShort')} <strong>13.51M</strong>)
             </span>
           </div>
         </div>
@@ -853,13 +996,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="flex justify-between items-start gap-2 flex-wrap mb-4">
               <div>
                 <h3 className="text-base font-bold flex items-center gap-2">
-                  <GitBranch className="text-cyan-500" size={18} /> Corridor Share Breakdown
+                  <GitBranch className="text-cyan-500" size={18} /> {t('analyticsPanel4Title')}
                 </h3>
-                <p className={`text-xs mt-0.5 ${descTextClass}`}>
-                  Regional cycling share across Brussels' 6 primary commuting corridors ({corridorShareData.regionalDayCount.toLocaleString()} daily bikes)
+                <p className={`text-xs mt-0.5 tabular-nums ${descTextClass}`}>
+                  {t('analyticsPanel4Subtitle', {
+                    count: formatNumber(corridorShareData.regionalDayCount),
+                  })}
                 </p>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border border-cyan-500/30">
                 {corridorShareData.source}
               </span>
             </div>
@@ -879,9 +1024,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     tickFormatter={(v) => `${v}%`}
                   />
                   <YAxis
-                    dataKey="name"
+                    dataKey="localizedName"
                     type="category"
-                    width={130}
+                    width={138}
                     stroke={isDark ? '#cbd5e1' : '#0f172a'}
                     fontSize={10}
                     tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 600 }}
@@ -894,8 +1039,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       borderRadius: '12px',
                     }}
                     formatter={(val: any, _name: any, props: any) => [
-                      `${val}% (${(props?.payload?.totalDayCount || 0).toLocaleString()} bikes/day)`,
-                      'Regional Share',
+                      `${val}% (${t('analyticsBikesPerDay', {
+                        count: formatNumber(props?.payload?.totalDayCount || 0),
+                      })})`,
+                      t('analyticsRegionalShareTooltip'),
                     ]}
                   />
                   <Bar dataKey="shareOfRegionPct" radius={[0, 6, 6, 0]}>
@@ -919,15 +1066,22 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold flex items-center gap-1.5 truncate">
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: corridor.color }} />
-                    <span className="truncate">{corridor.name}</span>
+                    <span className="truncate">{corridor.localizedName}</span>
                   </span>
-                  <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
                     {corridor.shareOfRegionPct.toFixed(1)}%
                   </span>
                 </div>
-                <div className={`flex justify-between text-[11px] ${descTextClass}`}>
-                  <span>{corridor.totalDayCount.toLocaleString()} bikes/day</span>
-                  <span>{corridor.activeStations}/{corridor.totalStations} stations</span>
+                <div className={`flex justify-between text-[11px] tabular-nums ${descTextClass}`}>
+                  <span>
+                    {t('analyticsBikesPerDay', { count: formatNumber(corridor.totalDayCount) })}
+                  </span>
+                  <span>
+                    {t('analyticsStationsRatio', {
+                      active: corridor.activeStations,
+                      total: corridor.totalStations,
+                    })}
+                  </span>
                 </div>
               </div>
             ))}
@@ -940,114 +1094,153 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="flex justify-between items-start gap-2 flex-wrap mb-4">
               <div>
                 <h3 className="text-base font-bold flex items-center gap-2">
-                  <Clock className="text-blue-500" size={18} /> Weekday vs Weekend Commuter Signature
+                  <Clock className="text-blue-500" size={18} /> {t('analyticsPanel5Title')}
                 </h3>
                 <p className={`text-xs mt-0.5 ${descTextClass}`}>
                   {commuterViewMode === 'daily'
-                    ? 'Mon–Fri commuter corridor surge vs. Sat–Sun leisure baseline'
-                    : 'Bimodal 08:30 / 17:30 weekday rush peaks vs. unimodal weekend midday curve'}
+                    ? t('analyticsPanel5SubDaily')
+                    : t('analyticsPanel5SubHourly')}
                 </p>
               </div>
               <div className={`inline-flex rounded-xl p-0.5 border text-xs font-bold ${isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'}`}>
                 <button
                   type="button"
-                  onClick={() => setCommuterViewMode('daily')}
+                  onClick={() => {
+                    if (commuterViewMode !== 'daily') {
+                      setCommuterViewMode('daily');
+                      trackEvent('analytics_interact', {
+                        action: 'commuter_view',
+                        filter_value: 'daily',
+                      });
+                    }
+                  }}
                   className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                     commuterViewMode === 'daily'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : descTextClass
                   }`}
                 >
-                  Daily Profile
+                  {t('analyticsDailyProfileBtn')}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCommuterViewMode('hourly')}
+                  onClick={() => {
+                    if (commuterViewMode !== 'hourly') {
+                      setCommuterViewMode('hourly');
+                      trackEvent('analytics_interact', {
+                        action: 'commuter_view',
+                        filter_value: 'hourly',
+                      });
+                    }
+                  }}
                   className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                     commuterViewMode === 'hourly'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : descTextClass
                   }`}
                 >
-                  Hourly Curve
+                  {t('analyticsHourlyCurveBtn')}
                 </button>
               </div>
             </div>
 
-            <div className="h-[240px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                {commuterViewMode === 'daily' ? (
-                  <BarChart data={aggStats.dayOfWeekAverage} margin={{ top: 10, right: 10, left: -16, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                    <XAxis dataKey="day" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
-                    <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v/1000).toFixed(0)}k`} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                        borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                        color: isDark ? '#f8fafc' : '#0f172a',
-                        borderRadius: '12px'
-                      }}
-                      formatter={(val: any, _name: any, props: any) => {
-                        const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
-                        return [val.toLocaleString() + " bikes", isWeekend ? "Weekend Leisure Avg" : "Weekday Commuter Avg"];
-                      }}
-                    />
-                    <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                      {aggStats.dayOfWeekAverage.map((entry: any) => (
-                        <Cell
-                          key={entry.day}
-                          fill={entry.day === 'Sat' || entry.day === 'Sun' ? '#f59e0b' : '#3b82f6'}
+            <div className="h-[240px] w-full overflow-hidden">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={commuterViewMode}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.18 }}
+                  className="h-[240px] w-full"
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    {commuterViewMode === 'daily' ? (
+                      <BarChart data={localizedDayOfWeekData} margin={{ top: 10, right: 10, left: -16, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
+                        <XAxis dataKey="dayLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
+                        <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
+                            color: isDark ? '#f8fafc' : '#0f172a',
+                            borderRadius: '12px'
+                          }}
+                          formatter={(val: any, _name: any, props: any) => {
+                            const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
+                            return [
+                              `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                              isWeekend ? t('analyticsWeekendLeisureAvg') : t('analyticsWeekdayCommuterAvg'),
+                            ];
+                          }}
                         />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                ) : (
-                  <AreaChart data={hourlySignatureData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                    <XAxis dataKey="hour" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} interval={2} />
-                    <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v/1000).toFixed(1)}k`} />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                        borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                        color: isDark ? '#f8fafc' : '#0f172a',
-                        borderRadius: '12px'
-                      }}
-                      formatter={(val: any, name: any) => [
-                        `${Number(val).toLocaleString()} bikes/h`,
-                        name === 'weekday' ? 'Weekday Commuter' : 'Weekend Leisure',
-                      ]}
-                    />
-                    <Area type="monotone" dataKey="weekday" stroke="#3b82f6" fill="#3b82f633" strokeWidth={2.5} />
-                    <Area type="monotone" dataKey="weekend" stroke="#f59e0b" fill="#f59e0b33" strokeWidth={2.5} />
-                  </AreaChart>
-                )}
-              </ResponsiveContainer>
+                        <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+                          {localizedDayOfWeekData.map((entry: any) => (
+                            <Cell
+                              key={entry.day}
+                              fill={entry.day === 'Sat' || entry.day === 'Sun' ? '#f59e0b' : '#3b82f6'}
+                            />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    ) : (
+                      <AreaChart data={hourlySignatureData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
+                        <XAxis dataKey="hour" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} interval={2} />
+                        <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(1)}k`} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
+                            color: isDark ? '#f8fafc' : '#0f172a',
+                            borderRadius: '12px'
+                          }}
+                          formatter={(val: any, name: any) => [
+                            `${formatNumber(Number(val) || 0)} ${t('duelBikesPerHourUnit')}`,
+                            name === 'weekday' ? t('analyticsWeekdayCommuterShort') : t('analyticsWeekendLeisureShort'),
+                          ]}
+                        />
+                        <Area type="monotone" dataKey="weekday" stroke="#3b82f6" fill="#3b82f633" strokeWidth={2.5} />
+                        <Area type="monotone" dataKey="weekend" stroke="#f59e0b" fill="#f59e0b33" strokeWidth={2.5} />
+                      </AreaChart>
+                    )}
+                  </ResponsiveContainer>
+                </motion.div>
+              </AnimatePresence>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-500/20 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-500/20 text-xs tabular-nums">
             <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-blue-500/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'}`}>
-              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>Weekday Avg</p>
+              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>{t('analyticsWeekdayAvgLabel')}</p>
               <p className="text-sm font-black text-blue-600 dark:text-blue-400">
-                {(aggStats.weekdayAvg || 41848).toLocaleString()}/day
+                {formatNumber(aggStats.weekdayAvg || 41848)}{t('duelPerDaySuffix')}
               </p>
-              <p className={`text-[10px] ${descTextClass}`}>{commuterMetrics.weekdaySharePct}% of weekly flow</p>
+              <p className={`text-[10px] ${descTextClass}`}>
+                {t('analyticsOfWeeklyFlow', { pct: commuterMetrics.weekdaySharePct })}
+              </p>
             </div>
             <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-amber-500/10 border-amber-500/20' : 'bg-amber-50 border-amber-200'}`}>
-              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>Weekend Avg</p>
+              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>{t('analyticsWeekendAvgLabel')}</p>
               <p className="text-sm font-black text-amber-600 dark:text-amber-400">
-                {(aggStats.weekendAvg || 23445).toLocaleString()}/day
+                {formatNumber(aggStats.weekendAvg || 23445)}{t('duelPerDaySuffix')}
               </p>
-              <p className={`text-[10px] ${descTextClass}`}>{commuterMetrics.weekendSharePct}% leisure share</p>
+              <p className={`text-[10px] ${descTextClass}`}>
+                {t('analyticsLeisureShare', { pct: commuterMetrics.weekendSharePct })}
+              </p>
             </div>
             <div className={`p-2.5 rounded-xl border ${isDark ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-emerald-50 border-emerald-200'}`}>
-              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>Commuter Index</p>
+              <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>{t('analyticsCommuterIndexLabel')}</p>
               <p className="text-sm font-black text-emerald-600 dark:text-emerald-400">
-                {commuterMetrics.commuterRatio.toFixed(2)}× ratio
+                {t('analyticsRatioUnit', { ratio: commuterMetrics.commuterRatio.toFixed(2) })}
               </p>
-              <p className={`text-[10px] ${descTextClass}`}>Peak: {commuterMetrics.peakDay.day} ({commuterMetrics.peakDay.count.toLocaleString()})</p>
+              <p className={`text-[10px] ${descTextClass}`}>
+                {t('analyticsPeakDayLabel', {
+                  day: localizeDayShort(commuterMetrics.peakDay.day),
+                  count: formatNumber(commuterMetrics.peakDay.count),
+                })}
+              </p>
             </div>
           </div>
         </div>
@@ -1059,9 +1252,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
           <div>
             <h3 className={`text-base font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
-              <Award className="text-purple-500" size={18} /> Top Single-Day Records (Counter Records Podium)
+              <Award className="text-purple-500" size={18} /> {t('analyticsPanel6Title')}
             </h3>
-            <p className={`text-xs mt-0.5 ${descTextClass}`}>Highest single-day traffic volumes recorded in Brussels history</p>
+            <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel6Subtitle')}</p>
           </div>
         </div>
 
@@ -1069,8 +1262,20 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={aggStats.topRecordDays} layout="vertical" margin={{ top: 5, right: 30, left: 55, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#cbd5e1'} />
-              <XAxis type="number" stroke={isDark ? '#cbd5e1' : '#0f172a'} fontSize={11} tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }} tickFormatter={(v) => `${(v/1000).toFixed(0)}k`} />
-              <YAxis dataKey="date" type="category" stroke={isDark ? '#cbd5e1' : '#0f172a'} fontSize={11} tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }} />
+              <XAxis
+                type="number"
+                stroke={isDark ? '#cbd5e1' : '#0f172a'}
+                fontSize={11}
+                tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }}
+                tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+              />
+              <YAxis
+                dataKey="date"
+                type="category"
+                stroke={isDark ? '#cbd5e1' : '#0f172a'}
+                fontSize={11}
+                tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }}
+              />
               <Tooltip
                 contentStyle={{
                   backgroundColor: isDark ? '#0f172a' : '#ffffff',
@@ -1079,7 +1284,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   borderRadius: '12px',
                   fontWeight: 'bold'
                 }}
-                formatter={(val: any) => [val.toLocaleString() + " bikes", "Record Count"]}
+                formatter={(val: any) => [
+                  `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                  t('analyticsRecordCountTooltip'),
+                ]}
               />
               <Bar dataKey="count" fill="#8b5cf6" radius={[0, 4, 4, 0]} />
             </BarChart>
@@ -1096,14 +1304,22 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="flex justify-between items-center mb-4 flex-wrap gap-3">
               <div>
                 <h3 className="text-base font-bold flex items-center gap-2">
-                  <Activity className="text-blue-500" size={18} /> Station Isolator & Photo Inspection
+                  <Activity className="text-blue-500" size={18} /> {t('analyticsPanel7Title')}
                 </h3>
-                <p className={`text-xs mt-0.5 ${descTextClass}`}>Real-time sensor telemetry + 30-day historical backfill per counter</p>
+                <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel7Subtitle')}</p>
               </div>
 
               <select
+                aria-label={t('counterSelectAria')}
                 value={selectedIsolatedCounter}
-                onChange={(e) => setSelectedIsolatedCounter(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedIsolatedCounter(nextId);
+                  trackEvent('analytics_interact', {
+                    action: 'station_isolator',
+                    filter_value: nextId,
+                  });
+                }}
                 className={`px-3 py-1.5 text-xs font-bold rounded-xl outline-none cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-400' : 'bg-slate-100 border-slate-300 text-emerald-700'}`}
               >
                 {Object.keys(SHORT_STATION_NAMES).map(cId => (
@@ -1113,47 +1329,66 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </div>
 
             <div className="flex items-center gap-4 p-4 rounded-2xl border bg-slate-100/50 dark:bg-white/5 border-slate-200 dark:border-white/10 mb-4">
-              <img src={photoInfo?.photo || `/images/counters/${selectedIsolatedCounter}.webp`} alt={selectedIsolatedCounter} className="w-20 h-20 rounded-xl object-cover border border-emerald-500/30 shrink-0" />
+              <img
+                src={photoInfo?.photo || `/images/counters/${selectedIsolatedCounter}.webp`}
+                alt={selectedIsolatedCounter}
+                className="w-20 h-20 rounded-xl object-cover border border-emerald-500/30 shrink-0"
+              />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">{selectedIsolatedCounter}</span>
-                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-500">
-                    LIVE + BACKFILL
+                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                    {selectedIsolatedCounter}
+                  </span>
+                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                    {t('analyticsLiveBackfillBadge')}
                   </span>
                 </div>
                 <h4 className="text-sm font-bold mt-0.5 truncate">{SHORT_STATION_NAMES[selectedIsolatedCounter]}</h4>
-                <p className={`text-xs mt-1 ${descTextClass}`}>
-                  {photoInfo?.district || 'Brussels Corridor'} • Average speed: <strong>{photoInfo?.speedAvg || '19.4 km/h'}</strong>
+                <p className={`text-xs mt-1 tabular-nums ${descTextClass}`}>
+                  {isolatedStationMeta ? localizeCorridor(isolatedStationMeta.corridor) : photoInfo?.district} •{' '}
+                  {t('analyticsAverageSpeed')} <strong>{photoInfo?.speedAvg || '19.4 km/h'}</strong>
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center tabular-nums">
               <div className="p-3 rounded-xl border bg-blue-500/10 border-blue-500/20">
-                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>Live Today Count</p>
+                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
+                  {t('analyticsLiveTodayCount')}
+                </p>
                 <p className="text-base font-black text-blue-600 dark:text-blue-400 mt-0.5">
-                  {(liveStationMap[selectedIsolatedCounter]?.day_cnt || stationBackfillStats.avg30d).toLocaleString()} bikes
+                  {formatNumber(liveStationMap[selectedIsolatedCounter]?.day_cnt || stationBackfillStats.avg30d)}{' '}
+                  {t('bikesUnit')}
                 </p>
                 <p className={`text-[10px] ${descTextClass}`}>
-                  Past Hour: {(liveStationMap[selectedIsolatedCounter]?.hour_cnt ?? Math.round(stationBackfillStats.avg30d / 11)).toLocaleString()} bikes/h
+                  {t('counterPastHour')}:{' '}
+                  {formatNumber(
+                    liveStationMap[selectedIsolatedCounter]?.hour_cnt ?? Math.round(stationBackfillStats.avg30d / 11)
+                  )}{' '}
+                  {t('duelBikesPerHourUnit')}
                 </p>
               </div>
               <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/20">
-                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>30-Day Backfill Avg</p>
+                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
+                  {t('analyticsBackfillAvg30d')}
+                </p>
                 <p className="text-base font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                  {stationBackfillStats.avg30d.toLocaleString()} bikes/day
+                  {formatNumber(stationBackfillStats.avg30d)} {t('analyticsPerDayUnit')}
                 </p>
                 <p className={`text-[10px] ${descTextClass}`}>
-                  30d Total: {stationBackfillStats.total30d.toLocaleString()}
+                  {t('analyticsTotal30d', { count: formatNumber(stationBackfillStats.total30d) })}
                 </p>
               </div>
               <div className="p-3 rounded-xl border bg-purple-500/10 border-purple-500/20">
-                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>30-Day Best Day</p>
+                <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
+                  {t('analyticsBestDay30d')}
+                </p>
                 <p className="text-base font-black text-purple-600 dark:text-purple-400 mt-0.5">
-                  {stationBackfillStats.bestDayCount.toLocaleString()} bikes
+                  {formatNumber(stationBackfillStats.bestDayCount)} {t('bikesUnit')}
                 </p>
                 <p className={`text-[10px] ${descTextClass}`}>
-                  {stationBackfillStats.bestDayDate} • {photoInfo?.peakHour ? photoInfo.peakHour.split('(')[1]?.replace(')', '') || '08:30 AM' : '08:30 AM'}
+                  {stationBackfillStats.bestDayDate} •{' '}
+                  {photoInfo?.peakHour ? photoInfo.peakHour.split('(')[1]?.replace(')', '') || '08:30 AM' : '08:30 AM'}
                 </p>
               </div>
             </div>
@@ -1166,29 +1401,37 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
               <div>
                 <h3 className="text-base font-bold flex items-center gap-2">
-                  <Thermometer className="text-red-500" size={18} /> Temperature & Heatwave Volume Simulator
+                  <Thermometer className="text-red-500" size={18} /> {t('analyticsTempSimTitle')}
                 </h3>
-                <p className={`text-xs mt-0.5 ${descTextClass}`}>Simulate biking volume shifts based on degrees (°C)</p>
+                <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsTempSimSubtitle')}</p>
               </div>
 
-              <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${tempImpact.color} bg-black/10 dark:bg-white/10`}>
-                Shift: {tempImpact.pct}
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border tabular-nums ${tempImpact.color} bg-black/5 dark:bg-white/10`}>
+                {t('analyticsTempShift', { pct: tempImpact.pct })}
               </span>
             </div>
 
             <div className="flex items-center gap-4 p-4 rounded-2xl border bg-slate-100/50 dark:bg-white/5 border-slate-200 dark:border-white/10 my-4">
               <SunMedium size={24} className="text-amber-500 shrink-0" />
               <div className="flex-1 min-w-0">
-                <div className="flex justify-between text-xs font-bold mb-2 gap-2 flex-wrap">
-                  <span className={labelTextClass}>Simulated Weather Temp: {simulatedTemp > 0 ? `+${simulatedTemp}` : simulatedTemp}°C</span>
-                  <span className={descTextClass}>Range: -15°C to +55°C</span>
+                <div className="flex justify-between text-xs font-bold mb-2 gap-2 flex-wrap tabular-nums">
+                  <span className={labelTextClass}>
+                    {t('analyticsSimulatedTempLabel', {
+                      temp: simulatedTemp > 0 ? `+${simulatedTemp}` : simulatedTemp,
+                    })}
+                  </span>
+                  <span className={descTextClass}>{t('analyticsTempRange')}</span>
                 </div>
                 <input
                   type="range"
                   min="-15"
                   max="55"
                   value={simulatedTemp}
+                  aria-label={t('analyticsTempSimTitle')}
                   onChange={(e) => setSimulatedTemp(Number(e.target.value))}
+                  onPointerUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
+                  onKeyUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
+                  onBlur={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
                   className="w-full h-2 bg-slate-300 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
                 />
               </div>

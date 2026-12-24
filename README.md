@@ -13,23 +13,23 @@
 ## ✨ Core Capabilities
 
 1. **Trilingual Brussels Pulse Dashboard, Smart Rideability Weather & Ecological Impact (`/dashboard`)**
-   - Full **EN / FR / NL** trilingual interface (`?lang=en|fr|nl`, persisted in `localStorage` and synced to `<html lang>`) with keyboard-accessible WCAG navigation, skip-to-content landmark, and offline/stale-data resilience banners.
+   - Full **100% EN / FR / NL** trilingual interface (`?lang=en|fr|nl`, persisted in `localStorage` and synced to `<html lang>`) covering all 5 tabs, drawers, modals, weather conditions/gear tips, corridor/commune names, and the consent banner, with keyboard-accessible WCAG navigation, skip-to-content landmark, `motion/react` reduced-motion-aware transitions (`<MotionConfig reducedMotion="user">`), and offline/stale-data resilience banners.
    - Real-time cumulative bicycle counts across all **18 canonical Brussels Mobility totems** (`src/data/stations.ts`) with optional 10-second live streaming toggle (defaults to FinOps-friendly on-demand mode) and a **Shareable Brussels Bike Pulse Card** (`ShareSnapshotModal`).
-   - **Smart Rideability Weather Engine (`/api/weather`)**: Live + 24-hour hourly **Open-Meteo** forecast (`50.8503°N, 4.3517°E`) with a 10-minute SWR cache computing a `0–100` **Rideability Score** (`Optimal` / `Good` / `Breezy/Damp` / `Challenging`), **Best 2-Hour Ride Window Today**, and actionable cyclist gear tips.
-   - **Corridor Intelligence & Ecological Impact Ticker**: Live 6-corridor rollups, surge anomaly detection (`surge` / `elevated` / `normal` / `quiet`), km cycled (`4.2 km/trip`), and displaced car CO₂ avoided (`171 g/km`).
+   - **Smart Rideability Weather Engine (`/api/weather`)**: Live + 24-hour hourly **Open-Meteo** forecast (`50.8503°N, 4.3517°E`) with a 10-minute SWR cache computing a `0–100` **Rideability Score** (`Optimal` / `Good` / `Breezy/Damp` / `Challenging`), **Best 2-Hour Ride Window Today**, and localized cyclist gear tips.
+   - **Corridor Intelligence & Ecological Impact Ticker**: Live 6-corridor rollups, localized surge anomaly detection (`surge` / `elevated` / `normal` / `quiet`), km cycled (`4.2 km/trip`), and displaced car CO₂ avoided (`171 g/km`).
 2. **Corridor Map 2.0, Flow Intensity Heatmap & Head-to-Head Station Duel (`/map`, `/hotspots`)**
-   - Interactive Leaflet & Google Maps visualization of all 18 counting totems with corridor/commune filter chips, Flow Intensity Heatmap overlay, live counts, average speed metrics, peak records, and high-resolution WebP street-level photography.
+   - Interactive Leaflet visualization with localized **Google Maps** (`&hl=en|fr|nl`), **Google Satellite**, and **OpenStreetMap** (`tile.openstreetmap.org`) tile layers, CSS dark-mode tile filtering, automatic `tileerror` failover between Google Maps and OpenStreetMap, XSS-safe escaped SVG markers, corridor/commune filter chips, Flow Intensity Heatmap overlay, live counts, average speed metrics, peak records, and lazy-loaded WebP street-level photography.
    - **Head-to-Head Station Duel** (`StationDuelModal`) with deep-linkable `?compare=A,B` URLs, 30-day comparative sparklines, and RFC-4180 formula-safe CSV downloads.
 3. **Interactive Multi-Year Season Analytics (2019–2026) & Heatwave Simulator (`/analytics`, `/stats`)**
-   - Reconciled multi-year monthly and annual volume curves from **2019 (3.13M)** through **2025 (13.45M)** and the **2026 season trajectory (13.51M full-year run-rate)**.
-   - Station Isolator, Corridor Share Breakdown, one-click open-data CSV exports (`/api/export.csv`), and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
+   - Lazy-loaded multi-year monthly and annual volume curves from **2019 (3.13M)** through **2025 (13.45M)** and the **2026 season trajectory (13.51M full-year run-rate)**.
+   - Station Isolator, Corridor Share Breakdown, Daily/Hourly commuter signature toggle, one-click open-data CSV exports (`/api/export.csv`), and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
 4. **Interactive OpenAPI 3.0 Swagger Explorer & Operational Health (`/docs`, `/api-docs/openapi.json`, `/api/healthz`)**
    - Embedded CSP-compliant **Swagger UI 5.11** allowing developers and researchers to test live endpoints, inspect `/api/healthz` cache warmth & FinOps quota status, and download the full OpenAPI 3.0 specification.
 5. **Gracq AI Cycling Assistant & Voice 2.0 (`/live`)**
-   - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
+   - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), hardened `ReactMarkdown` links (`http:`/`https:`/`mailto:` only with `rel="noopener noreferrer"`), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
    - **Gracq Voice 2.0**: Bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live?lang=...`) using off-main-thread **`AudioWorkletNode`** capture (`public/pcm-capture-worklet.js`), a gapless 24kHz PCM playback queue with barge-in interruption, and automatic `goAway` session rotation.
-6. **PWA Offline Support & `$0`-API-Cost Verification Flywheel**
-   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js`) and deterministic offline unit, BFF, E2E (`tests/e2eIntegration.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`) test suites.
+6. **PWA Offline Support, Privacy-First GA4 Consent Telemetry & `$0`-API-Cost Verification Flywheel**
+   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js` `v2` bypassing `/nd-analytics.js` and `/sw.js`), **Basic Consent Mode v2** default-deny analytics (`public/nd-analytics.js` v3.2 + typed zero-PII `src/services/analytics.ts`), `React.lazy` route/modal code-splitting, and deterministic offline unit, BFF, E2E (`tests/e2eIntegration.test.ts`), i18n/GA4 (`tests/i18nAndAnalytics.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`) test suites.
 
 ---
 

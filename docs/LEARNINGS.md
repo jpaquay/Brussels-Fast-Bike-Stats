@@ -4,8 +4,8 @@
 | :--- | :--- |
 | **Module** | `Apps/fb.netdev.be` |
 | **Primary Region** | `europe-west1` |
-| **Author Identity** | `jpaquay+github@gmail.com` |
-| **Last Audited** | `2026-12-21` |
+| **Author Identity** | `Jerome CG Paquay (@jpaquay) <jpaquay+github@gmail.com>` |
+| **Last Audited** | `2026-12-24` |
 
 ---
 
@@ -22,3 +22,10 @@
 - **CSV Formula-Injection Defense**: Both backend (`/api/export.csv`) and client-side station/corridor CSV exporters neutralize leading `=`, `+`, `-`, `@`, `\t`, `\r` characters per RFC-4180 CRLF rules to protect spreadsheet users.
 - **Layered Modal Escape & Accessibility QA**: When modals nest (e.g., `StationDuelModal` launched inside `CounterDetails`), child `keydown` handlers must call `event.preventDefault()` alongside `event.stopPropagation()`, and top-level `App.tsx` Escape listeners must honor `e.defaultPrevented` so only the topmost dialog closes. Keep off-screen `aria-hidden="true"` drawers `invisible pointer-events-none` to prevent hidden controls from entering the keyboard tab order.
 - **Zero-Cost Offline E2E Testing**: Setting `SKIP_STANDALONE_START=1` allows `tests/e2eIntegration.test.ts` and `tests/server.test.ts` to bind the real Express `app` on `127.0.0.1:0` with mocked upstream `fetch` handlers, verifying all BFF routes, OpenAPI specs, accounting invariants, and security headers at `$0` API cost.
+
+## 3. Wave 4 Polish, Telemetry & Tailwind v4 Learnings (`2026-12-24` — Jerome CG Paquay `@jpaquay`)
+
+- **Tailwind CSS v4 Class-Based Dark Mode Requires `@custom-variant dark`**: Without `@custom-variant dark (&:where(.dark, .dark *));` in `src/index.css`, Tailwind v4 compiles every `dark:*` utility under `@media (prefers-color-scheme: dark)` rather than `<html class="dark">`, breaking manual theme toggles whenever the OS preference disagrees.
+- **Zero-PII GA4 Consent Gate & 1:1 Allow-List Parity**: `src/services/analytics.ts` and `public/nd-analytics.js` (v3.2) enforce identical event/param allow-lists (verified by `tests/i18nAndAnalytics.test.ts`), redact free-text map searches to `'active'`/`'cleared'`, and hold all Google Analytics requests until explicit user consent (`nd_consent=granted`), with `sw.js` (`v2`) excluding `/nd-analytics.js` and `/sw.js` from cache interception.
+- **Tile Provider Resilience & No Unused Maps Loader**: Dropping `<script src="/api/maps-loader.js">` from `index.html` and `https://maps.googleapis.com` from `firebase.json` CSP `script-src` removes an unnecessary blocking script and client-side key exposure while Leaflet serves localized Google Maps (`&hl=${lang}`), Google Satellite, and OpenStreetMap (`tile.openstreetmap.org`) with automatic `tileerror` failover.
+- **ReactMarkdown Protocol Allow-List**: Always override Markdown `a` renderers to allow only `http:`, `https:`, and `mailto:` URLs with `target="_blank" rel="noopener noreferrer"`, degrading unsafe schemes to inert `<span>` text.
