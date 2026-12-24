@@ -701,11 +701,9 @@ export default function App() {
       });
   }, [corridorReport.stations, dashboardMetrics.hasLiveBikeData, t]);
 
-  const isDataStale =
-    isOffline ||
-    bikeDataSource === 'stale-cache' ||
-    bikeDataSource === 'fallback' ||
-    Boolean(realWeather?.stale);
+  const isBikeStale = bikeDataSource === 'stale-cache' || bikeDataSource === 'fallback';
+  const isWeatherStale = Boolean(realWeather?.stale || realWeather?.source === 'fallback');
+  const isDataStale = isOffline || isBikeStale || isWeatherStale;
 
   // Base theme classes
   const isDark = theme === 'dark';
@@ -1046,7 +1044,13 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <AlertTriangle size={15} className="text-amber-500 shrink-0" />
                 <span className="font-semibold">
-                  {isOffline ? t('staleDataOffline') : t('staleDataBanner')}
+                  {isOffline
+                    ? t('staleDataOffline')
+                    : isBikeStale && isWeatherStale
+                      ? t('staleDataBanner')
+                      : isBikeStale
+                        ? t('staleBikeBanner')
+                        : t('staleWeatherBanner')}
                 </span>
               </div>
               <button
@@ -1141,7 +1145,9 @@ export default function App() {
                               : bikeDataSource === 'cache'
                                 ? t('sourceCache')
                                 : bikeDataSource === 'fallback'
-                                  ? t('sourceFallback')
+                                  ? bikeObservedAt
+                                    ? t('sourceFallback')
+                                    : t('sourceUnavailable')
                                   : t('sourceLive'),
                           time: bikeObservedAt || '—',
                         })}

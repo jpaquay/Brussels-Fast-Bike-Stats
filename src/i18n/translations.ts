@@ -234,6 +234,8 @@ const EN_TRANSLATIONS = {
 
   // Stale / Offline Banner
   staleDataBanner: 'Showing cached or fallback telemetry while live upstream feeds refresh.',
+  staleBikeBanner: 'Brussels Mobility live counter feed is currently unreachable — displaying cached or unavailable telemetry.',
+  staleWeatherBanner: 'Open-Meteo weather is showing a cached or offline estimate — Brussels cycling counters remain live.',
   staleDataOffline: 'You appear to be offline — displaying cached Brussels cycling telemetry.',
   staleDataRetry: 'Retry Live Sync',
 
@@ -284,7 +286,8 @@ const EN_TRANSLATIONS = {
   tierGood: 'Good',
   tierBreezyDamp: 'Breezy / Damp',
   tierChallenging: 'Challenging',
-  bestRideWindow: 'Best 2-Hour Ride Window Today',
+  bestRideWindow: 'Best 2-Hour Window (Next 24h)',
+  tomorrowPrefix: 'Tomorrow',
   noRideWindow: 'Hourly window forecast unavailable',
   rainChance: 'rain',
   gustsLabel: 'gusts',
@@ -298,6 +301,7 @@ const EN_TRANSLATIONS = {
   sourceCache: 'Cached',
   sourceStale: 'Stale Cache',
   sourceFallback: 'Offline Fallback',
+  sourceUnavailable: 'Unavailable',
 
   // EcoImpactTicker
   ecoTitle: 'Brussels Live Ecological Impact & Corridor Pulse',
@@ -649,6 +653,8 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
 
   // Stale / Offline Banner
   staleDataBanner: 'Affichage de données en cache ou de secours pendant la mise à jour des flux.',
+  staleBikeBanner: 'Le flux des compteurs Bruxelles Mobilité est temporairement inaccessible — affichage en cache ou indisponible.',
+  staleWeatherBanner: 'La météo Open-Meteo utilise une estimation en cache/hors ligne — les compteurs vélo restent en direct.',
   staleDataOffline: 'Vous semblez hors ligne — affichage des données cyclables bruxelloises en cache.',
   staleDataRetry: 'Réessayer',
 
@@ -699,7 +705,8 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   tierGood: 'Bon',
   tierBreezyDamp: 'Venteux / Humide',
   tierChallenging: 'Difficile',
-  bestRideWindow: "Meilleur créneau vélo (2h) aujourd'hui",
+  bestRideWindow: 'Meilleur créneau 2h (24h)',
+  tomorrowPrefix: 'Demain',
   noRideWindow: 'Prévision horaire indisponible',
   rainChance: 'pluie',
   gustsLabel: 'rafales',
@@ -713,6 +720,7 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   sourceCache: 'En cache',
   sourceStale: 'Cache expiré',
   sourceFallback: 'Secours hors ligne',
+  sourceUnavailable: 'Indisponible',
 
   // EcoImpactTicker
   ecoTitle: 'Impact écologique en direct & Dynamique des corridors',
@@ -1062,6 +1070,8 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
 
   // Stale / Offline Banner
   staleDataBanner: 'Gecachte of terugvalgegevens worden getoond terwijl live feeds vernieuwen.',
+  staleBikeBanner: 'De live telpalenfeed van Brussel Mobiliteit is tijdelijk onbereikbaar — gecachte of niet-beschikbare status getoond.',
+  staleWeatherBanner: 'Open-Meteo toont een gecachte/offline weerschatting — de Brusselse telpalen blijven live.',
   staleDataOffline: 'Je lijkt offline — gecachte Brusselse fietsgegevens worden getoond.',
   staleDataRetry: 'Opnieuw proberen',
 
@@ -1112,7 +1122,8 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   tierGood: 'Goed',
   tierBreezyDamp: 'Winderig / Vochtig',
   tierChallenging: 'Uitdagend',
-  bestRideWindow: 'Beste fietsvenster (2u) vandaag',
+  bestRideWindow: 'Beste 2-uursvenster (24u)',
+  tomorrowPrefix: 'Morgen',
   noRideWindow: 'Uurvoorspelling niet beschikbaar',
   rainChance: 'regen',
   gustsLabel: 'windstoten',
@@ -1126,6 +1137,7 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   sourceCache: 'Cache',
   sourceStale: 'Verouderde cache',
   sourceFallback: 'Offline terugval',
+  sourceUnavailable: 'Niet beschikbaar',
 
   // EcoImpactTicker
   ecoTitle: 'Live Ecologische Impact & Corridortrends',

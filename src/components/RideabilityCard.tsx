@@ -304,6 +304,11 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             </p>
             {weather?.bestRideWindow ? (
               <p className="text-xs font-black truncate tabular-nums">
+                {weather.bestRideWindow.startTime?.slice(0, 10) &&
+                  weather.updatedAt?.slice(0, 10) &&
+                  weather.bestRideWindow.startTime.slice(0, 10) > weather.updatedAt.slice(0, 10)
+                  ? `${t('tomorrowPrefix')} `
+                  : ''}
                 {weather.bestRideWindow.startLabel}–{weather.bestRideWindow.endLabel}{' '}
                 <span className="font-semibold text-slate-500 dark:text-slate-400">
                   ({weather.bestRideWindow.avgTemperature}°C ·{' '}
@@ -429,8 +434,8 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
       <div className="pt-2 border-t border-slate-500/15 flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
         <span>
           {weather.source === 'fallback'
-            ? t('weatherFallbackProvenance')
-            : t('weatherProvenance', { time: formatObservedAt(weather.updatedAt) })}
+            ? `${t('weatherFallbackProvenance')} · ${formatObservedAt(weather.updatedAt)}`
+            : `${sourceLabel} · ${t('weatherProvenance', { time: formatObservedAt(weather.updatedAt) })}`}
         </span>
       </div>
     </div>

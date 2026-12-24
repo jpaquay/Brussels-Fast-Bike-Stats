@@ -1,42 +1,29 @@
 /**
- * netdev.be Unified Estate Analytics Loader (nd-analytics.js v3.2)
+ * netdev.be Unified Estate Analytics Loader (nd-analytics.js v4.2 - Basic Consent Mode)
  * -----------------------------------------------------------------------------
- * Primary Property: "netdev.be - GA4"
- * Section Rollup  : "netdev-rollup"
- *
- * Hybrid Multi-Stream + Two-Section Rollup Architecture:
- *   A. Two-Section Executive Rollup:
- *      - "netdev"  Section -> G-4XW5WFHVZT (Personal brand, blog, showcases, public apps)
- *      - "labs"    Section -> G-VMWPB248HQ (Cloud Run / demo apps on *.netdev.be)
- *
- *   B. Live Web Data Streams:
- *      1. 4459211697  | http://netdev.be - GA4 | https://netdev.be        | G-YQNYQKCE0D
- *      2. 15342627077 | Big bike counter       | https://fb.netdev.be     | G-PB2Q34BJ5G
- *      3. 15342651731 | beyond netdev          | https://beyond.netdev.be | G-F8KE9SGHF2
- *      4. 15849872283 | MyTotum                | https://totum.netdev.be  | G-D8ZGD0LCXZ
- *      5. 15849921596 | Aether Flow designer   | https://flow.netdev.be   | G-LJ8W0KHLCF
- *      6. 15849962877 | Barogroove             | https://bg.netdev.be     | G-EY37DYP623
- *      7. 15849967791 | Cloud Labs             | https://aether.netdev.be | G-8DZBPTGD3F
- *      8. 15849975708 | Web3 blog              | https://web3.netdev.be   | G-NM072RB1WB + G-2D66L4N90C
+ * Account : Netdev.be (5386301)
+ * Property: "http://netdev.be - GA4" (properties/351416548)
+ * Stream  : 4459211697 | G-YQNYQKCE0D | estate_domain="netdev"
  *
  * Security & Privacy Guarantees (Belgian DPA / GDPR / SecureCoder Compliant):
+ *   - Strictly 1 Measurement ID (G-YQNYQKCE0D) per hostname (zero double-counting).
+ *   - Public *.netdev.be host allow-list only; suppresses *.web.app, *.firebaseapp.com, localhost.
  *   - Basic Consent Mode v2: Zero requests to Google until user clicks Accept
  *     (shared across all *.netdev.be subdomains via 180-day .netdev.be cookie).
- *   - Host Allow-List: Suppresses *.web.app, *.firebaseapp.com, *.github.io, localhost.
- *   - Self-Exclusion: Visit ?nd_internal=1 once per browser to set 400-day internal flag.
- *   - DebugView: Visit ?nd_debug=1 to enable GA4 DebugView mode.
+ *   - Self-Exclusion: visit ?nd_internal=1 once per browser to set 400-day internal flag.
+ *   - DebugView: visit ?nd_debug=1 to enable GA4 DebugView mode.
  *   - DOM Safety: Built exclusively with document.createElement & textContent (zero innerHTML).
  *   - Zero PII: Strict allow-list on event names & param keys; values sanitized to [a-z0-9_./:-].
  *   - Trilingual Cookie Banner: EN / FR / NL live-syncable via window.ndSetLang(lang).
- *   - TODO(security): gtag.js cannot use SRI because Google serves it dynamically per ID;
- *     mitigated by strict CSP script-src pinning to https://*.googletagmanager.com.
+ *   - Subdomain Clarity: gtag('set', baseParams) + content_group = canonicalHost +
+ *     explicit manual initial page_view.
  */
 (function () {
   'use strict';
 
-  var SECTION_STREAM_NETDEV = 'G-4XW5WFHVZT';
-  var SECTION_STREAM_LABS = 'G-VMWPB248HQ';
-  var PRIMARY_GA4_ROLLUP = 'G-YQNYQKCE0D';
+  var MEASUREMENT_ID = 'G-YQNYQKCE0D';
+  var GA4_STREAM_ID = '4459211697';
+  var GA4_STREAM_LABEL = 'netdev-ga4';
 
   var COOKIE_DOMAIN = 'netdev.be';
   var CONSENT_COOKIE = 'nd_consent';
@@ -67,180 +54,21 @@
     }
   };
 
-  // Live G-XXXXXXXXXX Measurement IDs synced via sync-ga4-streams.mjs
-  var STREAM_OVERRIDES = {
-    'netdev.be': 'G-YQNYQKCE0D',
-    'www.netdev.be': 'G-YQNYQKCE0D',
-    'blog.netdev.be': 'G-YQNYQKCE0D',
-    'v3.netdev.be': 'G-YQNYQKCE0D',
-    'fb.netdev.be': 'G-PB2Q34BJ5G',
-    'bike.netdev.be': 'G-PB2Q34BJ5G',
-    'beyond.netdev.be': 'G-F8KE9SGHF2',
-    'totum.netdev.be': 'G-D8ZGD0LCXZ',
-    'flow.netdev.be': 'G-LJ8W0KHLCF',
-    'bg.netdev.be': 'G-EY37DYP623',
-    'barogroove.netdev.be': 'G-EY37DYP623',
-    'agy.netdev.be': 'G-8DZBPTGD3F',
-    'aether.netdev.be': 'G-8DZBPTGD3F',
-    'cih.netdev.be': 'G-8DZBPTGD3F',
-    'ehds.netdev.be': 'G-8DZBPTGD3F',
-    'ecdh.netdev.be': 'G-8DZBPTGD3F',
-    'raise.netdev.be': 'G-8DZBPTGD3F',
-    'ted.netdev.be': 'G-8DZBPTGD3F',
-    'tow.netdev.be': 'G-8DZBPTGD3F',
-    'aicafe.netdev.be': 'G-8DZBPTGD3F',
-    'web3.netdev.be': 'G-NM072RB1WB'
-  };
-
-  // Exact mapping of *.netdev.be hosts to the 8 GA4 Web Data Streams + 2 Sections
   var HOST_CATALOG = {
-    'netdev.be': {
-      section: 'netdev',
-      surface: 'apex',
-      ga4StreamId: '4459211697',
-      ga4StreamLabel: 'netdev-ga4',
-      measurementId: 'G-YQNYQKCE0D'
-    },
-    'www.netdev.be': {
-      section: 'netdev',
-      surface: 'apex',
-      ga4StreamId: '4459211697',
-      ga4StreamLabel: 'netdev-ga4',
-      measurementId: 'G-YQNYQKCE0D'
-    },
-    'blog.netdev.be': {
-      section: 'netdev',
-      surface: 'blog',
-      ga4StreamId: '4459211697',
-      ga4StreamLabel: 'netdev-ga4',
-      measurementId: 'G-YQNYQKCE0D'
-    },
-    'v3.netdev.be': {
-      section: 'netdev',
-      surface: 'v3',
-      ga4StreamId: '4459211697',
-      ga4StreamLabel: 'netdev-ga4',
-      measurementId: 'G-YQNYQKCE0D'
-    },
-    'web3.netdev.be': {
-      section: 'netdev',
-      surface: 'web3',
-      ga4StreamId: '15849975708',
-      ga4StreamLabel: 'web3-blog',
-      measurementId: 'G-NM072RB1WB'
-    },
-    'fb.netdev.be': {
-      section: 'netdev',
-      surface: 'bbbc',
-      ga4StreamId: '15342627077',
-      ga4StreamLabel: 'big-bike-counter',
-      measurementId: 'G-PB2Q34BJ5G'
-    },
-    'bike.netdev.be': {
-      section: 'netdev',
-      surface: 'bbbc',
-      ga4StreamId: '15342627077',
-      ga4StreamLabel: 'big-bike-counter',
-      measurementId: 'G-PB2Q34BJ5G'
-    },
-    'beyond.netdev.be': {
-      section: 'netdev',
-      surface: 'beyond',
-      ga4StreamId: '15342651731',
-      ga4StreamLabel: 'beyond-netdev',
-      measurementId: 'G-F8KE9SGHF2'
-    },
-    'bg.netdev.be': {
-      section: 'netdev',
-      surface: 'barogroove',
-      ga4StreamId: '15849962877',
-      ga4StreamLabel: 'barogroove',
-      measurementId: 'G-EY37DYP623'
-    },
-    'barogroove.netdev.be': {
-      section: 'netdev',
-      surface: 'barogroove',
-      ga4StreamId: '15849962877',
-      ga4StreamLabel: 'barogroove',
-      measurementId: 'G-EY37DYP623'
-    },
-    'totum.netdev.be': {
-      section: 'labs',
-      surface: 'totum',
-      ga4StreamId: '15849872283',
-      ga4StreamLabel: 'mytotum',
-      measurementId: 'G-D8ZGD0LCXZ'
-    },
-    'flow.netdev.be': {
-      section: 'labs',
-      surface: 'flow',
-      ga4StreamId: '15849921596',
-      ga4StreamLabel: 'aether-flow-designer',
-      measurementId: 'G-LJ8W0KHLCF'
-    },
-    'agy.netdev.be': {
-      section: 'labs',
-      surface: 'agy',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'aether.netdev.be': {
-      section: 'labs',
-      surface: 'agy',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'cih.netdev.be': {
-      section: 'labs',
-      surface: 'cih',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'ehds.netdev.be': {
-      section: 'labs',
-      surface: 'ehds',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'ecdh.netdev.be': {
-      section: 'labs',
-      surface: 'ecdh',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'raise.netdev.be': {
-      section: 'labs',
-      surface: 'raise',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'ted.netdev.be': {
-      section: 'labs',
-      surface: 'ted',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'tow.netdev.be': {
-      section: 'labs',
-      surface: 'tow',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    },
-    'aicafe.netdev.be': {
-      section: 'labs',
-      surface: 'aicafe',
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      measurementId: 'G-8DZBPTGD3F'
-    }
+    'netdev.be':                  { section: 'netdev', surface: 'apex' },
+    'www.netdev.be':              { section: 'netdev', surface: 'apex' },
+    'blog.netdev.be':             { section: 'netdev', surface: 'blog' },
+    'v3.netdev.be':               { section: 'netdev', surface: 'v3' },
+    'web3.netdev.be':             { section: 'netdev', surface: 'web3' },
+    'fb.netdev.be':               { section: 'netdev', surface: 'bbbc' },
+    'bike.netdev.be':             { section: 'netdev', surface: 'bbbc' },
+    'beyond.netdev.be':           { section: 'netdev', surface: 'beyond' },
+    'bg.netdev.be':               { section: 'netdev', surface: 'barogroove' },
+    'barogroove.netdev.be':       { section: 'netdev', surface: 'barogroove' },
+    'quiz.netdev.be':             { section: 'netdev', surface: 'sheetquiz' },
+    '24dec.quizz.netdev.be':      { section: 'netdev', surface: 'sheetquiz' },
+    'host.24dec.quizz.netdev.be': { section: 'netdev', surface: 'sheetquiz' },
+    'shelfbox.netdev.be':         { section: 'netdev', surface: 'shelfbox' }
   };
 
   var ALLOWED_EVENTS = {
@@ -259,7 +87,7 @@
     blueprint_estimate: 1,
     tender_qualify: 1,
     agent_invoke: 1,
-    // fb.netdev.be v3.2 app telemetry events
+    // fb.netdev.be v3.2+ app telemetry events
     tab_switch: 1,
     language_change: 1,
     theme_change: 1,
@@ -284,12 +112,14 @@
     cta_id: 1,
     station_id: 1,
     content_pillar: 1,
+    estate_domain: 1,
     estate_section: 1,
     site_surface: 1,
+    site_host: 1,
     stream_id: 1,
     stream_label: 1,
     page_context: 1,
-    // fb.netdev.be v3.2 app telemetry & context params
+    // fb.netdev.be v3.2+ app telemetry & context params
     ui_lang: 1,
     ui_theme: 1,
     tab_name: 1,
@@ -350,83 +180,23 @@
     return 'en';
   }
 
-  function validMeasurementId(id) {
-    if (!id || typeof id !== 'string') return '';
-    var trimmed = id.trim().toUpperCase();
-    return /^G-[A-Z0-9]{6,14}$/.test(trimmed) ? trimmed : '';
-  }
-
-  function getMetaMeasurementId() {
-    try {
-      if (window.ND_GA_MEASUREMENT_ID) {
-        var wId = validMeasurementId(window.ND_GA_MEASUREMENT_ID);
-        if (wId) return wId;
-      }
-      if (document.querySelector) {
-        var m = document.querySelector('meta[name="nd-ga-id"]');
-        if (m && m.getAttribute) {
-          var mId = validMeasurementId(m.getAttribute('content'));
-          if (mId) return mId;
-        }
-      }
-    } catch (_) {}
-    return '';
-  }
-
-  function buildTargetIds(sectionStreamId, host, defaultMeasurementId) {
-    var list = [sectionStreamId, PRIMARY_GA4_ROLLUP];
-    var overrideId =
-      validMeasurementId(STREAM_OVERRIDES[host]) ||
-      validMeasurementId(defaultMeasurementId) ||
-      getMetaMeasurementId();
-    if (overrideId) list.push(overrideId);
-    if (host === 'web3.netdev.be') list.push('G-2D66L4N90C');
-    var unique = [];
-    for (var i = 0; i < list.length; i++) {
-      if (list[i] && unique.indexOf(list[i]) === -1) {
-        unique.push(list[i]);
-      }
-    }
-    return unique;
-  }
-
   function resolveHost(hostname) {
     var h = String(hostname || '').toLowerCase().replace(/\.$/, '');
     if (!h || (h !== 'netdev.be' && !h.endsWith('.netdev.be'))) {
       return null;
     }
+    var canonicalHost = h.indexOf('www.') === 0 ? h.slice(4) : h;
     var entry = HOST_CATALOG[h];
-    if (entry) {
-      var secStream = entry.section === 'netdev' ? SECTION_STREAM_NETDEV : SECTION_STREAM_LABS;
-      return {
-        section: entry.section,
-        streamId: secStream,
-        targetIds: buildTargetIds(secStream, h, entry.measurementId),
-        ga4StreamId: entry.ga4StreamId,
-        ga4StreamLabel: entry.ga4StreamLabel,
-        surface: entry.surface,
-        host: h
-      };
-    }
-    if (h.endsWith('.tow.netdev.be')) {
-      return {
-        section: 'labs',
-        streamId: SECTION_STREAM_LABS,
-        targetIds: buildTargetIds(SECTION_STREAM_LABS, h, 'G-8DZBPTGD3F'),
-        ga4StreamId: '15849967791',
-        ga4StreamLabel: 'cloud-labs',
-        surface: 'tow',
-        host: h
-      };
-    }
-    var sub = h.slice(0, -'.netdev.be'.length);
+    var surface = entry
+      ? entry.surface
+      : cleanVal(canonicalHost.slice(0, -'.netdev.be'.length)) || 'spoke';
     return {
-      section: 'labs',
-      streamId: SECTION_STREAM_LABS,
-      targetIds: buildTargetIds(SECTION_STREAM_LABS, h, 'G-8DZBPTGD3F'),
-      ga4StreamId: '15849967791',
-      ga4StreamLabel: 'cloud-labs',
-      surface: cleanVal(sub) || 'spoke',
+      section: entry ? entry.section : 'netdev',
+      surface: surface,
+      canonicalHost: canonicalHost,
+      measurementId: MEASUREMENT_ID,
+      ga4StreamId: GA4_STREAM_ID,
+      ga4StreamLabel: GA4_STREAM_LABEL,
       host: h
     };
   }
@@ -436,9 +206,7 @@
     var s = p.toLowerCase();
     var pageContext = 'page';
 
-    if (info.section === 'labs') {
-      pageContext = 'cockpit';
-    } else if (info.surface === 'barogroove' || info.surface === 'bbbc') {
+    if (info.surface === 'barogroove' || info.surface === 'bbbc' || info.surface === 'sheetquiz' || info.surface === 'shelfbox') {
       pageContext = 'app';
     } else if (info.surface === 'v3' || info.surface === 'beyond') {
       pageContext = 'showcase';
@@ -457,23 +225,11 @@
     }
 
     var pillar =
-      /(security|nis2|slsa|pqc|quantum|cyber|waf|iap|codemender|beyond|ecdh)/.test(s) ||
-      info.surface === 'beyond' ||
-      info.surface === 'ecdh'
+      /(security|nis2|slsa|pqc|quantum|cyber|waf|codemender|beyond)/.test(s) || info.surface === 'beyond'
         ? 'cloud-security'
-        : /(agentic|adk|aether|llm|genai|gemini|alphaevolve|agy|flow|raise|cih|totum|aicafe|\bai-)/.test(s) ||
-          info.surface === 'v3' ||
-          info.surface === 'agy' ||
-          info.surface === 'flow' ||
-          info.surface === 'raise' ||
-          info.surface === 'cih' ||
-          info.surface === 'totum' ||
-          info.surface === 'aicafe'
+        : /(agentic|adk|aether|llm|genai|gemini|alphaevolve|\bai-)/.test(s) || info.surface === 'v3'
         ? 'agentic-ai'
-        : /(gdpr|ai-act|\beu-|ehds|sovereign|policy|presidency|atomium|ted|tow)/.test(s) ||
-          info.surface === 'ehds' ||
-          info.surface === 'ted' ||
-          info.surface === 'tow'
+        : /(gdpr|ai-act|\beu-|sovereign|policy|presidency|atomium)/.test(s)
         ? 'eu-policy'
         : /(bike|velo|cycl|bbc|car-free|voiture)/.test(s) || info.surface === 'bbbc'
         ? 'cycling'
@@ -483,17 +239,10 @@
         ? 'personal-words'
         : 'general';
 
-    var subGroup =
-      info.section === 'labs'
-        ? info.surface
-        : info.surface === 'barogroove' || info.surface === 'bbbc' || info.surface === 'v3' || info.surface === 'beyond'
-        ? info.surface
-        : pageContext;
-
     return {
       pageContext: pageContext,
       pillar: pillar,
-      contentGroup: info.section + '/' + subGroup
+      contentGroup: info.canonicalHost
     };
   }
 
@@ -573,8 +322,10 @@
   function buildBaseParams() {
     var p = {
       content_group: ctx.contentGroup,
+      estate_domain: 'netdev',
       estate_section: hostInfo.section,
       site_surface: hostInfo.surface,
+      site_host: hostInfo.canonicalHost,
       stream_id: hostInfo.ga4StreamId,
       stream_label: hostInfo.ga4StreamLabel,
       page_context: ctx.pageContext,
@@ -603,18 +354,26 @@
 
     gtag('js', new Date());
 
-    var cfg = buildBaseParams();
-    cfg.cookie_domain = COOKIE_DOMAIN;
-    cfg.cookie_flags = 'SameSite=Lax;Secure';
+    var baseParams = buildBaseParams();
+    gtag('set', baseParams);
 
-    var targets = hostInfo.targetIds;
-    for (var i = 0; i < targets.length; i++) {
-      gtag('config', targets[i], cfg);
-    }
+    var cfg = {
+      send_page_view: false,
+      cookie_domain: COOKIE_DOMAIN,
+      cookie_flags: 'SameSite=Lax;Secure'
+    };
+    if (isInternal) cfg.traffic_type = 'internal';
+    if (debugMode) cfg.debug_mode = true;
+
+    gtag('config', hostInfo.measurementId, cfg);
+
+    var initialPv = buildBaseParams();
+    initialPv.page_path = window.location.pathname;
+    gtag('event', 'page_view', initialPv);
 
     var s = document.createElement('script');
     s.async = true;
-    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(hostInfo.streamId);
+    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(hostInfo.measurementId);
     (document.head || document.documentElement).appendChild(s);
   }
 

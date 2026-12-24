@@ -231,16 +231,30 @@ function addHoursToIsoLabel(isoTime: string, hoursToAdd: number): { iso: string;
 }
 
 /**
- * Find the Best 2-Hour Ride Window Today from upcoming 24h hourly forecast,
+ * Find the Best 2-Hour Ride Window (Next 24h) from upcoming hourly forecast points,
  * maximizing rideability while minimizing precipitation and wind gusts.
  */
-export function computeBestRideWindow(hourly: HourlyForecastPoint[]): BestRideWindow | null {
+export function computeBestRideWindow(
+  hourly: HourlyForecastPoint[],
+  currentTimeIso?: string
+): BestRideWindow | null {
   if (!Array.isArray(hourly) || hourly.length === 0) {
     return null;
   }
 
-  if (hourly.length === 1) {
-    const h = hourly[0];
+  let pool = hourly;
+  if (typeof currentTimeIso === "string" && currentTimeIso.length >= 13) {
+    const cutoffHour = currentTimeIso.slice(0, 13);
+    const upcoming = hourly.filter((h) => typeof h.time === "string" && h.time.slice(0, 13) >= cutoffHour);
+    if (upcoming.length >= 2) {
+      pool = upcoming;
+    } else if (upcoming.length === 1 && hourly.length === 1) {
+      pool = upcoming;
+    }
+  }
+
+  if (pool.length === 1) {
+    const h = pool[0];
     const end = addHoursToIsoLabel(h.time, 2);
     return {
       startTime: h.time,
@@ -259,9 +273,9 @@ export function computeBestRideWindow(hourly: HourlyForecastPoint[]): BestRideWi
   let bestIndex = 0;
   let bestComposite = -Infinity;
 
-  for (let i = 0; i < hourly.length - 1; i++) {
-    const a = hourly[i];
-    const b = hourly[i + 1];
+  for (let i = 0; i < pool.length - 1; i++) {
+    const a = pool[i];
+    const b = pool[i + 1];
     const avgScore = (a.rideabilityScore + b.rideabilityScore) / 2;
     const maxPrecipProb = Math.max(a.precipitationProbability, b.precipitationProbability);
     const maxPrecip = Math.max(a.precipitation, b.precipitation);
@@ -282,8 +296,8 @@ export function computeBestRideWindow(hourly: HourlyForecastPoint[]): BestRideWi
     }
   }
 
-  const first = hourly[bestIndex];
-  const second = hourly[bestIndex + 1];
+  const first = pool[bestIndex];
+  const second = pool[bestIndex + 1];
   const avgScore = Math.round((first.rideabilityScore + second.rideabilityScore) / 2);
   const tier = getRideabilityTier(avgScore);
   const startLabel = extractHourLabel(first.time);
@@ -520,7 +534,8 @@ export function parseOpenMeteoResponse(
     cloudCover,
     isDay
   );
-  const bestRideWindow = computeBestRideWindow(hourly);
+  const updatedAt = typeof cur.time === "string" && cur.time ? cur.time : new Date().toISOString();
+  const bestRideWindow = computeBestRideWindow(hourly, updatedAt);
   const gearTips = computeCyclistGearTips(
     {
       temperature: temp,
@@ -555,7 +570,7 @@ export function parseOpenMeteoResponse(
     bestRideWindow,
     gearTips,
     hourly,
-    updatedAt: typeof cur.time === "string" && cur.time ? cur.time : new Date().toISOString(),
+    updatedAt,
     source,
     stale,
   };

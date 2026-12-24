@@ -190,11 +190,12 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
       assert.ok(jsAllowedParams.has(param), `public/nd-analytics.js missing param '${param}'`);
     }
 
-    // Preserve netdev.be estate streams and zero-innerHTML DOM safety
-    assert.match(ndSource, /G-4XW5WFHVZT/);
-    assert.match(ndSource, /G-VMWPB248HQ/);
+    // Preserve single-stream v4.2 netdev.be routing (zero retired stream IDs, zero IAP hosts, zero-innerHTML DOM safety)
     assert.match(ndSource, /G-YQNYQKCE0D/);
-    assert.match(ndSource, /G-PB2Q34BJ5G/);
+    assert.match(ndSource, /4459211697/);
+    assert.match(ndSource, /send_page_view:\s*false/);
+    assert.ok(!/G-4XW5WFHVZT|G-VMWPB248HQ|G-PB2Q34BJ5G/.test(ndSource), 'Retired GA4 IDs must not be present');
+    assert.ok(!/totum\.netdev\.be|aicafe\.netdev\.be|flow\.netdev\.be|triple6\.netdev\.be/.test(ndSource), 'Private IAP hosts must not be in public analytics');
     assert.ok(
       !/\.innerHTML\b|\[['"]innerHTML['"]\]/.test(ndSource),
       'nd-analytics.js must never assign or access innerHTML',
@@ -444,7 +445,7 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
         .filter((args: IArguments) => args[0] === 'event' && args[1] === 'page_view')
         .map((args: IArguments) => args[2].page_path),
     );
-    assert.deepEqual(pageViews, ['/map', '/stats']);
+    assert.deepEqual(pageViews, ['/dashboard', '/map', '/stats']);
   });
 
   it('verifies public/sw.js v2 cache bump & bypass patterns and dead public/gtag-init.js removal', () => {
