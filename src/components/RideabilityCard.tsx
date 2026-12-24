@@ -49,10 +49,74 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   onRefresh,
   isDark,
 }) => {
-  const { t, localizeWeatherCondition, localizeGearTip } = useI18n();
+  const { t, lang, localizeWeatherCondition, localizeGearTip } = useI18n();
 
-  const score = Math.max(0, Math.min(100, Math.round(weather?.rideabilityScore ?? 84)));
-  const tier: RideabilityTier = weather?.rideabilityTier ?? 'Optimal';
+  const formatObservedAt = (raw?: string): string => {
+    if (!raw) return '—';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    const locale = lang === 'fr' ? 'fr-BE' : lang === 'nl' ? 'nl-BE' : 'en-GB';
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Europe/Brussels',
+    }).format(d);
+  };
+
+  if (!weather) {
+    return (
+      <div
+        className={`col-span-12 lg:col-span-5 border p-4 sm:p-5 rounded-3xl relative overflow-hidden transition-colors flex flex-col justify-between gap-3 ${
+          isDark
+            ? 'bg-gradient-to-br from-blue-950/45 via-slate-900/70 to-emerald-950/40 border-blue-500/30 text-white'
+            : 'bg-gradient-to-br from-blue-50 via-white to-emerald-50 border-blue-200 text-slate-900 shadow-sm'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="px-2 py-0.5 bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[9px] font-bold rounded-full uppercase tracking-wider flex items-center gap-1">
+            <CloudSun size={10} /> {t('rideabilityBadge')}
+          </span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-bold"
+            title={t('refreshWeather')}
+            aria-label={t('refreshWeather')}
+          >
+            <RefreshCw size={11} className={isLoading ? 'animate-spin' : ''} />
+            <span>{t('staleDataRetry')}</span>
+          </button>
+        </div>
+
+        {isLoading ? (
+          <div className="space-y-3 py-4 animate-pulse" role="status" aria-label={t('weatherLoading')}>
+            <div className="flex items-center gap-3">
+              <div className="w-20 h-20 rounded-full bg-slate-500/15 shrink-0" />
+              <div className="space-y-2 flex-1">
+                <div className="h-5 w-36 rounded-lg bg-slate-500/15" />
+                <div className="h-3.5 w-48 rounded-lg bg-slate-500/15" />
+              </div>
+            </div>
+            <div className="h-10 rounded-2xl bg-slate-500/15" />
+            <div className="h-14 rounded-2xl bg-slate-500/15" />
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              {t('weatherLoading')}
+            </p>
+          </div>
+        ) : (
+          <div className="py-6 space-y-2">
+            <h2 className="text-base font-black">{t('weatherUnavailable')}</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('weatherProvenance', { time: '—' })}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const score = Math.max(0, Math.min(100, Math.round(weather.rideabilityScore)));
+  const tier: RideabilityTier = weather.rideabilityTier;
   const tierStyles = getTierStyles(tier);
 
   const tierLabel =
@@ -64,18 +128,16 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
           ? t('tierBreezyDamp')
           : t('tierChallenging');
 
-  const conditionLabel = localizeWeatherCondition(weather?.condition ?? 'Sunny & Excellent');
+  const conditionLabel = localizeWeatherCondition(weather.condition);
 
   const sourceLabel =
-    weather?.source === 'live'
+    weather.source === 'live'
       ? t('sourceLive')
-      : weather?.source === 'cache'
+      : weather.source === 'cache'
         ? t('sourceCache')
-        : weather?.source === 'stale-cache'
+        : weather.source === 'stale-cache'
           ? t('sourceStale')
-          : weather?.source === 'fallback'
-            ? t('sourceFallback')
-            : t('sourceCache');
+          : t('sourceFallback');
 
   // Circular 0-100 SVG Gauge geometry
   const radius = 34;
@@ -187,7 +249,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
 
             <div className="flex items-baseline gap-2 mt-1 flex-wrap">
               <h2 className="text-lg font-black leading-tight tabular-nums">
-                {t('cityBrussels')} — {weather?.temperature !== undefined ? `${weather.temperature}°C` : '18.5°C'}
+                {t('cityBrussels')} — {weather.temperature}°C
               </h2>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${tierStyles.badge}`}>
                 {tierLabel}
@@ -201,12 +263,12 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             <div className="flex items-center gap-3 mt-1 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap tabular-nums">
               <span className="flex items-center gap-1">
                 <Wind size={11} className="text-emerald-500" />
-                {t('windLabel')}: <strong>{weather?.windSpeed ?? 10} km/h</strong>
-                {weather?.windGusts ? ` (${t('gustsLabel')} ${weather.windGusts})` : ''}
+                {t('windLabel')}: <strong>{weather.windSpeed} km/h</strong>
+                {weather.windGusts ? ` (${t('gustsLabel')} ${weather.windGusts})` : ''}
               </span>
               <span className="flex items-center gap-1">
                 <Droplets size={11} className="text-blue-500" />
-                {t('humidityLabel')}: <strong>{weather?.humidity ?? 52}%</strong>
+                {t('humidityLabel')}: <strong>{weather.humidity}%</strong>
               </span>
             </div>
           </div>
@@ -223,7 +285,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             {t('flowImpact')}
           </p>
           <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-            {weather?.impactPct ?? '+24%'}
+            {weather.impactPct}
           </p>
         </div>
       </div>
@@ -362,6 +424,15 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
           </ul>
         </div>
       )}
+
+      {/* Provenance & Timestamp Footer */}
+      <div className="pt-2 border-t border-slate-500/15 flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+        <span>
+          {weather.source === 'fallback'
+            ? t('weatherFallbackProvenance')
+            : t('weatherProvenance', { time: formatObservedAt(weather.updatedAt) })}
+        </span>
+      </div>
     </div>
   );
 };

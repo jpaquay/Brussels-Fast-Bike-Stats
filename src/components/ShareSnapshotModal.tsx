@@ -179,9 +179,8 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  const score = Math.round(weather?.rideabilityScore ?? 84);
-  const temp = weather?.temperature !== undefined ? `${weather.temperature}°C` : '18.5°C';
+  const score = weather ? Math.round(weather.rideabilityScore) : null;
+  const temp = weather?.temperature !== undefined ? `${weather.temperature}°C` : '—';
   const topCorridor = corridorReport.corridors[0];
   const eco = corridorReport.ecoImpact;
 
@@ -194,7 +193,8 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const todayStr = `+${formatNumber(todayTotal)}`;
   const kmStr = `${formatNumber(Math.round(eco.estimatedKmCycled))} km`;
   const carsStr = formatNumber(eco.carCommutesAvoided);
-  const rideabilityStr = `${score}/100 · ${temp}`;
+  const rideabilityStr = score !== null ? `${score}/100 · ${temp}` : '—';
+  const dateStamp = new Date().toISOString().slice(0, 10);
   const topCorridorStr = topCorridor
     ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(topCorridor.totalDayCount)})`
     : localizeCorridor('eu-quarter');

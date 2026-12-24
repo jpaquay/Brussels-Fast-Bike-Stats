@@ -7,6 +7,10 @@ import { trackEvent } from '../services/analytics';
 export interface EcoImpactTickerProps {
   report: CorridorIntelligenceReport;
   isDark: boolean;
+  isLoading?: boolean;
+  hasLiveData?: boolean;
+  dataSource?: string;
+  observedAt?: string | null;
   onSelectStation?: (stationId: string) => void;
   onOpenShare?: () => void;
 }
@@ -27,11 +31,51 @@ function getSurgeBadgeStyle(status: SurgeStatus): string {
 export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
   report,
   isDark,
+  isLoading = false,
+  hasLiveData = true,
+  dataSource = 'live',
+  observedAt = null,
   onSelectStation,
   onOpenShare,
 }) => {
   const { t, formatNumber, localizeCorridor, localizeMomentum } = useI18n();
   const { ecoImpact, networkTotals, corridors } = report;
+
+  if (!hasLiveData) {
+    return (
+      <section
+        aria-label={t('ecoTitle')}
+        className={`rounded-3xl border p-4 sm:p-5 transition-colors flex flex-col gap-3 ${
+          isDark
+            ? 'bg-gradient-to-r from-emerald-950/35 via-slate-900/70 to-teal-950/35 border-emerald-500/25 text-white'
+            : 'bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/90 border-emerald-200 text-slate-900 shadow-sm'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2">
+            <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+              <Leaf size={16} />
+            </span>
+            <div>
+              <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider">
+                {t('ecoTitle')}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isLoading ? t('ecoLoading') : t('ecoUnavailable')}
+              </p>
+            </div>
+          </div>
+        </div>
+        {isLoading && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 animate-pulse" aria-hidden="true">
+            <div className="h-16 rounded-2xl bg-slate-500/15" />
+            <div className="h-16 rounded-2xl bg-slate-500/15" />
+            <div className="h-16 rounded-2xl bg-slate-500/15" />
+          </div>
+        )}
+      </section>
+    );
+  }
 
   const co2Display =
     ecoImpact.co2AvoidedKg >= 1000
@@ -192,6 +236,24 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Provenance & Methodology Footer */}
+      <div className="pt-2 border-t border-slate-500/15 flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+        <span>
+          {t('ecoProvenance', {
+            source:
+              dataSource === 'stale-cache'
+                ? t('sourceStale')
+                : dataSource === 'cache'
+                  ? t('sourceCache')
+                  : dataSource === 'fallback'
+                    ? t('sourceFallback')
+                    : t('sourceLive'),
+            time: observedAt || '—',
+          })}
+        </span>
+        <span>{t('ecoMethodologyNote')}</span>
       </div>
     </section>
   );

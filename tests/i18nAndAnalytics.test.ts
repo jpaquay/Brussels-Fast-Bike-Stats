@@ -127,7 +127,16 @@ describe('Trilingual i18n completeness, placeholder parity & localized domain he
       'Hot & Clear Sky',
       'Chilly & Dry',
       'Sunny & Excellent',
+      'Sunny & Clear',
       'Partly Cloudy',
+      'Overcast',
+      'Breezy & Overcast',
+      'Breezy',
+      'Chilly & Overcast',
+      'Foggy / Low Visibility',
+      'Light Rain / Drizzle',
+      'Clear Night',
+      'Offline Seasonal Estimate',
     ];
     for (const cond of conditions) {
       assert.notEqual(localizeWeatherConditionForLang('fr', cond), cond);

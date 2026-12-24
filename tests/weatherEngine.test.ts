@@ -237,6 +237,61 @@ describe("weatherEngine: Open-Meteo Parsing, 10-min SWR Cache & Deterministic Fa
     assert.ok(report.gearTips.length > 0);
   });
 
+  it("never labels overcast December weather as Sunny & Excellent", () => {
+    const decBrussels = parseOpenMeteoResponse(
+      {
+        current: {
+          time: "2026-12-24T15:00",
+          temperature_2m: 12,
+          apparent_temperature: 8.5,
+          relative_humidity_2m: 84,
+          wind_speed_10m: 22.7,
+          wind_gusts_10m: 43.6,
+          rain: 0,
+          precipitation: 0,
+          cloud_cover: 100,
+          weather_code: 3,
+          is_day: 1,
+        },
+        hourly: {
+          time: ["2026-12-24T15:00", "2026-12-24T16:00"],
+          temperature_2m: [12, 11],
+          precipitation_probability: [10, 15],
+          precipitation: [0, 0],
+          wind_speed_10m: [22.7, 20],
+          wind_gusts_10m: [43.6, 38],
+          weather_code: [3, 3],
+          is_day: [1, 0],
+        },
+      },
+      "live",
+      false
+    );
+    assert.notEqual(decBrussels.condition, "Sunny & Excellent");
+    assert.equal(decBrussels.condition, "Breezy & Overcast");
+
+    const calmOvercast = parseOpenMeteoResponse(
+      {
+        current: {
+          time: "2026-12-24T15:00",
+          temperature_2m: 12,
+          apparent_temperature: 10,
+          relative_humidity_2m: 84,
+          wind_speed_10m: 10,
+          wind_gusts_10m: 16,
+          rain: 0,
+          precipitation: 0,
+          cloud_cover: 100,
+          weather_code: 3,
+          is_day: 1,
+        },
+      },
+      "live",
+      false
+    );
+    assert.equal(calmOvercast.condition, "Overcast");
+  });
+
   it("uses 10-minute SWR cache and serves stale-cache when TTL expires", async () => {
     let clock = 1_700_000_000_000;
     let fetchCalls = 0;

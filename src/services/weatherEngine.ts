@@ -391,7 +391,9 @@ function deriveConditionAndImpact(
   temp: number,
   rain: number,
   windGusts: number,
-  weatherCode: number
+  weatherCode: number,
+  cloudCover = 0,
+  isDay = true
 ): { condition: string; impactPct: string } {
   if (THUNDERSTORM_CODES.has(weatherCode)) {
     return { condition: "Thunderstorm Warning", impactPct: "-35%" };
@@ -405,6 +407,12 @@ function deriveConditionAndImpact(
   if (windGusts >= 45) {
     return { condition: "Strong Crosswinds", impactPct: "-12%" };
   }
+  if (FOG_CODES.has(weatherCode)) {
+    return { condition: "Foggy / Low Visibility", impactPct: "-12%" };
+  }
+  if (RAIN_CODES.has(weatherCode) || rain > 0.05) {
+    return { condition: "Light Rain / Drizzle", impactPct: "-10%" };
+  }
   if (temp > 37) {
     return { condition: "Extreme Heatwave (>37°C)", impactPct: "-15%" };
   }
@@ -412,9 +420,25 @@ function deriveConditionAndImpact(
     return { condition: "Hot & Clear Sky", impactPct: "+32%" };
   }
   if (temp < 10) {
-    return { condition: "Chilly & Dry", impactPct: "-5%" };
+    return cloudCover >= 80 || weatherCode === 3
+      ? { condition: "Chilly & Overcast", impactPct: "-8%" }
+      : { condition: "Chilly & Dry", impactPct: "-5%" };
   }
-  return { condition: "Sunny & Excellent", impactPct: "+24%" };
+  if (windGusts >= 35) {
+    return cloudCover >= 80 || weatherCode === 3
+      ? { condition: "Breezy & Overcast", impactPct: "-6%" }
+      : { condition: "Breezy", impactPct: "-4%" };
+  }
+  if (cloudCover >= 85 || weatherCode === 3) {
+    return { condition: "Overcast", impactPct: "+6%" };
+  }
+  if (cloudCover >= 45 || weatherCode === 2) {
+    return { condition: "Partly Cloudy", impactPct: "+16%" };
+  }
+  if (!isDay) {
+    return { condition: "Clear Night", impactPct: "+10%" };
+  }
+  return { condition: "Sunny & Clear", impactPct: "+24%" };
 }
 
 /**
@@ -488,7 +512,14 @@ export function parseOpenMeteoResponse(
     isDay,
   });
 
-  const { condition, impactPct } = deriveConditionAndImpact(temp, rain, windGusts, weatherCode);
+  const { condition, impactPct } = deriveConditionAndImpact(
+    temp,
+    rain,
+    windGusts,
+    weatherCode,
+    cloudCover,
+    isDay
+  );
   const bestRideWindow = computeBestRideWindow(hourly);
   const gearTips = computeCyclistGearTips(
     {
@@ -622,7 +653,7 @@ export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): B
     cloudCover: 30,
     weatherCode: 2,
     isDay,
-    condition: "Partly Cloudy",
+    condition: "Offline Seasonal Estimate",
     impactPct: "+22%",
     rideabilityScore,
     rideabilityTier,

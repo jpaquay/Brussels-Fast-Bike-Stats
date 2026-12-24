@@ -27,7 +27,7 @@ import ReactMarkdown from 'react-markdown';
 import { RideabilityCard } from './components/RideabilityCard';
 import { EcoImpactTicker } from './components/EcoImpactTicker';
 import { COUNTER_PHOTOS } from './data/counterPhotos';
-import { getStationById, SHORT_STATION_LABELS, VALID_COUNTERS } from './data/stations';
+import { getStationById, SHORT_STATION_LABELS, STATIONS, VALID_COUNTERS } from './data/stations';
 import { computeCorridorIntelligence } from './services/corridorIntelligence';
 import type { BrusselsWeatherReport } from './services/weatherEngine';
 import { useI18n } from './i18n/useI18n';
@@ -185,7 +185,9 @@ export default function App() {
   const [chatMode, setChatMode] = useState<'chat' | 'image' | 'map'>('chat');
   const [isLoading, setIsLoading] = useState(false);
   const [bikeData, setBikeData] = useState<any>(null);
+  const [isBikeLoading, setIsBikeLoading] = useState<boolean>(true);
   const [bikeDataSource, setBikeDataSource] = useState<string>('live');
+  const [bikeObservedAt, setBikeObservedAt] = useState<string | null>(null);
   const [devicesList, setDevicesList] = useState<any[]>([]);
 
   // Real Brussels Live Weather State
@@ -346,12 +348,22 @@ export default function App() {
         setBikeDataSource('fallback');
       }
       const data = await res.json();
-      if (data?.data) {
+      if (data?.data && typeof data.data === 'object') {
         setBikeData(data.data);
+        const requestDate = typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
+        let latestCntTime: string | null = null;
+        for (const entry of Object.values(data.data) as Array<{ cnt_time?: string }>) {
+          if (entry?.cnt_time && (!latestCntTime || entry.cnt_time > latestCntTime)) {
+            latestCntTime = entry.cnt_time;
+          }
+        }
+        setBikeObservedAt(requestDate || latestCntTime);
       }
     } catch (err) {
       console.error('Failed to fetch bike data', err);
       setBikeDataSource('fallback');
+    } finally {
+      setIsBikeLoading(false);
     }
   }, []);
 
@@ -612,7 +624,7 @@ export default function App() {
   // Corridor & Ecological Impact Intelligence (memoized client-side rollup)
   const corridorReport = useMemo(() => computeCorridorIntelligence(bikeData), [bikeData]);
 
-  // Dashboard reconciled totals (shared between Hero & ShareSnapshotModal)
+  // Dashboard reconciled totals (single source of truth shared between Hero, EcoImpactTicker & ShareSnapshotModal)
   const dashboardMetrics = useMemo(() => {
     const REFERENCE_2026_MONTHS = [
       750000, 790000, 1195000, 1200000, 1165000, 1415000, 1110000, 1105000, 1410000, 1290000,
@@ -625,53 +637,69 @@ export default function App() {
       Date.UTC(nowUtc.getUTCFullYear(), curMonthIdx + 1, 0),
     ).getUTCDate();
 
-    let liveTodaySum = 0;
-    let liveHourSum = 0;
-    if (bikeData && typeof bikeData === 'object') {
-      for (const k of Object.keys(bikeData)) {
-        liveTodaySum += bikeData[k]?.day_cnt || 0;
-        liveHourSum += bikeData[k]?.hour_cnt || 0;
-      }
-    }
+    const hasLiveBikeData = Boolean(bikeData && typeof bikeData === 'object' && Object.keys(bikeData).length > 0);
+    const liveTodaySum = hasLiveBikeData ? corridorReport.networkTotals.dayCount : 0;
+    const liveHourSum = hasLiveBikeData ? corridorReport.networkTotals.hourCount : 0;
 
     const dailyPace = Math.round(REFERENCE_2026_MONTHS[curMonthIdx] / daysInCurMonth);
     const completedDaysInMonth = Math.max(0, curDay - 1);
-    const hourOfDayUtc = nowUtc.getUTCHours() + nowUtc.getUTCMinutes() / 60;
-    const intradayFallback = Math.round(
-      dailyPace * Math.min(1, Math.max(0.15, hourOfDayUtc / 22)),
-    );
-    const effectiveTodayCount = liveTodaySum > 0 ? liveTodaySum : intradayFallback;
-    const effectiveHourCount = liveHourSum > 0 ? liveHourSum : Math.round(effectiveTodayCount / 11);
-
     const completedMonthsSum = REFERENCE_2026_MONTHS.slice(0, curMonthIdx).reduce(
       (a, b) => a + b,
       0,
     );
     const reconciledYtdTotal =
-      completedMonthsSum + completedDaysInMonth * dailyPace + effectiveTodayCount;
+      completedMonthsSum + completedDaysInMonth * dailyPace + liveTodaySum;
 
+    const selectedEntry = selectedCounterId ? bikeData?.[selectedCounterId] : null;
     const heroDisplayNumber = selectedCounterId
-      ? bikeData?.[selectedCounterId]?.year_cnt || 148520
-      : reconciledYtdTotal;
+      ? (typeof selectedEntry?.year_cnt === 'number' ? selectedEntry.year_cnt : null)
+      : hasLiveBikeData
+        ? reconciledYtdTotal
+        : null;
     const heroTodayNumber = selectedCounterId
-      ? bikeData?.[selectedCounterId]?.day_cnt || 4235
-      : effectiveTodayCount;
+      ? (typeof selectedEntry?.day_cnt === 'number' ? selectedEntry.day_cnt : null)
+      : hasLiveBikeData
+        ? liveTodaySum
+        : null;
     const heroHourNumber = selectedCounterId
-      ? bikeData?.[selectedCounterId]?.hour_cnt || 185
-      : effectiveHourCount;
+      ? (typeof selectedEntry?.hour_cnt === 'number' ? selectedEntry.hour_cnt : null)
+      : hasLiveBikeData
+        ? liveHourSum
+        : null;
 
     return {
+      hasLiveBikeData,
       curMonthIdx,
       curDay,
       dailyPace,
       reconciledYtdTotal,
-      effectiveTodayCount,
-      effectiveHourCount,
+      effectiveTodayCount: liveTodaySum,
+      effectiveHourCount: liveHourSum,
       heroDisplayNumber,
       heroTodayNumber,
       heroHourNumber,
     };
-  }, [bikeData, selectedCounterId]);
+  }, [bikeData, corridorReport, selectedCounterId]);
+
+  const topPodiumStations = useMemo(() => {
+    if (!dashboardMetrics.hasLiveBikeData) return [];
+    const stationMetaMap = new Map(STATIONS.map((s) => [s.id, s]));
+    const badges = [`🥇 ${t('rank1')}`, `🥈 ${t('rank2')}`, `🥉 ${t('rank3')}`];
+    return [...corridorReport.stations]
+      .filter((s) => s.liveDayCount > 0)
+      .sort((a, b) => b.liveDayCount - a.liveDayCount)
+      .slice(0, 3)
+      .map((s, idx) => {
+        const meta = stationMetaMap.get(s.stationId);
+        return {
+          cId: s.stationId,
+          name: meta ? `${meta.street}, ${meta.postalCode}` : s.shortLabel,
+          count: s.liveDayCount,
+          badge: badges[idx] || `#${idx + 1}`,
+          speed: `${(meta?.avgSpeedKmh ?? 18.5).toFixed(1)} km/h`,
+        };
+      });
+  }, [corridorReport.stations, dashboardMetrics.hasLiveBikeData, t]);
 
   const isDataStale =
     isOffline ||
@@ -1068,7 +1096,9 @@ export default function App() {
                           isDark ? 'text-white' : 'text-slate-900'
                         }`}
                       >
-                        {formatNumber(dashboardMetrics.heroDisplayNumber)}
+                        {dashboardMetrics.heroDisplayNumber !== null
+                          ? formatNumber(dashboardMetrics.heroDisplayNumber)
+                          : '—'}
                       </h1>
                       <div className="flex items-center gap-2 mt-2.5 flex-wrap tabular-nums">
                         <span
@@ -1086,17 +1116,36 @@ export default function App() {
                           {isStreaming ? t('liveStreamActive') : t('liveStreamOff')}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400">
-                          {t('todayLive', { count: formatNumber(dashboardMetrics.heroTodayNumber) })}
+                          {dashboardMetrics.heroTodayNumber !== null
+                            ? t('todayLive', { count: formatNumber(dashboardMetrics.heroTodayNumber) })
+                            : isBikeLoading
+                              ? t('ecoLoading')
+                              : t('todayUnavailable')}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                          {t('pastHour', { count: formatNumber(dashboardMetrics.heroHourNumber) })}
-                        </span>
+                        {dashboardMetrics.heroHourNumber !== null && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                            {t('pastHour', { count: formatNumber(dashboardMetrics.heroHourNumber) })}
+                          </span>
+                        )}
                         <span
                           className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
                         >
                           {t('fullYearProj')} <strong className="tabular-nums">13.51M</strong> {t('yoyGrowth')}
                         </span>
                       </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                        {t('heroProvenance', {
+                          source:
+                            bikeDataSource === 'stale-cache'
+                              ? t('sourceStale')
+                              : bikeDataSource === 'cache'
+                                ? t('sourceCache')
+                                : bikeDataSource === 'fallback'
+                                  ? t('sourceFallback')
+                                  : t('sourceLive'),
+                          time: bikeObservedAt || '—',
+                        })}
+                      </p>
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1204,10 +1253,12 @@ export default function App() {
                               {t('heroLeadingCorridor')}
                             </p>
                             <p className="text-xs sm:text-sm font-black mt-1 truncate">
-                              {leadingName}
+                              {dashboardMetrics.hasLiveBikeData ? leadingName : '—'}
                             </p>
                             <p className="text-[11px] font-bold text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
-                              {formatNumber(leadingCorridor?.totalDayCount ?? 0)} {t('bikesUnit')}
+                              {dashboardMetrics.hasLiveBikeData
+                                ? `${formatNumber(leadingCorridor?.totalDayCount ?? 0)} ${t('bikesUnit')}`
+                                : '—'}
                             </p>
                           </div>
 
@@ -1220,10 +1271,12 @@ export default function App() {
                               {t('heroActiveNetwork')}
                             </p>
                             <p className="text-xs sm:text-sm font-black mt-1 tabular-nums">
-                              {t('analyticsStationsRatio', {
-                                active: corridorReport.networkTotals.activeStations,
-                                total: corridorReport.networkTotals.totalStations,
-                              })}
+                              {dashboardMetrics.hasLiveBikeData
+                                ? t('analyticsStationsRatio', {
+                                    active: corridorReport.networkTotals.activeStations,
+                                    total: corridorReport.networkTotals.totalStations,
+                                  })
+                                : '—'}
                             </p>
                             <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
                               {formatNumber(dashboardMetrics.dailyPace)} {t('analyticsPerDayUnit')}
@@ -1284,6 +1337,10 @@ export default function App() {
               <EcoImpactTicker
                 report={corridorReport}
                 isDark={isDark}
+                isLoading={isBikeLoading}
+                hasLiveData={dashboardMetrics.hasLiveBikeData}
+                dataSource={bikeDataSource}
+                observedAt={bikeObservedAt}
                 onSelectStation={(stationId) => handleSelectCounter(stationId, undefined, 'eco_ticker')}
                 onOpenShare={openShareModal}
               />
@@ -1309,83 +1366,60 @@ export default function App() {
                   </a>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {[
-                    {
-                      cId: 'CB1142',
-                      name: 'Rue de la Loi, 1000',
-                      count: bikeData?.['CB1142']?.day_cnt ?? 5210,
-                      badge: `🥇 ${t('rank1')}`,
-                      speed: '19.2 km/h',
-                    },
-                    {
-                      cId: 'CB1101',
-                      name: 'Avenue des Arts, 1000',
-                      count: bikeData?.['CB1101']?.day_cnt ?? 4890,
-                      badge: `🥈 ${t('rank2')}`,
-                      speed: '18.4 km/h',
-                    },
-                    {
-                      cId: 'CJM90',
-                      name: 'Quai Charbonnages, 1080',
-                      count: bikeData?.['CJM90']?.day_cnt ?? 4780,
-                      badge: `🥉 ${t('rank3')}`,
-                      speed: '18.6 km/h',
-                    },
-                  ].map((item) => {
-                    const pInfo = COUNTER_PHOTOS[item.cId];
-                    return (
-                      <div
-                        key={item.cId}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${item.cId} ${item.name}`}
-                        onClick={() => handleSelectCounter(item.cId, undefined, 'leaderboard')}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleSelectCounter(item.cId, undefined, 'leaderboard');
-                          }
-                        }}
-                        className={`rounded-2xl overflow-hidden border cursor-pointer group transition-all ${
-                          isDark
-                            ? 'border-white/10 bg-white/5 hover:border-emerald-500'
-                            : 'border-slate-200 bg-slate-50 hover:border-emerald-500 shadow-sm'
-                        }`}
-                      >
-                        <div className="h-28 w-full relative overflow-hidden bg-slate-800">
-                          <img
-                            src={pInfo?.photo || `/images/counters/${item.cId}.webp`}
-                            alt={item.cId}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                            onError={(e: any) => {
-                              e.target.src = `/images/counters/${item.cId}.jpg`;
-                            }}
-                          />
-                          <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-amber-400">
-                            {item.badge}
+                {topPodiumStations.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    {topPodiumStations.map((item) => {
+                      const pInfo = COUNTER_PHOTOS[item.cId];
+                      return (
+                        <button
+                          key={item.cId}
+                          type="button"
+                          aria-label={`${item.cId} ${item.name}`}
+                          onClick={() => handleSelectCounter(item.cId, undefined, 'leaderboard')}
+                          className={`text-left rounded-2xl overflow-hidden border cursor-pointer group transition-all ${
+                            isDark
+                              ? 'border-white/10 bg-white/5 hover:border-emerald-500'
+                              : 'border-slate-200 bg-slate-50 hover:border-emerald-500 shadow-sm'
+                          }`}
+                        >
+                          <div className="h-28 w-full relative overflow-hidden bg-slate-800">
+                            <img
+                              src={pInfo?.photo || `/images/counters/${item.cId}.webp`}
+                              alt={t('stationAltSuffix', { label: `${item.cId} — ${item.name}` })}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              onError={(e: any) => {
+                                e.target.src = `/images/counters/${item.cId}.jpg`;
+                              }}
+                            />
+                            <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-amber-400">
+                              {item.badge}
+                            </div>
                           </div>
-                        </div>
-                        <div className="p-3.5">
-                          <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
-                            {item.cId}
-                          </span>
-                          <h4 className="text-xs font-bold truncate">{item.name}</h4>
-                          <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-500/20">
-                            <span className="text-sm font-black text-blue-600 dark:text-blue-500 tabular-nums">
-                              {formatNumber(item.count)} {t('bikesUnit')}
+                          <div className="p-3.5">
+                            <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
+                              {item.cId}
                             </span>
-                            <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
-                              <Gauge size={10} /> {item.speed}
-                            </span>
+                            <h4 className="text-xs font-bold truncate">{item.name}</h4>
+                            <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-500/20">
+                              <span className="text-sm font-black text-blue-600 dark:text-blue-500 tabular-nums">
+                                {formatNumber(item.count)} {t('bikesUnit')}
+                              </span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
+                                <Gauge size={10} /> {item.speed}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isBikeLoading ? t('ecoLoading') : t('ecoUnavailable')}
+                  </p>
+                )}
               </div>
 
               {/* ROW 4: STATION GRID */}
@@ -1411,19 +1445,9 @@ export default function App() {
                       : t('cityBrussels');
 
                     return (
-                      <div
+                      <article
                         key={cId}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={shortLabel}
-                        onClick={() => handleSelectCounter(cId, dev, 'station_grid')}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleSelectCounter(cId, dev, 'station_grid');
-                          }
-                        }}
-                        className={`rounded-2xl border overflow-hidden cursor-pointer group transition-all ${
+                        className={`rounded-2xl border overflow-hidden group transition-all flex flex-col ${
                           isSel
                             ? 'border-emerald-500 bg-emerald-500/10'
                             : isComparing
@@ -1433,58 +1457,63 @@ export default function App() {
                                 : 'border-slate-200 bg-slate-50 hover:border-emerald-500/50 shadow-sm'
                         }`}
                       >
-                        <div className="h-28 w-full relative overflow-hidden bg-slate-800">
-                          <img
-                            src={pInfo?.photo || `/images/counters/${cId}.webp`}
-                            alt={cId}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                            onError={(e: any) => {
-                              e.target.src = `/images/counters/${cId}.jpg`;
-                            }}
-                          />
-                          <div className="absolute top-2 right-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-white">
-                            {districtLabel}
+                        <button
+                          type="button"
+                          aria-label={shortLabel}
+                          onClick={() => handleSelectCounter(cId, dev, 'station_grid')}
+                          className="text-left w-full cursor-pointer flex-1 flex flex-col"
+                        >
+                          <div className="h-28 w-full relative overflow-hidden bg-slate-800">
+                            <img
+                              src={pInfo?.photo || `/images/counters/${cId}.webp`}
+                              alt={t('stationAltSuffix', { label: shortLabel })}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                              onError={(e: any) => {
+                                e.target.src = `/images/counters/${cId}.jpg`;
+                              }}
+                            />
+                            <div className="absolute top-2 right-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-white">
+                              {districtLabel}
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="p-3">
-                          <div className="flex justify-between items-center gap-2">
-                            <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
-                              {cId}
-                            </span>
-                            <div className="flex items-center gap-1.5">
+                          <div className="p-3 pb-2 flex-1">
+                            <div className="flex justify-between items-center gap-2">
+                              <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
+                                {cId}
+                              </span>
                               {dayCnt !== undefined && (
                                 <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded tabular-nums">
                                   {t('todayCount', { count: formatNumber(dayCnt) })}
                                 </span>
                               )}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleCompareCounter(cId);
-                                }}
-                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors cursor-pointer ${
-                                  isComparing
-                                    ? 'bg-blue-600 text-white border-blue-500'
-                                    : isDark
-                                      ? 'bg-white/5 text-slate-300 border-white/15 hover:border-blue-400'
-                                      : 'bg-white text-slate-600 border-slate-200 hover:border-blue-500'
-                                }`}
-                                title={t('compareLabel')}
-                              >
-                                {t('compareLabel')}
-                              </button>
                             </div>
+                            <h4 className="text-xs font-bold mt-0.5 truncate">{shortLabel}</h4>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
+                              <MapPin size={10} className="text-emerald-500" /> {t('inspectHistory')}
+                            </p>
                           </div>
-                          <h4 className="text-xs font-bold mt-0.5 truncate">{shortLabel}</h4>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                            <MapPin size={10} className="text-emerald-500" /> {t('inspectHistory')}
-                          </p>
+                        </button>
+
+                        <div className="px-3 pb-3 pt-1 flex justify-end border-t border-slate-500/10">
+                          <button
+                            type="button"
+                            onClick={() => handleCompareCounter(cId)}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                              isComparing
+                                ? 'bg-blue-600 text-white border-blue-500'
+                                : isDark
+                                  ? 'bg-white/5 text-slate-300 border-white/15 hover:border-blue-400'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-blue-500'
+                            }`}
+                            title={t('compareLabel')}
+                          >
+                            {t('compareLabel')}
+                          </button>
                         </div>
-                      </div>
+                      </article>
                     );
                   })}
                 </div>
