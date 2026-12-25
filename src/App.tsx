@@ -77,6 +77,39 @@ const MARKDOWN_COMPONENTS = {
   },
 };
 
+const FB_SWR_TTL_MS = 6 * 60 * 60 * 1000;
+const FB_SWR_WEATHER_KEY = 'fb_swr_weather_v1';
+const FB_SWR_BIKES_KEY = 'fb_swr_bikes_v1';
+
+function readSwrCache<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; payload?: T };
+    if (
+      parsed &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt <= FB_SWR_TTL_MS &&
+      parsed.payload !== undefined
+    ) {
+      return parsed.payload;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSwrCache<T>(key: string, payload: T): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), payload }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 function TabSkeleton({ isDark }: { isDark: boolean }) {
   const blockClass = isDark ? 'bg-white/10' : 'bg-slate-200';
   return (
@@ -183,16 +216,31 @@ export default function App() {
   >([]);
   const [chatInput, setChatInput] = useState('');
   const [chatMode, setChatMode] = useState<'chat' | 'image' | 'map'>('chat');
+  const initialCachedBikes = useMemo(
+    () => readSwrCache<{ data: any; observedAt: string | null }>(FB_SWR_BIKES_KEY),
+    [],
+  );
+  const initialCachedWeather = useMemo(
+    () => readSwrCache<BrusselsWeatherReport>(FB_SWR_WEATHER_KEY),
+    [],
+  );
+
   const [isLoading, setIsLoading] = useState(false);
-  const [bikeData, setBikeData] = useState<any>(null);
-  const [isBikeLoading, setIsBikeLoading] = useState<boolean>(true);
-  const [bikeDataSource, setBikeDataSource] = useState<string>('live');
-  const [bikeObservedAt, setBikeObservedAt] = useState<string | null>(null);
+  const [bikeData, setBikeData] = useState<any>(() => initialCachedBikes?.data ?? null);
+  const [isBikeLoading, setIsBikeLoading] = useState<boolean>(() => !initialCachedBikes?.data);
+  const [bikeDataSource, setBikeDataSource] = useState<string>(() =>
+    initialCachedBikes?.data ? 'cache' : 'live',
+  );
+  const [bikeObservedAt, setBikeObservedAt] = useState<string | null>(
+    () => initialCachedBikes?.observedAt ?? null,
+  );
   const [devicesList, setDevicesList] = useState<any[]>([]);
 
   // Real Brussels Live Weather State
-  const [realWeather, setRealWeather] = useState<BrusselsWeatherReport | null>(null);
-  const [isWeatherLoading, setIsWeatherLoading] = useState<boolean>(true);
+  const [realWeather, setRealWeather] = useState<BrusselsWeatherReport | null>(
+    () => initialCachedWeather,
+  );
+  const [isWeatherLoading, setIsWeatherLoading] = useState<boolean>(() => !initialCachedWeather);
 
   // Offline / stale telemetry tracking
   const [isOffline, setIsOffline] = useState<boolean>(() =>
@@ -344,6 +392,9 @@ export default function App() {
       const res = await fetch('/api/weather');
       const data: BrusselsWeatherReport = await res.json();
       setRealWeather(data);
+      if (data && typeof data.temperature === 'number') {
+        writeSwrCache(FB_SWR_WEATHER_KEY, data);
+      }
     } catch (err) {
       console.error('Failed to fetch Brussels weather', err);
     } finally {
@@ -380,7 +431,9 @@ export default function App() {
             latestCntTime = entry.cnt_time;
           }
         }
-        setBikeObservedAt(requestDate || latestCntTime);
+        const observed = requestDate || latestCntTime;
+        setBikeObservedAt(observed);
+        writeSwrCache(FB_SWR_BIKES_KEY, { data: data.data, observedAt: observed });
       }
     } catch (err) {
       console.error('Failed to fetch bike data', err);
@@ -1444,9 +1497,15 @@ export default function App() {
                       );
                     })}
                   </div>
+                ) : isBikeLoading ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 animate-pulse" aria-label={t('ecoLoading')}>
+                    <div className="h-44 rounded-2xl bg-slate-500/15" />
+                    <div className="h-44 rounded-2xl bg-slate-500/15" />
+                    <div className="h-44 rounded-2xl bg-slate-500/15" />
+                  </div>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {isBikeLoading ? t('ecoLoading') : t('ecoUnavailable')}
+                    {t('ecoUnavailable')}
                   </p>
                 )}
               </div>

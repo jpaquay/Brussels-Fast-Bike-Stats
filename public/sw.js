@@ -7,8 +7,8 @@
  * - Cache-first with network fallback for static assets (/assets/*, /images/*, icons, manifest).
  */
 
-const STATIC_CACHE = 'fb-bxl-static-v2';
-const API_CACHE = 'fb-bxl-api-v2';
+const STATIC_CACHE = 'fb-bxl-static-v3';
+const API_CACHE = 'fb-bxl-api-v3';
 const CACHE_ALLOWLIST = [STATIC_CACHE, API_CACHE];
 
 const PRECACHE_ASSETS = [

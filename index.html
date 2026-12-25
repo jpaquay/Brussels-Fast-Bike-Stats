@@ -32,9 +32,35 @@
     <meta name="twitter:image" content="https://fb.netdev.be/images/fire_bike_logo.png" />
     <!-- NetDev Unified Analytics & Consent Mode v2 (G-4XW5WFHVZT / G-VMWPB248HQ) -->
     <script src="/nd-analytics.js" defer></script>
+    <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="fb-boot-shell" role="status" aria-live="polite" aria-label="Syncing Brussels Fast Bike Stats">
+        <header class="fb-boot-header">
+          <div>
+            <h1 class="fb-boot-title">Brussels Fast Bike Stats</h1>
+            <p class="fb-boot-sub">18 Brussels Mobility bicycle counters · Open-Meteo weather correlation</p>
+          </div>
+          <span class="fb-boot-pill">Brussels · Live Telemetry</span>
+        </header>
+        <div class="fb-boot-grid">
+          <section class="fb-boot-card" aria-label="Brussels Cycling Counter Telemetry">
+            <span class="fb-boot-kicker">Brussels Mobility Feed</span>
+            <div class="fb-boot-bar lg" aria-hidden="true"></div>
+            <div class="fb-boot-bar md" aria-hidden="true"></div>
+            <div class="fb-boot-bar sm" aria-hidden="true"></div>
+            <p class="fb-boot-note">Syncing live 15-minute Brussels counter feed…</p>
+          </section>
+          <section class="fb-boot-card" aria-label="Brussels Cycling Weather Score">
+            <span class="fb-boot-kicker">Rideability Index</span>
+            <div class="fb-boot-bar lg" aria-hidden="true"></div>
+            <div class="fb-boot-bar md" aria-hidden="true"></div>
+            <p class="fb-boot-note">Syncing Open-Meteo Brussels conditions…</p>
+          </section>
+        </div>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

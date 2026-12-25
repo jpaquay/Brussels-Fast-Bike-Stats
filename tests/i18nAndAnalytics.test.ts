@@ -466,11 +466,11 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
     assert.deepEqual(pageViews, ['/dashboard', '/map', '/stats']);
   });
 
-  it('verifies public/sw.js v2 cache bump & bypass patterns and dead public/gtag-init.js removal', () => {
+  it('verifies public/sw.js v3 cache bump & bypass patterns and dead public/gtag-init.js removal', () => {
     assert.equal(fs.existsSync(deadGtagPath), false, 'public/gtag-init.js must be removed');
     const swSource = fs.readFileSync(swPath, 'utf8');
-    assert.match(swSource, /fb-bxl-static-v2/);
-    assert.match(swSource, /fb-bxl-api-v2/);
+    assert.match(swSource, /fb-bxl-static-v3/);
+    assert.match(swSource, /fb-bxl-api-v3/);
     assert.match(swSource, /nd-analytics\\\.js/);
     assert.match(swSource, /sw\\\.js/);
   });
