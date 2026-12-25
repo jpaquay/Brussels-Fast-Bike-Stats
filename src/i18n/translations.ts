@@ -277,6 +277,7 @@ const EN_TRANSLATIONS = {
   heroTargetProgress: '2026 Season Target (13.51M)',
   heroLeadingCorridor: 'Leading Corridor Today',
   heroActiveNetwork: 'Active Network',
+  heroYtdDailyAvg: '2026 YTD avg: {count}/day',
 
   // RideabilityCard
   cityBrussels: 'Brussels',
@@ -710,6 +711,7 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   heroTargetProgress: 'Objectif saison 2026 (13,51M)',
   heroLeadingCorridor: 'Corridor en tête',
   heroActiveNetwork: 'Réseau actif',
+  heroYtdDailyAvg: 'Moy. YTD 2026 : {count}/j',
 
   // RideabilityCard
   cityBrussels: 'Bruxelles',
@@ -1141,6 +1143,7 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   heroTargetProgress: 'Seizoensdoel 2026 (13,51M)',
   heroLeadingCorridor: 'Drukste corridor vandaag',
   heroActiveNetwork: 'Actief netwerk',
+  heroYtdDailyAvg: 'YTD-gem. 2026: {count}/dag',
 
   // RideabilityCard
   cityBrussels: 'Brussel',

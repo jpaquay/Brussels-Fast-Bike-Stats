@@ -569,7 +569,7 @@ export function MapTab({
                   aria-label={t('mapPrimaryMonthAria')}
                   value={primaryMonth}
                   onChange={(e) => setPrimaryMonth(e.target.value)}
-                  className={`px-2 py-0.5 rounded-md text-xs font-bold outline-none border ${
+                  className={`px-2 py-0.5 rounded-md text-xs font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 border ${
                     isDark
                       ? 'bg-black/80 border-white/10 text-white'
                       : 'bg-white border-slate-300 text-slate-900'
@@ -591,7 +591,7 @@ export function MapTab({
                   aria-label={t('mapCompareMonthAria')}
                   value={compareMonth}
                   onChange={(e) => setCompareMonth(e.target.value)}
-                  className={`px-2 py-0.5 rounded-md text-xs font-bold outline-none border ${
+                  className={`px-2 py-0.5 rounded-md text-xs font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 border ${
                     isDark
                       ? 'bg-black/80 border-white/10 text-white'
                       : 'bg-white border-slate-300 text-slate-900'
@@ -666,7 +666,7 @@ export function MapTab({
               onChange={(e) => handleSearchChange(e.target.value)}
               placeholder={t('mapSearchPlaceholder')}
               aria-label={t('mapSearchAria')}
-              className={`w-full pl-9 pr-8 py-1.5 rounded-xl text-xs border outline-none transition-all ${
+              className={`w-full pl-9 pr-8 py-1.5 rounded-xl text-xs border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
                 isDark
                   ? 'bg-black/50 border-white/10 text-white placeholder:text-slate-500 focus:border-emerald-500/60'
                   : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-emerald-500'

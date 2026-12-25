@@ -1320,7 +1320,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     filter_value: nextId,
                   });
                 }}
-                className={`px-3 py-1.5 text-xs font-bold rounded-xl outline-none cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-400' : 'bg-slate-100 border-slate-300 text-emerald-700'}`}
+                className={`px-3 py-1.5 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-400' : 'bg-slate-100 border-slate-300 text-emerald-700'}`}
               >
                 {Object.keys(SHORT_STATION_NAMES).map(cId => (
                   <option key={cId} value={cId}>{SHORT_STATION_NAMES[cId]}</option>

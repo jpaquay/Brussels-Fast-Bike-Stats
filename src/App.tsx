@@ -835,7 +835,7 @@ export default function App() {
               aria-label={t('allCounters', { count: activeDevices.length })}
               value={selectedCounterId}
               onChange={(e) => handleSelectCounter(e.target.value, undefined, 'header_select')}
-              className={`px-3 py-1 text-xs font-bold rounded-xl outline-none cursor-pointer border transition-all max-w-[240px] ${
+              className={`px-3 py-1 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border transition-all max-w-[240px] ${
                 isDark
                   ? 'bg-black/80 border-white/20 text-emerald-400 hover:border-emerald-500'
                   : 'bg-slate-100 border-slate-300 text-emerald-700 hover:border-emerald-500'
@@ -1211,7 +1211,7 @@ export default function App() {
                       aria-label={t('allCounters', { count: activeDevices.length })}
                       value={selectedCounterId}
                       onChange={(e) => handleSelectCounter(e.target.value, undefined, 'mobile_select')}
-                      className={`w-full px-3 py-2 text-xs font-bold rounded-xl outline-none border ${
+                      className={`w-full px-3 py-2 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 border ${
                         isDark
                           ? 'bg-black/60 border-white/20 text-emerald-400'
                           : 'bg-slate-100 border-slate-300 text-emerald-700'
@@ -1308,7 +1308,7 @@ export default function App() {
                                 : '—'}
                             </p>
                             <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                              {formatNumber(dashboardMetrics.dailyPace)} {t('analyticsPerDayUnit')}
+                              {t('heroYtdDailyAvg', { count: formatNumber(dashboardMetrics.dailyPace) })}
                             </p>
                           </div>
                         </>
@@ -1830,7 +1830,7 @@ export default function App() {
                       ? t('gracqPlaceholderMap')
                       : t('gracqPlaceholderChat')
                 }
-                className={`flex-1 pl-4 pr-10 py-2.5 rounded-xl text-sm outline-none transition-all ${
+                className={`flex-1 pl-4 pr-10 py-2.5 rounded-xl text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
                   isDark
                     ? 'bg-white/5 focus:bg-white/10 text-white placeholder:text-slate-500'
                     : 'bg-white border border-slate-300 focus:border-blue-500 text-slate-900 placeholder:text-slate-400 shadow-sm'

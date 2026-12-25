@@ -364,7 +364,7 @@ export function CounterDetails({
                     onChange={(e) => {
                       if (onSelectCounter) onSelectCounter(e.target.value);
                     }}
-                    className={`px-3 py-1 text-sm font-black rounded-xl outline-none cursor-pointer border transition-all max-w-full ${
+                    className={`px-3 py-1 text-sm font-black rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border transition-all max-w-full ${
                       isDark
                         ? 'bg-black/90 border-emerald-500/40 text-emerald-400 hover:border-emerald-400'
                         : 'bg-slate-50 border-emerald-500 text-emerald-800 hover:border-emerald-600'

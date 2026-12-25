@@ -165,6 +165,22 @@ describe('Trilingual i18n completeness, placeholder parity & localized domain he
     assert.equal(localizeMomentumForLang('nl', 'surge'), 'PIEK');
     assert.equal(localizeMomentumForLang('fr', 'quiet'), 'CALME');
     assert.equal(localizeMomentumForLang('nl', 'normal'), 'STABIEL');
+
+    // Hero Active Network daily pace must explicitly state YTD avg across EN/FR/NL
+    for (const lang of SUPPORTED_LANGS) {
+      assert.match(TRANSLATIONS[lang].heroYtdDailyAvg, /YTD/);
+      assert.match(TRANSLATIONS[lang].heroYtdDailyAvg, /\{count\}/);
+    }
+  });
+
+  it('enforces prefers-reduced-motion and keyboard focus-visible safeguards in index.css and App.tsx', () => {
+    const repoRoot = process.cwd();
+    const css = fs.readFileSync(path.join(repoRoot, 'src', 'index.css'), 'utf8');
+    const app = fs.readFileSync(path.join(repoRoot, 'src', 'App.tsx'), 'utf8');
+    assert.match(css, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
+    assert.match(css, /:focus-visible\s*\{/);
+    assert.match(app, /<MotionConfig\s+reducedMotion="user">/);
+    assert.match(app, /t\('heroYtdDailyAvg'/);
   });
 });
 

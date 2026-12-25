@@ -676,7 +676,7 @@ export function StationDuelModal({
                           action: 'select_station_a'
                         });
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
                         isDark
                           ? 'bg-black/70 border-emerald-500/40 text-emerald-300'
                           : 'bg-white border-emerald-400 text-emerald-900'
@@ -752,7 +752,7 @@ export function StationDuelModal({
                           action: 'select_station_b'
                         });
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border outline-none cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
                         isDark
                           ? 'bg-black/70 border-blue-500/40 text-blue-300'
                           : 'bg-white border-blue-400 text-blue-900'
