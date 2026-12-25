@@ -1,5 +1,5 @@
 /**
- * netdev.be Unified Estate Analytics Loader (nd-analytics.js v4.2 - Basic Consent Mode)
+ * netdev.be Unified Estate Analytics Loader (nd-analytics.js v4.3 - Basic Consent Mode + LCP-Safe Deferred Boot)
  * -----------------------------------------------------------------------------
  * Account : Netdev.be (5386301)
  * Property: "http://netdev.be - GA4" (properties/351416548)
@@ -10,6 +10,9 @@
  *   - Public *.netdev.be host allow-list only; suppresses *.web.app, *.firebaseapp.com, localhost.
  *   - Basic Consent Mode v2: Zero requests to Google until user clicks Accept
  *     (shared across all *.netdev.be subdomains via 180-day .netdev.be cookie).
+ *   - LCP-Safe Deferred Boot (v4.3): When previously granted, bootGtag() is deferred
+ *     until after `load` via requestIdleCallback (1500ms fallback) or immediately on
+ *     first user interaction / safeTrack / [data-nd-consent] click.
  *   - Self-Exclusion: visit ?nd_internal=1 once per browser to set 400-day internal flag.
  *   - DebugView: visit ?nd_debug=1 to enable GA4 DebugView mode.
  *   - DOM Safety: Built exclusively with document.createElement & textContent (zero innerHTML).
@@ -312,12 +315,32 @@
 
   var isInternal = getCookie(INTERNAL_COOKIE) === '1';
   var gtagLoaded = false;
+  var bootScheduled = false;
+  var idleTimerId = null;
+  var idleHandleId = null;
+  var interactionEvents = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
 
   window.dataLayer = window.dataLayer || [];
   function gtag() {
     window.dataLayer.push(arguments);
   }
   window.gtag = gtag;
+
+  function cleanupBootTriggers() {
+    if (idleTimerId !== null) {
+      clearTimeout(idleTimerId);
+      idleTimerId = null;
+    }
+    if (idleHandleId !== null && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(idleHandleId);
+      idleHandleId = null;
+    }
+    if (window.removeEventListener) {
+      for (var i = 0; i < interactionEvents.length; i++) {
+        window.removeEventListener(interactionEvents[i], onFirstInteraction, true);
+      }
+    }
+  }
 
   function buildBaseParams() {
     var p = {
@@ -342,6 +365,7 @@
   function bootGtag() {
     if (gtagLoaded) return;
     gtagLoaded = true;
+    cleanupBootTriggers();
 
     gtag('consent', 'default', {
       ad_storage: 'denied',
@@ -377,10 +401,53 @@
     (document.head || document.documentElement).appendChild(s);
   }
 
+  function onFirstInteraction() {
+    if (getCookie(CONSENT_COOKIE) !== 'granted') {
+      cleanupBootTriggers();
+      return;
+    }
+    bootGtag();
+  }
+
+  function scheduleIdleBootAfterLoad() {
+    if (gtagLoaded || getCookie(CONSENT_COOKIE) !== 'granted') return;
+    idleTimerId = setTimeout(function () {
+      if (getCookie(CONSENT_COOKIE) === 'granted') bootGtag();
+    }, 1500);
+    if (typeof window.requestIdleCallback === 'function') {
+      idleHandleId = window.requestIdleCallback(
+        function () {
+          if (getCookie(CONSENT_COOKIE) === 'granted') bootGtag();
+        },
+        { timeout: 1500 }
+      );
+    }
+  }
+
+  function scheduleBoot() {
+    if (gtagLoaded || bootScheduled || getCookie(CONSENT_COOKIE) !== 'granted') return;
+    bootScheduled = true;
+
+    if (window.addEventListener) {
+      for (var i = 0; i < interactionEvents.length; i++) {
+        window.addEventListener(interactionEvents[i], onFirstInteraction, { passive: true, capture: true, once: true });
+      }
+    }
+
+    if (document.readyState === 'complete') {
+      scheduleIdleBootAfterLoad();
+    } else if (window.addEventListener) {
+      window.addEventListener('load', scheduleIdleBootAfterLoad, { once: true });
+    } else {
+      scheduleIdleBootAfterLoad();
+    }
+  }
+
   function safeTrack(eventName, rawParams) {
-    if (!gtagLoaded || getCookie(CONSENT_COOKIE) !== 'granted') return;
+    if (getCookie(CONSENT_COOKIE) !== 'granted') return;
     var ename = cleanVal(eventName);
     if (!ALLOWED_EVENTS[ename]) return;
+    if (!gtagLoaded) bootGtag();
 
     var clean = buildBaseParams();
     if (rawParams && typeof rawParams === 'object') {
@@ -491,6 +558,7 @@
 
     declineBtn.addEventListener('click', function () {
       setCookie(CONSENT_COOKIE, 'denied', 180);
+      cleanupBootTriggers();
       if (gtagLoaded) {
         gtag('consent', 'update', { analytics_storage: 'denied' });
       }
@@ -519,7 +587,7 @@
   function initConsent() {
     var stored = getCookie(CONSENT_COOKIE);
     if (stored === 'granted') {
-      bootGtag();
+      scheduleBoot();
     } else if (stored !== 'denied') {
       if (document.body) {
         showBanner();
@@ -538,6 +606,7 @@
       var consentTrigger = target.closest('[data-nd-consent]');
       if (consentTrigger) {
         e.preventDefault();
+        cleanupBootTriggers();
         setCookie(CONSENT_COOKIE, 'denied', 180);
         if (gtagLoaded) {
           gtag('consent', 'update', { analytics_storage: 'denied' });

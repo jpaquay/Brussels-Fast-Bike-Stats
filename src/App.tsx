@@ -227,6 +227,29 @@ export default function App() {
   const [hasOpenedShareModal, setHasOpenedShareModal] = useState<boolean>(false);
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const privacyDialogRef = useRef<HTMLDialogElement>(null);
+
+  const openPrivacyDialog = useCallback(() => {
+    const dlg = privacyDialogRef.current;
+    if (!dlg) return;
+    if (!dlg.open) {
+      if (typeof dlg.showModal === 'function') {
+        dlg.showModal();
+      } else {
+        dlg.setAttribute('open', '');
+      }
+    }
+  }, []);
+
+  const closePrivacyDialog = useCallback(() => {
+    const dlg = privacyDialogRef.current;
+    if (!dlg) return;
+    if (typeof dlg.close === 'function') {
+      dlg.close();
+    } else {
+      dlg.removeAttribute('open');
+    }
+  }, []);
 
   const openShareModal = useCallback(() => {
     setHasOpenedShareModal(true);
@@ -2087,100 +2110,125 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Responsive Footer Bar */}
-      <footer
-        className={`border-t px-4 sm:px-8 py-2.5 md:py-0 md:h-12 grid grid-cols-1 md:grid-cols-12 gap-1.5 md:gap-0 items-center text-[10px] uppercase tracking-widest relative z-10 ${
+      {/* Accessible Native Privacy <dialog> */}
+      <dialog
+        ref={privacyDialogRef}
+        aria-labelledby="fb-privacy-dialog-title"
+        onClick={(e) => {
+          if (e.target === privacyDialogRef.current) {
+            closePrivacyDialog();
+          }
+        }}
+        className={`m-auto w-[calc(100%-2rem)] max-w-lg rounded-3xl border p-0 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-md ${
           isDark
-            ? 'border-white/5 text-slate-500 bg-[#070a0f]'
-            : 'border-slate-200 text-slate-500 bg-white/90'
+            ? 'bg-[#0f172a] border-white/20 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
-        {/* Left Aligned Section */}
-        <div className="md:col-span-3 flex gap-4 items-center justify-center md:justify-start">
-          <span>BBBC // bigbbc.firebaseapp.com</span>
-          <span className="text-emerald-600 dark:text-emerald-500 flex items-center gap-1.5 font-bold">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isStreaming ? 'bg-emerald-500 animate-pulse' : 'bg-slate-500'
+        <div className="p-6">
+          <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
+            <h3
+              id="fb-privacy-dialog-title"
+              className={`text-lg font-bold flex items-center gap-2 ${
+                isDark ? 'text-white' : 'text-slate-900'
               }`}
-            />
-            {isStreaming ? t('footerLive') : t('footerStreamOff')}
-          </span>
-        </div>
-
-        {/* Center Aligned Section */}
-        <div className="md:col-span-6 text-center font-bold">
-          <span className={isDark ? 'text-slate-300' : 'text-slate-700'}>
-            {t('footerBuiltBy')} ⚡
-            <a
-              href="https://web3.netdev.be/"
-              target="_self"
-              onClick={() => trackEvent('cta_click', { cta_id: 'footer_web3', tab_name: activeTab })}
-              className="text-amber-500 dark:text-amber-400 hover:underline font-bold"
             >
-              web3.netdev.be
-            </a>
-            ⚡
-          </span>
-        </div>
+              <Info size={18} className="text-emerald-500" /> {t('privacyTitle')}
+            </h3>
+            <button
+              type="button"
+              onClick={closePrivacyDialog}
+              aria-label={t('closeModal')}
+              className={`p-1 rounded-full cursor-pointer ${
+                isDark
+                  ? 'hover:bg-white/10 text-slate-400 hover:text-white'
+                  : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <X size={18} />
+            </button>
+          </div>
 
-        {/* Right Aligned Section */}
-        <div className="md:col-span-3 flex gap-3 items-center justify-center md:justify-end flex-wrap">
+          <div className={`py-4 space-y-2.5 text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+            <p>{t('privacyTelemetry')}</p>
+            <p>{t('privacyAi')}</p>
+            <p>{t('privacyStorage')}</p>
+            <p>{t('privacyAnalytics')}</p>
+          </div>
+
+          <div className="pt-4 border-t border-slate-500/20 flex justify-between items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                closePrivacyDialog();
+                setShowInfoModal(true);
+              }}
+              className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              {t('privacyDataSourcesLink')}
+            </button>
+            <button
+              type="button"
+              onClick={closePrivacyDialog}
+              className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-all cursor-pointer"
+            >
+              {t('closeModal')}
+            </button>
+          </div>
+        </div>
+      </dialog>
+
+      {/* Lean 4-Item OSS Footer */}
+      <footer
+        className={`border-t px-4 sm:px-8 py-2.5 md:py-0 md:h-12 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] relative z-10 ${
+          isDark
+            ? 'border-white/5 text-slate-400 bg-[#070a0f]'
+            : 'border-slate-200 text-slate-600 bg-white/90'
+        }`}
+      >
+        <a
+          href="https://github.com/jpaquay/Brussels-Fast-Bike-Stats"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-semibold hover:text-emerald-500 hover:underline transition-colors"
+        >
+          {t('footerGitHub')}
+        </a>
+        <span aria-hidden="true" className="opacity-40">·</span>
+        <span>
+          {t('footerMadeWith')}{' '}
           <a
-            href="/docs"
-            onClick={(e) => handleTabChange('docs', '/docs', e)}
-            className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-bold"
+            href="https://web3.netdev.be/"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => trackEvent('cta_click', { cta_id: 'footer_web3', tab_name: activeTab })}
+            className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
           >
-            <BookOpen size={12} /> {t('navDocs')}
+            web3.netdev.be
           </a>
-          <button
-            type="button"
-            onClick={() => {
-              trackEvent('cta_click', { cta_id: 'footer_info_modal', tab_name: activeTab });
-              setShowInfoModal(true);
-            }}
-            className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 cursor-pointer"
-          >
-            <Info size={12} /> {t('footerInfo')}
-          </button>
-          <button
-            type="button"
-            data-nd-consent="1"
-            onClick={() =>
-              trackEvent('cta_click', { cta_id: 'footer_cookie_prefs', tab_name: activeTab })
-            }
-            className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-          >
-            {t('footerCookiePrefs')}
-          </button>
-          <span className="text-slate-400 hidden sm:inline">|</span>
-          <span className={`font-bold hidden sm:inline ${isDark ? 'text-white' : 'text-slate-900'}`}>
-            {t('footerDeployedTo')}{' '}
-            <a
-              href="https://console.firebase.google.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() =>
-                trackEvent('cta_click', { cta_id: 'footer_firebase', tab_name: activeTab })
-              }
-              className="text-amber-600 dark:text-amber-400 hover:underline font-bold"
-            >
-              FIREBASE
-            </a>{' '}
-            {t('footerAnd')}{' '}
-            <a
-              href="https://console.cloud.google.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() =>
-                trackEvent('cta_click', { cta_id: 'footer_cloudrun', tab_name: activeTab })
-              }
-              className="text-blue-600 dark:text-blue-400 hover:underline font-bold"
-            >
-              CLOUD RUN
-            </a>
-          </span>
-        </div>
+        </span>
+        <span aria-hidden="true" className="opacity-40">·</span>
+        <button
+          type="button"
+          onClick={() => {
+            trackEvent('cta_click', { cta_id: 'footer_privacy_modal', tab_name: activeTab });
+            openPrivacyDialog();
+          }}
+          className="font-semibold hover:text-emerald-500 hover:underline transition-colors cursor-pointer"
+        >
+          {t('footerPrivacy')}
+        </button>
+        <span aria-hidden="true" className="opacity-40">·</span>
+        <button
+          type="button"
+          data-nd-consent="1"
+          onClick={() =>
+            trackEvent('cta_click', { cta_id: 'footer_cookie_prefs', tab_name: activeTab })
+          }
+          className="font-semibold hover:text-emerald-500 hover:underline transition-colors cursor-pointer"
+        >
+          {t('footerCookies')}
+        </button>
       </footer>
     </div>
     </MotionConfig>

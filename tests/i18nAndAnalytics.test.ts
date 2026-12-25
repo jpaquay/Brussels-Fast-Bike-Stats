@@ -456,4 +456,35 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
     assert.match(swSource, /nd-analytics\\\.js/);
     assert.match(swSource, /sw\\\.js/);
   });
+
+  it('verifies nd-analytics.js v4.3 LCP-safe deferred boot, RFC 9116 security.txt, and hardened firebase.json', () => {
+    const ndSource = fs.readFileSync(ndAnalyticsPath, 'utf8');
+    assert.match(ndSource, /scheduleBoot/);
+    assert.match(ndSource, /requestIdleCallback/);
+
+    const secTxt = fs.readFileSync(
+      path.join(repoRoot, 'public', '.well-known', 'security.txt'),
+      'utf8',
+    );
+    assert.match(secTxt, /Contact:\s*mailto:security@netdev\.be/);
+    assert.match(secTxt, /Canonical:\s*https:\/\/fb\.netdev\.be\/\.well-known\/security\.txt/);
+
+    const fbCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
+    const headerRules = fbCfg.hosting[0].headers as Array<{
+      source: string;
+      headers: Array<{ key: string; value: string }>;
+    }>;
+    const wildcardIdx = headerRules.findIndex((r) => r.source === '**');
+    const analyticsIdx = headerRules.findIndex((r) => r.source === '/nd-analytics.js');
+    const secIdx = headerRules.findIndex((r) => r.source === '/.well-known/security.txt');
+    assert.ok(wildcardIdx >= 0 && analyticsIdx > wildcardIdx, '/nd-analytics.js must follow **');
+    assert.ok(secIdx >= 0, '/.well-known/security.txt header rule must exist');
+
+    const wildcardHeaders = Object.fromEntries(
+      headerRules[wildcardIdx].headers.map((h) => [h.key, h.value]),
+    );
+    assert.equal(wildcardHeaders['Cross-Origin-Resource-Policy'], 'same-origin');
+    const scriptSrc = /script-src\s+([^;]+)/i.exec(wildcardHeaders['Content-Security-Policy'])?.[1] ?? '';
+    assert.ok(!scriptSrc.includes("'unsafe-inline'"), 'script-src must not allow unsafe-inline');
+  });
 });

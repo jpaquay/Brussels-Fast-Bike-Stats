@@ -384,6 +384,20 @@ const EN_TRANSLATIONS = {
   infoLabSub: 'Original project design by @benbaudart',
   footerLive: 'Live (10s)',
   footerStreamOff: 'Stream Off',
+  footerGitHub: 'GitHub',
+  footerMadeWith: 'Made with ❤️ by',
+  footerPrivacy: 'Privacy',
+  footerCookies: 'Cookies',
+  privacyTitle: 'Privacy & Open-Data Notice',
+  privacyTelemetry:
+    'Live counter readings and weather forecasts are fetched from Brussels Mobility Open Data and Open-Meteo without requiring an account or sign-in.',
+  privacyAi:
+    'Optional Gracq AI and Voice queries are proxied statelessly to Gemini via Cloud Run; no user accounts or conversation profiles are stored.',
+  privacyStorage:
+    'Only your selected interface language (fb-bxl-lang) is stored locally in your browser.',
+  privacyAnalytics:
+    'Optional privacy-first GA4 analytics (nd-analytics.js) runs with zero ads and zero cross-site tracking, and can be accepted or declined anytime via Cookies.',
+  privacyDataSourcesLink: 'Open Data Sources & API Links',
   footerBuiltBy: 'Built with ❤️ by the Agentic Platform Team at',
   footerCookiePrefs: 'Cookie Preferences',
   footerInfo: 'Info',
@@ -803,6 +817,20 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   infoLabSub: 'Conception originale par @benbaudart',
   footerLive: 'Direct (10s)',
   footerStreamOff: 'Flux arrêté',
+  footerGitHub: 'GitHub',
+  footerMadeWith: 'Conçu avec ❤️ par',
+  footerPrivacy: 'Confidentialité',
+  footerCookies: 'Cookies',
+  privacyTitle: 'Confidentialité & Open Data',
+  privacyTelemetry:
+    'Les comptages vélo et prévisions météo proviennent des sources ouvertes Bruxelles Mobilité et Open-Meteo sans compte ni authentification.',
+  privacyAi:
+    'Les requêtes optionnelles vers Gracq IA et Voix transitent sans état vers Gemini via Cloud Run ; aucun profil ni historique utilisateur n’est conservé.',
+  privacyStorage:
+    'Seule votre préférence de langue (fb-bxl-lang) est enregistrée localement dans votre navigateur.',
+  privacyAnalytics:
+    'La mesure d’audience optionnelle GA4 (nd-analytics.js) fonctionne sans publicité ni suivi inter-sites, et reste modifiable à tout moment via Cookies.',
+  privacyDataSourcesLink: 'Ouvrir Sources de données & API',
   footerBuiltBy: "Conçu avec ❤️ par l'équipe Agentic Platform chez",
   footerCookiePrefs: 'Préférences cookies',
   footerInfo: 'Infos',
@@ -1220,6 +1248,20 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   infoLabSub: 'Oorspronkelijk projectontwerp door @benbaudart',
   footerLive: 'Live (10s)',
   footerStreamOff: 'Stream uit',
+  footerGitHub: 'GitHub',
+  footerMadeWith: 'Gemaakt met ❤️ door',
+  footerPrivacy: 'Privacy',
+  footerCookies: 'Cookies',
+  privacyTitle: 'Privacy & Open Data',
+  privacyTelemetry:
+    'Live fietstellingen en weersvoorspellingen komen rechtstreeks van Brussel Mobiliteit Open Data en Open-Meteo zonder account of login.',
+  privacyAi:
+    'Optionele Gracq AI- en spraakvragen worden stateless via Cloud Run naar Gemini doorgestuurd; er worden geen gebruikersprofielen opgeslagen.',
+  privacyStorage:
+    'Alleen je gekozen taalvoorkeur (fb-bxl-lang) wordt lokaal in je browser bewaard.',
+  privacyAnalytics:
+    'Optionele privacyvriendelijke GA4-statistieken (nd-analytics.js) draaien zonder advertenties of cross-site tracking en kunnen altijd via Cookies worden beheerd.',
+  privacyDataSourcesLink: 'Open Gegevensbronnen & API-links',
   footerBuiltBy: 'Gebouwd met ❤️ door het Agentic Platform Team bij',
   footerCookiePrefs: 'Cookievoorkeuren',
   footerInfo: 'Info',
