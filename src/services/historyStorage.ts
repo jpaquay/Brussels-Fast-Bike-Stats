@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { Storage } from '@google-cloud/storage';
 import { STATION_DAILY_BASELINES, VALID_COUNTERS } from '../data/stations';
@@ -13,15 +14,26 @@ export { VALID_COUNTERS };
 
 const GCP_PROJECT_ID = process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || '';
 const BUCKET_NAME = process.env.GCS_HISTORY_BUCKET || (GCP_PROJECT_ID ? `${GCP_PROJECT_ID}-bike-history` : '');
-const CACHE_DIR = path.join(process.cwd(), 'data', 'history');
-const SNAPSHOT_DIR = path.join(process.cwd(), 'data', 'snapshots');
+const PREFERRED_CACHE_DIR = path.join(process.cwd(), 'data', 'history');
+const PREFERRED_SNAPSHOT_DIR = path.join(process.cwd(), 'data', 'snapshots');
 
-// Ensure local cache directories exist
-for (const dir of [CACHE_DIR, SNAPSHOT_DIR]) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+function resolveWritableDir(preferredDir: string, fallbackSubdir: string): string {
+  for (const candidate of [preferredDir, path.join(os.tmpdir(), 'bbbc-data', fallbackSubdir)]) {
+    try {
+      if (!fs.existsSync(candidate)) {
+        fs.mkdirSync(candidate, { recursive: true });
+      }
+      fs.accessSync(candidate, fs.constants.W_OK);
+      return candidate;
+    } catch {
+      // Read-only /app in distroless nonroot containers falls back to /tmp/bbbc-data
+    }
   }
+  return path.join(os.tmpdir(), 'bbbc-data', fallbackSubdir);
 }
+
+const CACHE_DIR = resolveWritableDir(PREFERRED_CACHE_DIR, 'history');
+const SNAPSHOT_DIR = resolveWritableDir(PREFERRED_SNAPSHOT_DIR, 'snapshots');
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -211,7 +223,11 @@ export async function getHistoricalCounts(
         if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
           const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
           const enriched = withHistoryFreshness(json.data, 'gcs', fetchedAt, featureID, startDate, endDate);
-          fs.writeFileSync(localPath, JSON.stringify(enriched), 'utf-8');
+          try {
+            fs.writeFileSync(localPath, JSON.stringify(enriched), 'utf-8');
+          } catch {
+            // Non-fatal if local cache directory is read-only
+          }
           return enriched;
         }
       }
