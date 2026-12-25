@@ -1,7 +1,6 @@
 import express from "express";
 import crypto from "crypto";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from "@google/genai";
 import { WebSocketServer } from "ws";
 import * as http from "http";
@@ -1100,8 +1099,9 @@ async function startStandaloneServer() {
   // Bind to 127.0.0.1 in local/test mode (mandatory-secure-web-skills) and 0.0.0.0 only in Cloud Run container runtime
   const LISTEN_HOST = process.env.HOST || (process.env.NODE_ENV === "production" || process.env.K_SERVICE ? "0.0.0.0" : "127.0.0.1");
 
-  // Vite middleware for development
+  // Vite middleware for development (lazy-loaded so pruned production containers do not require vite)
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
