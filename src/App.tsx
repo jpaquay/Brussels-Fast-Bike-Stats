@@ -2120,16 +2120,7 @@ export default function App() {
             >
               web3.netdev.be
             </a>
-            ⚡{' · '}
-            <a
-              href="https://web3.netdev.be/garage/"
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => trackEvent('cta_click', { cta_id: 'footer_garage', tab_name: activeTab })}
-              className="text-slate-400 hover:text-amber-500 dark:hover:text-amber-400 hover:underline font-semibold"
-            >
-              /net/dev Garage
-            </a>
+            ⚡
           </span>
         </div>
 
