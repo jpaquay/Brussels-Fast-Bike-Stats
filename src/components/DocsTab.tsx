@@ -102,30 +102,6 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     }
   }, []);
 
-  const swaggerThemeCss = isDark ? `
-    .swagger-ui { color: #f8fafc !important; }
-    .swagger-ui .info .title { color: #38bdf8 !important; }
-    .swagger-ui .info p, .swagger-ui .info li { color: #cbd5e1 !important; }
-    .swagger-ui .scheme-container { background: #0f172a !important; border: 1px solid rgba(255,255,255,0.1) !important; box-shadow: none !important; }
-    .swagger-ui .opblock { border-radius: 12px !important; }
-    .swagger-ui .opblock .opblock-summary-method { border-radius: 8px !important; font-weight: 800 !important; }
-    .swagger-ui select { background: #1e293b !important; color: #fff !important; border: 1px solid #334155 !important; }
-    .swagger-ui label { color: #cbd5e1 !important; }
-    .swagger-ui table thead tr th { color: #cbd5e1 !important; }
-    .swagger-ui .opblock-description-wrapper p { color: #cbd5e1 !important; }
-  ` : `
-    .swagger-ui { color: #0f172a !important; }
-    .swagger-ui .info .title { color: #0284c7 !important; }
-    .swagger-ui .info p, .swagger-ui .info li { color: #334155 !important; }
-    .swagger-ui .scheme-container { background: #f8fafc !important; border: 1px solid #cbd5e1 !important; box-shadow: none !important; }
-    .swagger-ui .opblock { border-radius: 12px !important; box-shadow: 0 1px 3px rgba(0,0,0,0.05) !important; }
-    .swagger-ui .opblock .opblock-summary-method { border-radius: 8px !important; font-weight: 800 !important; }
-    .swagger-ui select { background: #ffffff !important; color: #0f172a !important; border: 1px solid #cbd5e1 !important; }
-    .swagger-ui label { color: #1e293b !important; }
-    .swagger-ui table thead tr th { color: #1e293b !important; }
-    .swagger-ui .opblock-description-wrapper p { color: #334155 !important; }
-  `;
-
   const methodBadgeClass = (method: PlatformEndpointDoc['method']) => {
     if (method === 'WS') return 'bg-purple-500/20 text-purple-600 dark:text-purple-400 border-purple-500/30';
     if (method === 'POST') return 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30';
@@ -133,8 +109,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
   };
 
   return (
-    <div className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} min-h-0 overflow-y-auto custom-scrollbar`}>
-      <style>{swaggerThemeCss}</style>
+    <div className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} ${isDark ? 'swagger-theme-dark' : 'swagger-theme-light'} min-h-0 overflow-y-auto custom-scrollbar`}>
       <div className="flex justify-between items-center pb-4 border-b border-slate-500/20 mb-5 flex-wrap gap-3">
         <div>
           <h2 className="text-xl font-bold text-emerald-600 dark:text-emerald-400">{t('docsTitle')}</h2>

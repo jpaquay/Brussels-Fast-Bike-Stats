@@ -99,3 +99,28 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* DocsTab Swagger UI Theme Overrides (CSP style-src-elem safe; zero inline <style>) */
+.swagger-theme-dark .swagger-ui { color: #f8fafc !important; }
+.swagger-theme-dark .swagger-ui .info .title { color: #38bdf8 !important; }
+.swagger-theme-dark .swagger-ui .info p,
+.swagger-theme-dark .swagger-ui .info li { color: #cbd5e1 !important; }
+.swagger-theme-dark .swagger-ui .scheme-container { background: #0f172a !important; border: 1px solid rgba(255, 255, 255, 0.1) !important; box-shadow: none !important; }
+.swagger-theme-dark .swagger-ui .opblock { border-radius: 12px !important; }
+.swagger-theme-dark .swagger-ui .opblock .opblock-summary-method { border-radius: 8px !important; font-weight: 800 !important; }
+.swagger-theme-dark .swagger-ui select { background: #1e293b !important; color: #fff !important; border: 1px solid #334155 !important; }
+.swagger-theme-dark .swagger-ui label,
+.swagger-theme-dark .swagger-ui table thead tr th,
+.swagger-theme-dark .swagger-ui .opblock-description-wrapper p { color: #cbd5e1 !important; }
+
+.swagger-theme-light .swagger-ui { color: #0f172a !important; }
+.swagger-theme-light .swagger-ui .info .title { color: #0284c7 !important; }
+.swagger-theme-light .swagger-ui .info p,
+.swagger-theme-light .swagger-ui .info li { color: #334155 !important; }
+.swagger-theme-light .swagger-ui .scheme-container { background: #f8fafc !important; border: 1px solid #cbd5e1 !important; box-shadow: none !important; }
+.swagger-theme-light .swagger-ui .opblock { border-radius: 12px !important; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important; }
+.swagger-theme-light .swagger-ui .opblock .opblock-summary-method { border-radius: 8px !important; font-weight: 800 !important; }
+.swagger-theme-light .swagger-ui select { background: #ffffff !important; color: #0f172a !important; border: 1px solid #cbd5e1 !important; }
+.swagger-theme-light .swagger-ui label,
+.swagger-theme-light .swagger-ui table thead tr th { color: #1e293b !important; }
+.swagger-theme-light .swagger-ui .opblock-description-wrapper p { color: #334155 !important; }

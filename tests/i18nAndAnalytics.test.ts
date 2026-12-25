@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { renderSwaggerHtml } from '../src/data/swaggerDocs';
 
 import {
   TRANSLATIONS,
@@ -500,7 +502,33 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
       headerRules[wildcardIdx].headers.map((h) => [h.key, h.value]),
     );
     assert.equal(wildcardHeaders['Cross-Origin-Resource-Policy'], 'same-origin');
-    const scriptSrc = /script-src\s+([^;]+)/i.exec(wildcardHeaders['Content-Security-Policy'])?.[1] ?? '';
+    const wildcardCsp = wildcardHeaders['Content-Security-Policy'] ?? '';
+    const scriptSrc = /script-src\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
     assert.ok(!scriptSrc.includes("'unsafe-inline'"), 'script-src must not allow unsafe-inline');
+    assert.doesNotMatch(wildcardCsp, /\bstyle-src\s/i, 'legacy style-src directive must be split into style-src-elem/style-src-attr');
+    const styleSrcElem = /style-src-elem\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
+    assert.ok(styleSrcElem.includes("'self'"), 'style-src-elem must include self');
+    assert.ok(styleSrcElem.includes('https://fonts.googleapis.com'), 'style-src-elem must include Google Fonts');
+    assert.ok(styleSrcElem.includes('https://unpkg.com'), 'style-src-elem must include unpkg.com');
+    assert.ok(!styleSrcElem.includes("'unsafe-inline'"), 'style-src-elem must not allow unsafe-inline');
+    const styleSrcAttr = /style-src-attr\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
+    assert.equal(styleSrcAttr.trim(), "'unsafe-inline'");
+
+    const swaggerStyleMatch = /<style[^>]*>([\s\S]*?)<\/style>/i.exec(renderSwaggerHtml());
+    assert.ok(swaggerStyleMatch, 'Expected static <style> block in renderSwaggerHtml()');
+    const swaggerHash = `'sha256-${crypto.createHash('sha256').update(swaggerStyleMatch[1], 'utf8').digest('base64')}'`;
+
+    for (const route of ['/docs', '/api-docs']) {
+      const idx = headerRules.findIndex((r) => r.source === route);
+      assert.ok(idx > wildcardIdx, `${route} must follow **`);
+      const routeHeaders = Object.fromEntries(headerRules[idx].headers.map((h) => [h.key, h.value]));
+      const routeCsp = routeHeaders['Content-Security-Policy'] ?? '';
+      const routeStyleElem = /style-src-elem\s+([^;]+)/i.exec(routeCsp)?.[1] ?? '';
+      assert.ok(!routeStyleElem.includes("'unsafe-inline'"), `${route} style-src-elem must not allow unsafe-inline`);
+      assert.ok(routeStyleElem.includes(swaggerHash), `${route} style-src-elem must allow ${swaggerHash}`);
+    }
+
+    const docsTabSrc = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'DocsTab.tsx'), 'utf8');
+    assert.ok(!docsTabSrc.includes('<style'), 'DocsTab.tsx must not inject inline <style>');
   });
 });
