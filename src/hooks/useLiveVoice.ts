@@ -22,6 +22,38 @@ export interface UseLiveVoiceOptions {
   workletUrl?: string;
 }
 
+let cachedVoiceWsBaseUrl: string | null | undefined;
+
+export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
+  if (cachedVoiceWsBaseUrl === undefined) {
+    let resolved: string | null = null;
+    if (typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/voice-config', {
+          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(1500) : undefined,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && typeof data.wsUrl === 'string' && (data.wsUrl.startsWith('wss://') || data.wsUrl.startsWith('ws://'))) {
+            resolved = data.wsUrl;
+          }
+        }
+      } catch {
+        // Fall back to same-origin /live below (local Vite/Express dev or offline).
+      }
+    }
+    cachedVoiceWsBaseUrl = resolved;
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const baseUrl = cachedVoiceWsBaseUrl || `${protocol}//${window.location.host}/live`;
+  if (!lang) {
+    return baseUrl;
+  }
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}lang=${encodeURIComponent(lang)}`;
+}
+
 /**
  * Convert Float32 mono audio samples [-1, 1] to 16-bit signed little-endian PCM.
  */
@@ -438,9 +470,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       manualDisconnectRef.current = false;
       ensureOutputAudioContext();
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const langQuery = lang ? `?lang=${encodeURIComponent(lang)}` : '';
-      const wsUrl = `${protocol}//${window.location.host}/live${langQuery}`;
+      const wsUrl = await resolveLiveVoiceWsUrl(lang);
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

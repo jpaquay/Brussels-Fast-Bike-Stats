@@ -55,6 +55,8 @@ SERVICE_NAME="${CLOUD_RUN_SERVICE:-bbbc-backend}"
 IMAGE_TAG="${IMAGE_TAG:-$(git rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d%H%M%S)}"
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:${IMAGE_TAG}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-flash-latest}"
+GEMINI_LIVE_MODEL="${GEMINI_LIVE_MODEL:-gemini-live-1}"
+LIVE_WS_URL="${LIVE_WS_URL:-wss://bbbc-backend-t6yqhzudmq-ew.a.run.app/live}"
 SERVICE_ACCOUNT="${SERVICE_ACCOUNT:-sa-bbbc-backend@${PROJECT_ID}.iam.gserviceaccount.com}"
 VPC_NETWORK="${VPC_NETWORK:-projects/netdev-xpn/global/networks/vpc-netdev-shared}"
 VPC_SUBNET="${VPC_SUBNET:-projects/netdev-xpn/regions/europe-west1/subnetworks/sb-xpn-ew1-serverless}"
@@ -120,7 +122,7 @@ run_cmd gcloud run deploy "${SERVICE_NAME}" \
   --memory=512Mi \
   --allow-unauthenticated \
   --quiet \
-  --set-env-vars="NODE_ENV=production,GCP_PROJECT_ID=${PROJECT_ID},GCS_HISTORY_BUCKET=${BUCKET_NAME},GEMINI_MODEL=${GEMINI_MODEL},MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
+  --set-env-vars="NODE_ENV=production,GCP_PROJECT_ID=${PROJECT_ID},GCS_HISTORY_BUCKET=${BUCKET_NAME},GEMINI_MODEL=${GEMINI_MODEL},GEMINI_LIVE_MODEL=${GEMINI_LIVE_MODEL},LIVE_WS_URL=${LIVE_WS_URL},MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
   --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest"
 
 if [[ "${DRY_RUN}" == "true" ]]; then

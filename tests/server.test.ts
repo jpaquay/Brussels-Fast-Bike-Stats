@@ -11,10 +11,14 @@ process.env.ADMIN_API_TOKEN = "test-placeholder-admin-token";
 const serverModule = await import("../server.ts");
 const {
   app,
+  GEMINI_FLASH_MODEL,
+  GEMINI_LIVE_MODEL,
   sanitizeCsvCell,
   buildGracqSystemInstruction,
   getClientIp,
   isTrustedFastlyProxyIp,
+  isAuthorizedProxyRequest,
+  isAuthorizedLiveWsRequest,
   resetServerStateForTesting,
 } = serverModule;
 
@@ -112,11 +116,13 @@ describe("server.ts: Offline BFF API, Security Guardrails & Resilience Tests", (
     resetServerStateForTesting();
     globalThis.fetch = originalFetch;
     delete process.env.DISABLE_HOST_CHECK;
+    delete process.env.LIVE_WS_URL;
     process.env.NODE_ENV = "test";
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    delete process.env.LIVE_WS_URL;
     process.env.NODE_ENV = "test";
   });
 
@@ -455,5 +461,33 @@ describe("server.ts: Offline BFF API, Security Guardrails & Resilience Tests", (
     const cssRes = await originalFetch(`${baseUrl}/api-docs/swagger.css`);
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers.get("content-type") || "", /text\/css/i);
+  });
+
+  it("uses Live API model default, exposes /api/voice-config, and scopes direct Cloud Run access to /live WS only", async () => {
+    assert.equal(GEMINI_LIVE_MODEL, "gemini-live-1");
+    assert.notEqual(GEMINI_LIVE_MODEL, GEMINI_FLASH_MODEL);
+
+    const unsetRes = await originalFetch(`${baseUrl}/api/voice-config`);
+    assert.equal(unsetRes.status, 200);
+    assert.deepEqual(await unsetRes.json(), { wsUrl: null });
+
+    process.env.LIVE_WS_URL = "wss://bbbc-backend-t6yqhzudmq-ew.a.run.app/live";
+    const setRes = await originalFetch(`${baseUrl}/api/voice-config`);
+    assert.equal(setRes.status, 200);
+    assert.deepEqual(await setRes.json(), {
+      wsUrl: "wss://bbbc-backend-t6yqhzudmq-ew.a.run.app/live",
+    });
+
+    process.env.NODE_ENV = "production";
+    const directRunReq = {
+      headers: { host: "bbbc-backend-t6yqhzudmq-ew.a.run.app" },
+    } as unknown as http.IncomingMessage;
+    const rogueRunReq = {
+      headers: { host: "evil-service-xyz-ew.a.run.app" },
+    } as unknown as http.IncomingMessage;
+
+    assert.equal(isAuthorizedProxyRequest(directRunReq), false);
+    assert.equal(isAuthorizedLiveWsRequest(directRunReq), true);
+    assert.equal(isAuthorizedLiveWsRequest(rogueRunReq), false);
   });
 });
