@@ -93,6 +93,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
           spec: openApiSpec,
           dom_id: '#swagger-ui-spa-container',
           deepLinking: true,
+          validatorUrl: null,
           presets: [
             (window as any).SwaggerUIBundle.presets.apis,
             (window as any).SwaggerUIStandalonePreset,

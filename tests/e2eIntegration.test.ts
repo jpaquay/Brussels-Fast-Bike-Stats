@@ -332,6 +332,7 @@ describe("FB-W3A End-to-End Integration Suite (127.0.0.1:0, $0 Offline)", () => 
     assertSecurityHeaders(initJsRes, "/api-docs/swagger-init.js");
     const initJs = await initJsRes.text();
     assert.match(initJs, /\/api-docs\/openapi\.json/);
+    assert.match(initJs, /validatorUrl:\s*null/);
   });
 
   it("enforces HTTP method allow-list, admin auth, and production origin allow-list security guardrails", async () => {
