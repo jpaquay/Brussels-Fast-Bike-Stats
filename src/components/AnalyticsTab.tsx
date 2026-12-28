@@ -706,15 +706,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className="flex justify-between items-start flex-wrap gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-3 py-1 bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold rounded-full uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles size={14} className="text-emerald-500" /> {t('analyticsBadge')}
+              <span className="px-3 py-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 text-xs font-bold rounded-full uppercase tracking-wider flex items-center gap-1.5">
+                <Sparkles size={14} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> {t('analyticsBadge')}
               </span>
               <span className={`text-xs flex items-center gap-1 tabular-nums ${descTextClass}`}>
-                <RefreshCw size={11} className="text-emerald-500" />{' '}
+                <RefreshCw size={11} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" />{' '}
                 {t('analyticsVerifiedAsOf', { date: aggStats.asOfDate })}
               </span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-black mt-2">{t('analyticsMainTitle')}</h2>
+            <h1 className="text-xl sm:text-2xl font-black mt-2">{t('analyticsMainTitle')}</h1>
             <p className={`text-xs mt-1 ${descTextClass}`}>{t('analyticsMainSubtitle')}</p>
           </div>
 
@@ -723,7 +723,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
                 {t('analyticsYtdLabel', { range: localizedYtdRange })}
               </p>
-              <p className="text-xl font-black text-blue-600 dark:text-blue-400 mt-0.5 tabular-nums">
+              <p className="text-xl font-black text-blue-700 dark:text-blue-400 mt-0.5 tabular-nums">
                 {formatNumber(aggStats.ytdTotal || 9576000)} {t('bikesUnit')}
               </p>
               <p className={`text-[10px] tabular-nums ${descTextClass}`}>{t('analyticsYtdBreakdown')}</p>
@@ -732,7 +732,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
                 {t('analyticsProjTitle')}
               </p>
-              <p className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
+              <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
                 {formatNumber(aggStats.projectedFullYear || 13510000)} {t('bikesUnit')}
               </p>
               <p className={`text-[10px] tabular-nums ${descTextClass}`}>{t('analyticsProjSub')}</p>
@@ -744,7 +744,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className="flex items-center justify-between gap-3 mt-6 pt-4 border-t border-slate-500/20 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-xs font-bold mr-1 flex items-center gap-1 ${labelTextClass}`}>
-              <Filter size={14} /> {t('analyticsCompareYears')}
+              <Filter size={14} aria-hidden="true" /> {t('analyticsCompareYears')}
             </span>
             {["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"].map(yr => {
               const isAct = activeYears.includes(yr);
@@ -753,16 +753,27 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 <button
                   key={yr}
                   type="button"
+                  aria-pressed={isAct}
                   onClick={() => toggleYear(yr)}
-                  className={`px-3 py-1 text-xs font-bold rounded-xl transition-all border cursor-pointer tabular-nums ${isAct ? 'shadow-sm' : 'opacity-50 hover:opacity-100'}`}
-                  style={{
-                    backgroundColor: isAct ? (isDark ? `${color}33` : `${color}22`) : 'transparent',
-                    borderColor: color,
-                    color: isAct ? (isDark ? '#ffffff' : color) : (isDark ? color : '#334155')
-                  }}
+                  className={`px-3 py-1 min-h-[28px] text-xs font-bold rounded-xl transition-all border cursor-pointer tabular-nums inline-flex items-center gap-1.5 ${
+                    isAct
+                      ? isDark
+                        ? 'bg-white/15 text-white border-white/40 shadow-sm'
+                        : 'bg-slate-100 text-slate-900 border-slate-400 shadow-sm'
+                      : isDark
+                        ? 'bg-black/30 text-slate-300 border-white/15 hover:border-white/35'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-slate-500'
+                  }`}
                 >
-                  {yr}
-                  {yr === "2026" ? ` ${t('analyticsCurrentYearTag')}` : ""}
+                  <span
+                    aria-hidden="true"
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
+                    style={{ backgroundColor: color, opacity: isAct ? 1 : 0.45 }}
+                  />
+                  <span>
+                    {yr}
+                    {yr === "2026" ? ` ${t('analyticsCurrentYearTag')}` : ""}
+                  </span>
                 </button>
               );
             })}
@@ -772,9 +783,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <button
               type="button"
               onClick={handleExportHistoricalCsv}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 min-h-[32px] rounded-xl text-xs font-bold border border-emerald-400 bg-emerald-100 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-500/25 transition-colors flex items-center gap-1.5 cursor-pointer"
             >
-              {csvExported ? <Check size={14} /> : <Download size={14} />}
+              {csvExported ? <Check size={14} aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
               {csvExported ? t('analyticsExportedCsv') : t('analyticsExportCsv')}
             </button>
             <a
@@ -786,9 +797,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   tab_name: 'analytics',
                 })
               }
-              className="px-3 py-1.5 rounded-xl text-xs font-bold border border-blue-500/30 bg-blue-500/15 text-blue-700 dark:text-blue-400 hover:bg-blue-500/25 transition-colors flex items-center gap-1.5"
+              className="px-3 py-1.5 min-h-[32px] rounded-xl text-xs font-bold border border-blue-300 bg-blue-100 text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-blue-300 hover:bg-blue-200 dark:hover:bg-blue-500/25 transition-colors flex items-center gap-1.5"
             >
-              <Download size={14} /> {t('analyticsLiveCountersCsv')}
+              <Download size={14} aria-hidden="true" /> {t('analyticsLiveCountersCsv')}
             </a>
           </div>
         </div>
@@ -798,9 +809,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       <div className={`border p-4 sm:p-6 rounded-3xl transition-colors min-w-0 ${cardBgClass}`}>
         <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
           <div>
-            <h3 className="text-base font-bold flex items-center gap-2">
-              <Layers className="text-amber-500" size={18} /> {t('analyticsPanel1Title')}
-            </h3>
+            <h2 className="text-base font-bold flex items-center gap-2">
+              <Layers className="text-amber-600 dark:text-amber-500" size={18} aria-hidden="true" /> {t('analyticsPanel1Title')}
+            </h2>
             <p className={`text-xs mt-0.5 ${descTextClass}`}>
               {t('analyticsPanel1Subtitle', { range: localizedYtdRange })}
             </p>
@@ -819,6 +830,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         </div>
 
         <div
+          role="region"
+          aria-label={t('analyticsPanel1Title')}
           className={`h-[280px] sm:h-[380px] w-full rounded-2xl p-3 sm:p-4 border transition-colors ${
             isDark ? 'bg-slate-950/80 border-white/10' : 'bg-slate-50 border-slate-200'
           }`}
@@ -885,6 +898,27 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </LineChart>
           </ResponsiveContainer>
         </div>
+        <table className="sr-only">
+          <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel1Title')}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{t('a11yMonthColumn')}</th>
+              <th scope="col">2024</th>
+              <th scope="col">2025</th>
+              <th scope="col">2026</th>
+            </tr>
+          </thead>
+          <tbody>
+            {localizedScatterData.map((row: Record<string, any>) => (
+              <tr key={row.month}>
+                <td>{row.monthLabel}</td>
+                <td>{row['2024'] != null ? formatNumber(Number(row['2024'])) : '—'}</td>
+                <td>{row['2025'] != null ? formatNumber(Number(row['2025'])) : '—'}</td>
+                <td>{row['2026'] != null ? formatNumber(Number(row['2026'])) : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
 
       {/* DIAGRAM ROW 2: Per Month Grouped Bar Chart & Per Year Annual Volume */}
@@ -894,14 +928,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         <div className={`lg:col-span-8 border p-4 sm:p-6 rounded-3xl transition-colors min-w-0 ${cardBgClass}`}>
           <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
             <div>
-              <h3 className="text-base font-bold flex items-center gap-2">
-                <BarChart3 className="text-blue-500" size={18} /> {t('analyticsPanel2Title')}
-              </h3>
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <BarChart3 className="text-blue-600 dark:text-blue-400" size={18} aria-hidden="true" /> {t('analyticsPanel2Title')}
+              </h2>
               <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel2Subtitle')}</p>
             </div>
           </div>
 
-          <div className="h-[260px] sm:h-[280px] w-full">
+          <div className="h-[260px] sm:h-[280px] w-full" role="region" aria-label={t('analyticsPanel2Title')}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={localizedScatterData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
@@ -937,12 +971,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         {/* Per Year Total Volume Bar Chart (Stacked YTD + Remaining Projection for 2026) */}
         <div className={`lg:col-span-4 border p-4 sm:p-6 rounded-3xl flex flex-col justify-between transition-colors min-w-0 ${cardBgClass}`}>
           <div>
-            <h3 className="text-base font-bold flex items-center gap-2">
-              <Calendar className="text-emerald-500" size={18} /> {t('analyticsPanel3Title')}
-            </h3>
+            <h2 className="text-base font-bold flex items-center gap-2">
+              <Calendar className="text-emerald-700 dark:text-emerald-400" size={18} aria-hidden="true" /> {t('analyticsPanel3Title')}
+            </h2>
             <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel3Subtitle')}</p>
 
-            <div className="h-[220px] w-full mt-4">
+            <div className="h-[220px] w-full mt-4" role="region" aria-label={t('analyticsPanel3Title')}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={aggStats.perYearTotals} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
@@ -995,21 +1029,21 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div>
             <div className="flex justify-between items-start gap-2 flex-wrap mb-4">
               <div>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <GitBranch className="text-cyan-500" size={18} /> {t('analyticsPanel4Title')}
-                </h3>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <GitBranch className="text-cyan-700 dark:text-cyan-400" size={18} aria-hidden="true" /> {t('analyticsPanel4Title')}
+                </h2>
                 <p className={`text-xs mt-0.5 tabular-nums ${descTextClass}`}>
                   {t('analyticsPanel4Subtitle', {
                     count: formatNumber(corridorShareData.regionalDayCount),
                   })}
                 </p>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border border-cyan-500/30">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-100 text-cyan-800 border border-cyan-300 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/30">
                 {corridorShareData.source}
               </span>
             </div>
 
-            <div className="h-[220px] w-full">
+            <div className="h-[220px] w-full" role="region" aria-label={t('analyticsPanel4Title')}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={corridorShareData.corridors}
@@ -1093,58 +1127,65 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div>
             <div className="flex justify-between items-start gap-2 flex-wrap mb-4">
               <div>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <Clock className="text-blue-500" size={18} /> {t('analyticsPanel5Title')}
-                </h3>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <Clock className="text-blue-600 dark:text-blue-400" size={18} aria-hidden="true" /> {t('analyticsPanel5Title')}
+                </h2>
                 <p className={`text-xs mt-0.5 ${descTextClass}`}>
                   {commuterViewMode === 'daily'
                     ? t('analyticsPanel5SubDaily')
                     : t('analyticsPanel5SubHourly')}
                 </p>
               </div>
-              <div className={`inline-flex rounded-xl p-0.5 border text-xs font-bold ${isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'}`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (commuterViewMode !== 'daily') {
-                      setCommuterViewMode('daily');
+              <div
+                role="tablist"
+                aria-label={t('analyticsPanel5Title')}
+                className={`inline-flex rounded-xl p-0.5 border text-xs font-bold ${isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'}`}
+              >
+                {(['daily', 'hourly'] as const).map((mode, idx, arr) => {
+                  const selected = commuterViewMode === mode;
+                  const label = mode === 'daily' ? t('analyticsDailyProfileBtn') : t('analyticsHourlyCurveBtn');
+                  const selectMode = (m: 'daily' | 'hourly') => {
+                    if (commuterViewMode !== m) {
+                      setCommuterViewMode(m);
                       trackEvent('analytics_interact', {
                         action: 'commuter_view',
-                        filter_value: 'daily',
+                        filter_value: m,
                       });
                     }
-                  }}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    commuterViewMode === 'daily'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : descTextClass
-                  }`}
-                >
-                  {t('analyticsDailyProfileBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (commuterViewMode !== 'hourly') {
-                      setCommuterViewMode('hourly');
-                      trackEvent('analytics_interact', {
-                        action: 'commuter_view',
-                        filter_value: 'hourly',
-                      });
-                    }
-                  }}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    commuterViewMode === 'hourly'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : descTextClass
-                  }`}
-                >
-                  {t('analyticsHourlyCurveBtn')}
-                </button>
+                  };
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onKeyDown={(e) => {
+                        let nextIdx = -1;
+                        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % arr.length;
+                        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + arr.length) % arr.length;
+                        else if (e.key === 'Home') nextIdx = 0;
+                        else if (e.key === 'End') nextIdx = arr.length - 1;
+                        if (nextIdx >= 0) {
+                          e.preventDefault();
+                          const btn = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx];
+                          selectMode(arr[nextIdx]);
+                          btn?.focus();
+                        }
+                      }}
+                      onClick={() => selectMode(mode)}
+                      className={`px-2.5 py-1 min-h-[28px] rounded-lg transition-colors cursor-pointer ${
+                        selected ? 'bg-blue-600 text-white shadow-sm' : descTextClass
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="h-[240px] w-full overflow-hidden">
+            <div className="h-[240px] w-full overflow-hidden" role="region" aria-label={t('analyticsPanel5Title')}>
               <AnimatePresence mode="wait">
                 <motion.div
                   key={commuterViewMode}
@@ -1251,14 +1292,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       <div className={`border p-4 sm:p-6 rounded-3xl transition-colors min-w-0 ${cardBgClass}`}>
         <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
           <div>
-            <h3 className={`text-base font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
-              <Award className="text-purple-500" size={18} /> {t('analyticsPanel6Title')}
-            </h3>
+            <h2 className={`text-base font-black flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-900'}`}>
+              <Award className="text-purple-600 dark:text-purple-400" size={18} aria-hidden="true" /> {t('analyticsPanel6Title')}
+            </h2>
             <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel6Subtitle')}</p>
           </div>
         </div>
 
-        <div className="h-[260px] w-full">
+        <div className="h-[260px] w-full" role="region" aria-label={t('analyticsPanel6Title')}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={aggStats.topRecordDays} layout="vertical" margin={{ top: 5, right: 30, left: 55, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#cbd5e1'} />
@@ -1303,9 +1344,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div>
             <div className="flex justify-between items-center mb-4 flex-wrap gap-3">
               <div>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <Activity className="text-blue-500" size={18} /> {t('analyticsPanel7Title')}
-                </h3>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <Activity className="text-blue-600 dark:text-blue-400" size={18} aria-hidden="true" /> {t('analyticsPanel7Title')}
+                </h2>
                 <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel7Subtitle')}</p>
               </div>
 
@@ -1320,7 +1361,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     filter_value: nextId,
                   });
                 }}
-                className={`px-3 py-1.5 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-400' : 'bg-slate-100 border-slate-300 text-emerald-700'}`}
+                className={`px-3 py-1.5 min-h-[32px] text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-300' : 'bg-slate-100 border-slate-300 text-emerald-800'}`}
               >
                 {Object.keys(SHORT_STATION_NAMES).map(cId => (
                   <option key={cId} value={cId}>{SHORT_STATION_NAMES[cId]}</option>
@@ -1332,18 +1373,19 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               <img
                 src={photoInfo?.photo || `/images/counters/${selectedIsolatedCounter}.webp`}
                 alt={selectedIsolatedCounter}
+                decoding="async"
                 className="w-20 h-20 rounded-xl object-cover border border-emerald-500/30 shrink-0"
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  <span className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400">
                     {selectedIsolatedCounter}
                   </span>
-                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                  <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300">
                     {t('analyticsLiveBackfillBadge')}
                   </span>
                 </div>
-                <h4 className="text-sm font-bold mt-0.5 truncate">{SHORT_STATION_NAMES[selectedIsolatedCounter]}</h4>
+                <h3 className="text-sm font-bold mt-0.5 truncate">{SHORT_STATION_NAMES[selectedIsolatedCounter]}</h3>
                 <p className={`text-xs mt-1 tabular-nums ${descTextClass}`}>
                   {isolatedStationMeta ? localizeCorridor(isolatedStationMeta.corridor) : photoInfo?.district} •{' '}
                   {t('analyticsAverageSpeed')} <strong>{photoInfo?.speedAvg || '19.4 km/h'}</strong>
@@ -1400,9 +1442,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           <div>
             <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
               <div>
-                <h3 className="text-base font-bold flex items-center gap-2">
-                  <Thermometer className="text-red-500" size={18} /> {t('analyticsTempSimTitle')}
-                </h3>
+                <h2 className="text-base font-bold flex items-center gap-2">
+                  <Thermometer className="text-red-600 dark:text-red-400" size={18} aria-hidden="true" /> {t('analyticsTempSimTitle')}
+                </h2>
                 <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsTempSimSubtitle')}</p>
               </div>
 
@@ -1412,7 +1454,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </div>
 
             <div className="flex items-center gap-4 p-4 rounded-2xl border bg-slate-100/50 dark:bg-white/5 border-slate-200 dark:border-white/10 my-4">
-              <SunMedium size={24} className="text-amber-500 shrink-0" />
+              <SunMedium size={24} className="text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between text-xs font-bold mb-2 gap-2 flex-wrap tabular-nums">
                   <span className={labelTextClass}>
@@ -1432,7 +1474,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   onPointerUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
                   onKeyUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
                   onBlur={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
-                  className="w-full h-2 bg-slate-300 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                  className="w-full h-6 py-2 bg-transparent cursor-pointer accent-emerald-600"
                 />
               </div>
             </div>

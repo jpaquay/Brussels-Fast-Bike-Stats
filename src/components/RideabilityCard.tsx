@@ -18,27 +18,27 @@ function getTierStyles(tier: RideabilityTier): {
   switch (tier) {
     case 'Optimal':
       return {
-        stroke: '#10b981',
-        text: 'text-emerald-600 dark:text-emerald-400',
-        badge: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+        stroke: '#047857',
+        text: 'text-emerald-700 dark:text-emerald-400',
+        badge: 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
       };
     case 'Good':
       return {
-        stroke: '#0ea5e9',
-        text: 'text-sky-600 dark:text-sky-400',
-        badge: 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30',
+        stroke: '#0284c7',
+        text: 'text-sky-700 dark:text-sky-400',
+        badge: 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
       };
     case 'Breezy/Damp':
       return {
-        stroke: '#f59e0b',
-        text: 'text-amber-600 dark:text-amber-400',
-        badge: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+        stroke: '#d97706',
+        text: 'text-amber-800 dark:text-amber-300',
+        badge: 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
       };
     default:
       return {
-        stroke: '#f43f5e',
-        text: 'text-rose-600 dark:text-rose-400',
-        badge: 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30',
+        stroke: '#e11d48',
+        text: 'text-rose-700 dark:text-rose-400',
+        badge: 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
       };
   }
 }
@@ -73,17 +73,17 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
         }`}
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="px-2 py-0.5 bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[9px] font-bold rounded-full uppercase tracking-wider flex items-center gap-1">
-            <CloudSun size={10} /> {t('rideabilityBadge')}
+          <span className="px-2 py-0.5 bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300 text-[9px] font-bold rounded-full uppercase tracking-wider flex items-center gap-1">
+            <CloudSun size={10} aria-hidden="true" /> {t('rideabilityBadge')}
           </span>
           <button
             type="button"
             onClick={onRefresh}
-            className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-bold"
+            className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white px-2 py-1 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 text-[10px] font-bold"
             title={t('refreshWeather')}
             aria-label={t('refreshWeather')}
           >
-            <RefreshCw size={11} className={isLoading ? 'animate-spin' : ''} />
+            <RefreshCw size={12} aria-hidden="true" className={isLoading ? 'animate-spin' : ''} />
             <span>{t('staleDataRetry')}</span>
           </button>
         </div>
@@ -99,14 +99,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             </div>
             <div className="h-10 rounded-2xl bg-slate-500/15" />
             <div className="h-14 rounded-2xl bg-slate-500/15" />
-            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
               {t('weatherLoading')}
             </p>
           </div>
         ) : (
           <div className="py-6 space-y-2">
             <h2 className="text-base font-black">{t('weatherUnavailable')}</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
               {t('weatherProvenance', { time: '—' })}
             </p>
           </div>
@@ -190,7 +190,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             role="img"
             aria-label={`${t('rideabilityScoreLabel')}: ${score}/100 (${tierLabel})`}
           >
-            <svg viewBox="0 0 84 84" className="w-20 h-20 -rotate-90">
+            <svg viewBox="0 0 84 84" className="w-20 h-20 -rotate-90" aria-hidden="true">
               <circle
                 cx="42"
                 cy="42"
@@ -216,7 +216,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               <span className={`text-xl font-black leading-none tabular-nums ${tierStyles.text}`}>
                 {score}
               </span>
-              <span className="text-[8px] font-bold uppercase tracking-wider text-slate-400 mt-0.5 tabular-nums">
+              <span className="text-[8px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
                 /100
               </span>
             </div>
@@ -224,14 +224,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="px-2 py-0.5 bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[9px] font-bold rounded-full uppercase tracking-wider flex items-center gap-1">
-                <CloudSun size={10} /> {t('rideabilityBadge')}
+              <span className="px-2 py-0.5 bg-blue-100 text-blue-800 dark:bg-blue-500/20 dark:text-blue-300 text-[9px] font-bold rounded-full uppercase tracking-wider flex items-center gap-1">
+                <CloudSun size={10} aria-hidden="true" /> {t('rideabilityBadge')}
               </span>
               <span
                 className={`px-1.5 py-0.5 text-[9px] font-bold rounded-full border ${
                   weather?.stale
-                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
-                    : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20'
+                    ? 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                    : 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-500/10 dark:text-slate-300 dark:border-slate-500/20'
                 }`}
               >
                 {sourceLabel}
@@ -239,11 +239,11 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               <button
                 type="button"
                 onClick={onRefresh}
-                className="text-slate-400 hover:text-slate-900 dark:hover:text-white p-0.5 transition-colors cursor-pointer"
+                className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-md transition-colors cursor-pointer"
                 title={t('refreshWeather')}
                 aria-label={t('refreshWeather')}
               >
-                <RefreshCw size={11} className={isLoading ? 'animate-spin' : ''} />
+                <RefreshCw size={12} aria-hidden="true" className={isLoading ? 'animate-spin' : ''} />
               </button>
             </div>
 
@@ -256,18 +256,18 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               </span>
             </div>
 
-            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5">
+            <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-0.5">
               {conditionLabel}
             </p>
 
-            <div className="flex items-center gap-3 mt-1 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap tabular-nums">
+            <div className="flex items-center gap-3 mt-1 text-[10px] text-slate-600 dark:text-slate-300 flex-wrap tabular-nums">
               <span className="flex items-center gap-1">
-                <Wind size={11} className="text-emerald-500" />
+                <Wind size={11} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                 {t('windLabel')}: <strong>{weather.windSpeed} km/h</strong>
                 {weather.windGusts ? ` (${t('gustsLabel')} ${weather.windGusts})` : ''}
               </span>
               <span className="flex items-center gap-1">
-                <Droplets size={11} className="text-blue-500" />
+                <Droplets size={11} className="text-blue-700 dark:text-blue-400" aria-hidden="true" />
                 {t('humidityLabel')}: <strong>{weather.humidity}%</strong>
               </span>
             </div>
@@ -278,13 +278,13 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
           className={`p-2 rounded-xl border text-center shrink-0 ${
             isDark
               ? 'bg-emerald-500/10 border-emerald-500/30'
-              : 'bg-emerald-100/70 border-emerald-200'
+              : 'bg-emerald-100/80 border-emerald-300'
           }`}
         >
-          <p className="text-[9px] text-slate-500 dark:text-slate-400 uppercase font-bold">
+          <p className="text-[9px] text-slate-600 dark:text-slate-300 uppercase font-bold">
             {t('flowImpact')}
           </p>
-          <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+          <p className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
             {weather.impactPct}
           </p>
         </div>
@@ -297,9 +297,9 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <Clock size={14} className="text-emerald-500 shrink-0" />
+          <Clock size={14} className="text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400">
+            <p className="text-[9px] uppercase tracking-wider font-bold text-slate-600 dark:text-slate-300">
               {t('bestRideWindow')}
             </p>
             {weather?.bestRideWindow ? (
@@ -310,14 +310,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
                   ? `${t('tomorrowPrefix')} `
                   : ''}
                 {weather.bestRideWindow.startLabel}–{weather.bestRideWindow.endLabel}{' '}
-                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
                   ({weather.bestRideWindow.avgTemperature}°C ·{' '}
                   {weather.bestRideWindow.maxPrecipitationProbability}% {t('rainChance')} ·{' '}
                   {weather.bestRideWindow.maxWindGusts} km/h)
                 </span>
               </p>
             ) : (
-              <p className="text-xs text-slate-400">{t('noRideWindow')}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">{t('noRideWindow')}</p>
             )}
           </div>
         </div>
@@ -339,14 +339,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             isDark ? 'bg-black/25 border-white/10' : 'bg-white/75 border-slate-200'
           }`}
         >
-          <div className="flex items-center justify-between text-[9px] uppercase font-bold text-slate-400 mb-1">
+          <div className="flex items-center justify-between text-[9px] uppercase font-bold text-slate-600 dark:text-slate-300 mb-1">
             <span>{t('hourlyForecastTitle')}</span>
             <span className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-sky-500">
-                <span className="w-2 h-2 rounded-sm bg-sky-400/70 inline-block" /> % {t('rainChance')}
+              <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400">
+                <span className="w-2 h-2 rounded-sm bg-sky-500/80 inline-block" aria-hidden="true" /> % {t('rainChance')}
               </span>
-              <span className="inline-flex items-center gap-1 text-amber-500">
-                <span className="w-2.5 h-0.5 bg-amber-500 inline-block" /> km/h
+              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                <span className="w-2.5 h-0.5 bg-amber-600 dark:bg-amber-400 inline-block" aria-hidden="true" /> km/h
               </span>
             </span>
           </div>
@@ -355,7 +355,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             viewBox={`0 0 ${chartW} ${chartH}`}
             className="w-full h-12 overflow-visible"
             role="img"
-            aria-label={t('hourlyForecastTitle')}
+            aria-label={`${t('hourlyForecastTitle')}: ${Math.max(...hourly.map((h) => h.precipitationProbability))}% max ${t('rainChance')}, ${Math.max(...hourly.map((h) => h.windGusts))} km/h max ${t('gustsLabel')}`}
           >
             <title>{t('hourlyForecastTitle')}</title>
             {/* Highlight Best 2-Hour Window */}
@@ -399,7 +399,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             />
           </svg>
 
-          <div className="flex justify-between text-[9px] font-mono text-slate-400 mt-0.5">
+          <div className="flex justify-between text-[9px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
             <span>{extractHour(hourly[0]?.time)}</span>
             <span>{extractHour(hourly[Math.floor(hourly.length / 2)]?.time)}</span>
             <span>{extractHour(hourly[hourly.length - 1]?.time)}</span>
@@ -410,8 +410,8 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
       {/* Actionable Cyclist Gear Tips */}
       {tips.length > 0 && (
         <div className="space-y-1">
-          <p className="text-[9px] uppercase tracking-wider font-bold text-slate-400 flex items-center gap-1">
-            <ShieldCheck size={11} className="text-emerald-500" /> {t('gearTipsTitle')}
+          <p className="text-[9px] uppercase tracking-wider font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+            <ShieldCheck size={11} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> {t('gearTipsTitle')}
           </p>
           <ul className="space-y-1">
             {tips.map((tip, idx) => (
@@ -431,7 +431,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
       )}
 
       {/* Provenance & Timestamp Footer */}
-      <div className="pt-2 border-t border-slate-500/15 flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+      <div className="pt-2 border-t border-slate-500/15 flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-600 dark:text-slate-300 tabular-nums">
         <span>
           {weather.source === 'fallback'
             ? `${t('weatherFallbackProvenance')} · ${formatObservedAt(weather.updatedAt)}`

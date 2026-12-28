@@ -640,6 +640,18 @@ const EN_TRANSLATIONS = {
   docsEpHealthzSummary: 'Service liveness, uptime, telemetry/weather cache warmth, and FinOps daily LLM quota status',
   docsEpAggregatedSummary: '6-hour SWR reconciled 2018–2026 monthly series, annual totals, and weekday/weekend averages',
   docsEpLiveVoiceSummary: 'Gracq Voice 2.0 — 16kHz AudioWorklet PCM input, gapless 24kHz PCM output, barge-in interrupted, live transcripts & goAway reconnect',
+  mapSkipToStations: 'Skip interactive map to accessible station list',
+  mapAccessibleStationsAria: 'Accessible station quick-jump list',
+  mapStationQuickJump: 'Open station details',
+  docsServerSelectAria: 'Select API server',
+  a11yChartDataSummary: 'Accessible data table summary',
+  a11yMonthColumn: 'Month',
+  a11yDateColumn: 'Date',
+  a11yCountColumn: 'Bikes',
+  a11yCorridorColumn: 'Corridor',
+  a11yShareColumn: 'Regional share',
+  a11yWeekdayColumn: 'Weekday',
+  a11yWeekendColumn: 'Weekend',
 } as const;
 
 export type TranslationKey = keyof typeof EN_TRANSLATIONS;
@@ -1074,6 +1086,18 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   docsEpHealthzSummary: 'Disponibilité du service, uptime, état des caches télémétrie/météo et quotas quotidiens FinOps LLM',
   docsEpAggregatedSummary: 'Séries mensuelles 2018–2026 réconciliées (cache SWR 6h), totaux annuels et moyennes semaine/week-end',
   docsEpLiveVoiceSummary: 'Gracq Voice 2.0 — entrée PCM 16kHz AudioWorklet, sortie PCM 24kHz continue, interruption, transcriptions et reconnexion goAway',
+  mapSkipToStations: 'Passer la carte interactive vers la liste des stations',
+  mapAccessibleStationsAria: 'Liste accessible des stations',
+  mapStationQuickJump: 'Ouvrir les détails de la station',
+  docsServerSelectAria: 'Sélectionner le serveur API',
+  a11yChartDataSummary: 'Résumé des données en tableau accessible',
+  a11yMonthColumn: 'Mois',
+  a11yDateColumn: 'Date',
+  a11yCountColumn: 'Vélos',
+  a11yCorridorColumn: 'Corridor',
+  a11yShareColumn: 'Part régionale',
+  a11yWeekdayColumn: 'Semaine',
+  a11yWeekendColumn: 'Week-end',
 };
 
 const NL_TRANSLATIONS: Record<TranslationKey, string> = {
@@ -1506,6 +1530,18 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   docsEpHealthzSummary: 'Servicestatus, uptime, cachestatus voor tellers/weer en dagelijkse FinOps LLM-quota',
   docsEpAggregatedSummary: '6-uurs SWR-verrekende maandreeksen 2018–2026, jaartotalen en weekdag-/weekendgemiddelden',
   docsEpLiveVoiceSummary: 'Gracq Voice 2.0 — 16kHz AudioWorklet PCM-invoer, naadloze 24kHz PCM-uitvoer, onderbreking, live transcriptie en goAway-herverbinding',
+  mapSkipToStations: 'Sla interactieve kaart over naar toegankelijke stationslijst',
+  mapAccessibleStationsAria: 'Toegankelijke stationslijst',
+  mapStationQuickJump: 'Open stationdetails',
+  docsServerSelectAria: 'Selecteer API-server',
+  a11yChartDataSummary: 'Toegankelijke gegevenstabel',
+  a11yMonthColumn: 'Maand',
+  a11yDateColumn: 'Datum',
+  a11yCountColumn: 'Fietsen',
+  a11yCorridorColumn: 'Corridor',
+  a11yShareColumn: 'Regionaal aandeel',
+  a11yWeekdayColumn: 'Weekdag',
+  a11yWeekendColumn: 'Weekend',
 };
 
 export const TRANSLATIONS: Record<SupportedLang, Record<TranslationKey, string>> = {

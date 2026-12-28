@@ -75,6 +75,8 @@ let storage: Storage | null = null;
 try {
   if (BUCKET_NAME) {
     storage = new Storage(GCP_PROJECT_ID ? { projectId: GCP_PROJECT_ID } : {});
+  } else if (process.env.NODE_ENV === 'production' && process.env.K_SERVICE) {
+    console.warn('GCS_HISTORY_BUCKET / GCP_PROJECT_ID unset in Cloud Run; GCS persistence disabled.');
   }
 } catch (err) {
   console.warn('Google Cloud Storage SDK initialized in fallback mode:', err);
@@ -92,7 +94,11 @@ export function sanitizeDateRange(rawStart?: string, rawEnd?: string): { startDa
     const m = parseInt(s.slice(4, 6), 10) - 1;
     const d = parseInt(s.slice(6, 8), 10);
     if (y < 2018 || y > now.getUTCFullYear() + 1 || m < 0 || m > 11 || d < 1 || d > 31) return null;
-    return new Date(Date.UTC(y, m, d));
+    const parsed = new Date(Date.UTC(y, m, d));
+    if (parsed.getUTCFullYear() !== y || parsed.getUTCMonth() !== m || parsed.getUTCDate() !== d) {
+      return null;
+    }
+    return parsed;
   };
 
   let end = parse(rawEnd) || now;

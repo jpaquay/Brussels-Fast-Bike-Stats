@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, CircleMarker } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -455,10 +456,35 @@ export function MapTab({
         : t('mapMetricToday');
 
   const layerOptions: ReadonlyArray<{ id: MapStyle; label: string; activeBg: string }> = [
-    { id: 'google-streets', label: t('mapLayerGoogleStreets'), activeBg: 'bg-emerald-500' },
+    { id: 'google-streets', label: t('mapLayerGoogleStreets'), activeBg: 'bg-emerald-700' },
     { id: 'google-satellite', label: t('mapLayerGoogleSatellite'), activeBg: 'bg-indigo-600' },
     { id: 'osm', label: t('mapLayerOsm'), activeBg: 'bg-blue-600' }
   ];
+
+  const metricOptions: ReadonlyArray<{ id: IntensityMetric; label: string }> = [
+    { id: 'hour', label: t('mapMetricHour') },
+    { id: 'day', label: t('mapMetricToday') },
+    { id: 'ytd', label: t('mapMetricYtd') }
+  ];
+
+  const handleRovingTabKeyDown = <T extends string>(
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    items: ReadonlyArray<{ id: T }>,
+    currentIdx: number,
+    onSelect: (id: T) => void
+  ) => {
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % items.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + items.length) % items.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = items.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const targetBtn = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx];
+      onSelect(items[nextIdx].id);
+      targetBtn?.focus();
+    }
+  };
 
   return (
     <div
@@ -467,57 +493,59 @@ export function MapTab({
       {/* Top Header & Controls */}
       <div className="flex justify-between items-start mb-3 z-10 flex-wrap gap-3">
         <div>
-          <h2 className="text-xl font-bold flex items-center gap-2 flex-wrap">
-            <MapPin className="text-emerald-500" size={22} />
+          <h1 className="text-xl sm:text-2xl font-black flex items-center gap-2 flex-wrap">
+            <MapPin className="text-emerald-700 dark:text-emerald-400" size={22} aria-hidden="true" />
             {t('mapTitle')}
-            <span className="text-xs font-mono tabular-nums font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+            <span className="text-xs font-mono tabular-nums font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
               {t('mapStationsCount', {
                 visible: filteredStations.length,
                 total: STATIONS.length
               })}
             </span>
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">{t('mapSubtitle')}</p>
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{t('mapSubtitle')}</p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {/* Flow Intensity Metric Switcher (Past Hour / Today / YTD) */}
           <div
-            role="group"
+            role="tablist"
             aria-label={t('mapFlowMetricAria')}
             className={`flex items-center gap-1 p-1 rounded-xl border ${
               isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'
             }`}
           >
-            {(
-              [
-                { id: 'hour', label: t('mapMetricHour') },
-                { id: 'day', label: t('mapMetricToday') },
-                { id: 'ytd', label: t('mapMetricYtd') }
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  setIsCompareMode(false);
-                  setIntensityMetric(opt.id);
-                  trackEvent('map_filter_change', {
-                    filter_type: 'metric',
-                    filter_value: opt.id
-                  });
-                }}
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                  !isCompareMode && intensityMetric === opt.id
-                    ? 'bg-emerald-500 text-white shadow-sm'
-                    : isDark
-                      ? 'text-slate-400 hover:text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {metricOptions.map((opt, idx) => {
+              const isSelected = !isCompareMode && intensityMetric === opt.id;
+              const selectMetric = (id: IntensityMetric) => {
+                setIsCompareMode(false);
+                setIntensityMetric(id);
+                trackEvent('map_filter_change', {
+                  filter_type: 'metric',
+                  filter_value: id
+                });
+              };
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  tabIndex={isSelected || (isCompareMode && idx === 0) ? 0 : -1}
+                  onKeyDown={(e) => handleRovingTabKeyDown(e, metricOptions, idx, selectMetric)}
+                  onClick={() => selectMetric(opt.id)}
+                  className={`px-2.5 py-1 min-h-[28px] text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-700 text-white shadow-sm'
+                      : isDark
+                        ? 'text-slate-300 hover:text-white'
+                        : 'text-slate-700 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
           {/* Head-to-Head Station Duel Button */}
@@ -531,9 +559,9 @@ export function MapTab({
                 action: 'open_header'
               });
             }}
-            className="px-3 py-1.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            className="px-3 py-1.5 min-h-[32px] text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
           >
-            <Swords size={14} /> {t('mapStationDuel')}
+            <Swords size={14} aria-hidden="true" /> {t('mapStationDuel')}
           </button>
 
           {/* Comparative Month Mode Controls */}
@@ -544,6 +572,7 @@ export function MapTab({
           >
             <button
               type="button"
+              aria-pressed={isCompareMode}
               onClick={() => {
                 const next = !isCompareMode;
                 setIsCompareMode(next);
@@ -552,15 +581,15 @@ export function MapTab({
                   filter_value: next ? 'active' : 'cleared'
                 });
               }}
-              className={`px-2.5 py-1 text-xs font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`px-2.5 py-1 min-h-[28px] text-xs font-bold rounded-lg flex items-center gap-1.5 transition-all cursor-pointer ${
                 isCompareMode
-                  ? 'bg-emerald-500 text-white shadow'
+                  ? 'bg-emerald-700 text-white shadow'
                   : isDark
                     ? 'text-slate-300 hover:text-white'
                     : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              <GitCompare size={14} /> {t('mapCompareMonths')}
+              <GitCompare size={14} aria-hidden="true" /> {t('mapCompareMonths')}
             </button>
 
             {isCompareMode && (
@@ -614,26 +643,30 @@ export function MapTab({
 
           {/* Map Layer Selector (Google Maps / Satellite / OpenStreetMap) */}
           <div
-            role="group"
+            role="tablist"
             aria-label={t('mapLayerAria')}
             className={`flex items-center gap-1 p-1 rounded-xl border ${
               isDark ? 'bg-black/40 border-white/10' : 'bg-slate-100 border-slate-200'
             }`}
           >
-            <Layers size={14} className="ml-1.5 mr-0.5 text-slate-400 shrink-0" />
-            {layerOptions.map((opt) => {
+            <Layers size={14} className="ml-1.5 mr-0.5 text-slate-500 dark:text-slate-300 shrink-0" aria-hidden="true" />
+            {layerOptions.map((opt, idx) => {
               const active = mapStyle === opt.id;
               return (
                 <button
                   key={opt.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onKeyDown={(e) => handleRovingTabKeyDown(e, layerOptions, idx, handleMapStyleChange)}
                   onClick={() => handleMapStyleChange(opt.id)}
-                  className={`relative z-0 px-2.5 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                  className={`relative z-0 px-2.5 py-1 min-h-[28px] text-xs font-bold rounded-lg transition-colors cursor-pointer ${
                     active
                       ? 'text-white'
                       : isDark
-                        ? 'text-slate-400 hover:text-white'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'text-slate-300 hover:text-white'
+                        : 'text-slate-700 hover:text-slate-900'
                   }`}
                 >
                   {active && (
@@ -658,7 +691,8 @@ export function MapTab({
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search
               size={14}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              aria-hidden="true"
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 pointer-events-none"
             />
             <input
               type="search"
@@ -666,10 +700,10 @@ export function MapTab({
               onChange={(e) => handleSearchChange(e.target.value)}
               placeholder={t('mapSearchPlaceholder')}
               aria-label={t('mapSearchAria')}
-              className={`w-full pl-9 pr-8 py-1.5 rounded-xl text-xs border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
+              className={`w-full pl-9 pr-8 py-1.5 min-h-[32px] rounded-xl text-xs border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-all ${
                 isDark
-                  ? 'bg-black/50 border-white/10 text-white placeholder:text-slate-500 focus:border-emerald-500/60'
-                  : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-emerald-500'
+                  ? 'bg-black/50 border-white/10 text-white placeholder:text-slate-400 focus:border-emerald-500/60'
+                  : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-500 focus:border-emerald-600'
               }`}
             />
             {searchQuery && (
@@ -677,9 +711,9 @@ export function MapTab({
                 type="button"
                 onClick={() => handleSearchChange('')}
                 aria-label={t('mapClearSearchAria')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
-                <X size={13} />
+                <X size={13} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -687,16 +721,17 @@ export function MapTab({
           {/* Toggle Commune Chips */}
           <button
             type="button"
+            aria-expanded={showCommuneChips}
             onClick={() => setShowCommuneChips((prev) => !prev)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`px-3 py-1.5 min-h-[32px] rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
               showCommuneChips || selectedCommune !== 'all'
-                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500 dark:text-emerald-400'
+                ? 'bg-emerald-100 border-emerald-400 text-emerald-800 dark:bg-emerald-500/15 dark:border-emerald-500/40 dark:text-emerald-300'
                 : isDark
                   ? 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
                   : 'bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900'
             }`}
           >
-            <Filter size={13} />
+            <Filter size={13} aria-hidden="true" />
             {t('mapCommunesBtn')}{' '}
             {selectedCommune !== 'all' ? `(${localizeCommune(selectedCommune)})` : ''}
           </button>
@@ -714,7 +749,7 @@ export function MapTab({
                   filter_value: 'cleared'
                 });
               }}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 min-h-[32px] rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
               {t('mapResetFilters')}
             </button>
@@ -729,6 +764,7 @@ export function MapTab({
         >
           <button
             type="button"
+            aria-pressed={selectedCorridor === 'all'}
             onClick={() => {
               setSelectedCorridor('all');
               trackEvent('map_filter_change', {
@@ -736,9 +772,9 @@ export function MapTab({
                 filter_value: 'all'
               });
             }}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer tabular-nums ${
+            className={`px-2.5 py-1 min-h-[28px] rounded-full text-[11px] font-bold border transition-all cursor-pointer tabular-nums ${
               selectedCorridor === 'all'
-                ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm'
+                ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
                 : isDark
                   ? 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                   : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
@@ -753,6 +789,7 @@ export function MapTab({
               <button
                 key={corridor.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   const next = active ? 'all' : corridor.id;
                   setSelectedCorridor(next);
@@ -761,7 +798,7 @@ export function MapTab({
                     filter_value: next
                   });
                 }}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition-all cursor-pointer tabular-nums ${
+                className={`px-2.5 py-1 min-h-[28px] rounded-full text-[11px] font-bold border flex items-center gap-1.5 transition-all cursor-pointer tabular-nums ${
                   active
                     ? 'text-white border-transparent shadow-sm'
                     : isDark
@@ -771,11 +808,12 @@ export function MapTab({
                 style={active ? { backgroundColor: corridor.color } : undefined}
               >
                 <span
+                  aria-hidden="true"
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: active ? '#ffffff' : corridor.color }}
                 />
                 {localizeCorridor(corridor.id)}
-                <span className="opacity-75">({count})</span>
+                <span className="opacity-85">({count})</span>
               </button>
             );
           })}
@@ -799,6 +837,7 @@ export function MapTab({
               >
                 <button
                   type="button"
+                  aria-pressed={selectedCommune === 'all'}
                   onClick={() => {
                     setSelectedCommune('all');
                     trackEvent('map_filter_change', {
@@ -806,12 +845,12 @@ export function MapTab({
                       filter_value: 'all'
                     });
                   }}
-                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 min-h-[26px] rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
                     selectedCommune === 'all'
                       ? 'bg-blue-600 text-white border-blue-600'
                       : isDark
-                        ? 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
+                        ? 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:text-slate-900'
                   }`}
                 >
                   {t('mapAllCommunes')}
@@ -822,6 +861,7 @@ export function MapTab({
                     <button
                       key={commune}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => {
                         const next = active ? 'all' : commune;
                         setSelectedCommune(next);
@@ -830,12 +870,12 @@ export function MapTab({
                           filter_value: next
                         });
                       }}
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 min-h-[26px] rounded-full text-[11px] font-semibold border transition-all cursor-pointer ${
                         active
                           ? 'bg-blue-600 text-white border-blue-600'
                           : isDark
-                            ? 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
-                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:text-slate-900'
+                            ? 'bg-black/30 border-white/10 text-slate-300 hover:text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:text-slate-900'
                       }`}
                     >
                       {localizeCommune(commune)}
@@ -879,6 +919,14 @@ export function MapTab({
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Keyboard Skip-Past-Map Link for Screen Readers & Keyboard Navigation */}
+      <a
+        href="#map-station-list"
+        className="sr-only focus:not-sr-only focus:self-start focus:mb-2 focus:px-3 focus:py-1.5 focus:rounded-xl focus:bg-emerald-700 focus:text-white focus:text-xs focus:font-bold"
+      >
+        {t('mapSkipToStations')}
+      </a>
 
       {/* Interactive Map View with Explicit Height & Dark-Tile CSS Support */}
       <div
@@ -1076,27 +1124,69 @@ export function MapTab({
       </div>
 
       {/* Flow Intensity & Surge Halo Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-3 text-[11px] text-slate-600 dark:text-slate-300">
         <div className="flex items-center gap-3 flex-wrap">
-          <span className="font-bold flex items-center gap-1 text-slate-700 dark:text-slate-300">
-            <Flame size={13} className="text-rose-400" />
+          <span className="font-bold flex items-center gap-1 text-slate-800 dark:text-slate-200">
+            <Flame size={13} className="text-rose-600 dark:text-rose-400" aria-hidden="true" />
             {t('mapLegendIntensity', { metric: activeMetricLabel })}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" /> {t('mapLegendSurge')}
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" aria-hidden="true" /> {t('mapLegendSurge')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> {t('mapLegendElevated')}
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" aria-hidden="true" /> {t('mapLegendElevated')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> {t('mapLegendNormal')}
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block" aria-hidden="true" /> {t('mapLegendNormal')}
           </span>
           <span className="flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block" /> {t('mapLegendQuiet')}
+            <span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block" aria-hidden="true" /> {t('mapLegendQuiet')}
           </span>
         </div>
         <span className="font-mono text-[10px]">{t('mapLegendScaleNote')}</span>
       </div>
+
+      {/* Keyboard-Accessible Station Quick-Jump List (Fallback for Leaflet Markers) */}
+      <section
+        id="map-station-list"
+        tabIndex={-1}
+        aria-label={t('mapAccessibleStationsAria')}
+        className="mt-3 pt-3 border-t border-slate-500/15 outline-none"
+      >
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {filteredStations.map((station) => {
+            const telemetry = stationTelemetry.byId[station.id];
+            const isSelected = selectedCounterId === station.id;
+            return (
+              <button
+                key={station.id}
+                type="button"
+                onClick={() => {
+                  trackEvent('station_open', {
+                    station_id: station.id,
+                    corridor_id: station.corridor,
+                    source_surface: 'map_quick_list'
+                  });
+                  onSelectCounter?.(station.id, station);
+                }}
+                className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums ${
+                  isSelected
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : isDark
+                      ? 'bg-white/5 border-white/10 text-slate-200 hover:border-emerald-400'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-600'
+                }`}
+              >
+                <span className="font-mono">{station.id}</span> · {formatCompactCount(telemetry.metricValue)}
+                <span className="sr-only">
+                  {' '}
+                  — {station.street}, {localizeCommune(station.commune)} ({formatNumber(telemetry.metricValue)} {t('bikesUnit')}) — {t('mapStationQuickJump')}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Head-to-Head Station Duel Modal */}
       <StationDuelModal

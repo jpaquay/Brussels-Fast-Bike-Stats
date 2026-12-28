@@ -476,6 +476,36 @@ export const openApiSpec = {
   }
 };
 
+export function renderSwaggerCss(): string {
+  return `html { box-sizing: border-box; overflow-y: scroll; }
+*, *:before, *:after { box-sizing: inherit; }
+body { margin: 0; background: #ffffff; color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+:focus-visible { outline: 2px solid #047857; outline-offset: 2px; }
+.top-header { background: #f1f5f9; border-bottom: 1px solid #cbd5e1; padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.top-header h1 { margin: 0; font-size: 18px; font-weight: 800; color: #047857; display: flex; align-items: center; gap: 10px; }
+.top-header img { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; }
+.top-header a { color: #1d4ed8; text-decoration: none; font-weight: 700; font-size: 13px; padding: 8px 16px; min-height: 36px; display: inline-flex; align-items: center; background: #dbeafe; border-radius: 9999px; border: 1px solid #93c5fd; }
+.top-header a:hover { background: #bfdbfe; }
+.swagger-ui .topbar { display: none; }
+.swagger-ui { max-width: 1200px; margin: 0 auto; padding: 20px; }
+.swagger-ui .info .title { color: #0369a1; }
+.swagger-ui .info .title small.version-stamp { background: #047857; color: #ffffff; }
+.swagger-ui .info .title small { background: #334155; color: #ffffff; }
+.swagger-ui .info .base-url, .swagger-ui .info p, .swagger-ui .info li, .swagger-ui .info a { color: #1e293b; }
+.swagger-ui .scheme-container { background: #f8fafc; box-shadow: none; border-radius: 12px; border: 1px solid #cbd5e1; }
+.swagger-ui .opblock { border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+.swagger-ui .opblock .opblock-summary-control { min-height: 44px; }
+.swagger-ui .opblock .opblock-summary-method { background: #1d4ed8; color: #ffffff; font-weight: 800; }
+.swagger-ui .opblock.opblock-get .opblock-summary-method { background: #1d4ed8; color: #ffffff; }
+.swagger-ui .opblock.opblock-post .opblock-summary-method { background: #047857; color: #ffffff; }
+.swagger-ui .opblock.opblock-put .opblock-summary-method { background: #b45309; color: #ffffff; }
+.swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #b91c1c; color: #ffffff; }
+.swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #0f766e; color: #ffffff; }
+.swagger-ui .opblock .opblock-summary-description, .swagger-ui .opblock-tag, .swagger-ui .opblock-tag small { color: #1e293b; }
+.swagger-ui select { min-height: 36px; color: #0f172a; background: #ffffff; border: 1px solid #64748b; }
+`;
+}
+
 export function renderSwaggerHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -484,29 +514,19 @@ export function renderSwaggerHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Brussels Big Bike Counter - Swagger API Documentation</title>
   <link rel="icon" type="image/png" href="/favicon.png" />
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui.css" />
-  <style>
-    html { box-sizing: border-box; overflow-y: scroll; }
-    *, *:before, *:after { box-sizing: inherit; }
-    body { margin: 0; background: #ffffff; color: #0f172a; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    .top-header { background: #f1f5f9; border-bottom: 1px solid #e2e8f0; padding: 16px 32px; display: flex; justify-content: space-between; align-items: center; }
-    .top-header h1 { margin: 0; font-size: 18px; font-weight: 800; color: #059669; display: flex; align-items: center; gap: 10px; }
-    .top-header a { color: #2563eb; text-decoration: none; font-weight: bold; font-size: 12px; padding: 6px 14px; background: #dbeafe; border-radius: 9999px; border: 1px solid #bfdbfe; }
-    .swagger-ui .topbar { display: none; }
-    .swagger-ui { max-width: 1200px; margin: 0 auto; padding: 20px; }
-    .swagger-ui .info .title { color: #0284c7; }
-    .swagger-ui .scheme-container { background: #f8fafc; box-shadow: none; border-radius: 12px; border: 1px solid #e2e8f0; }
-    .swagger-ui .opblock { border-radius: 12px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
-  </style>
+  <link rel="stylesheet" href="/vendor/swagger-ui/swagger-ui.css" />
+  <link rel="stylesheet" href="/api-docs/swagger.css" />
 </head>
 <body>
-  <div class="top-header">
-    <h1><img src="/images/fire_bike_logo.png" alt="" style="width:30px;height:30px;border-radius:50%;" /> Brussels Big Bike Counter — API & User Guide (/docs)</h1>
+  <header class="top-header">
+    <h1><img src="/images/fire_bike_logo_80.webp" alt="" width="30" height="30" /> Brussels Big Bike Counter — API &amp; User Guide (/docs)</h1>
     <a href="/">← Return to Dashboard</a>
+  </header>
+  <div id="swagger-ui-wrapper">
+    <div id="swagger-ui"></div>
   </div>
-  <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
-  <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-standalone-preset.js"></script>
+  <script src="/vendor/swagger-ui/swagger-ui-bundle.js"></script>
+  <script src="/vendor/swagger-ui/swagger-ui-standalone-preset.js"></script>
   <script src="/api-docs/swagger-init.js"></script>
 </body>
 </html>`;
@@ -525,7 +545,23 @@ export function renderSwaggerInitJs(): string {
     plugins: [
       SwaggerUIBundle.plugins.DownloadUrl
     ],
-    layout: "StandaloneLayout"
+    layout: "StandaloneLayout",
+    onComplete: function () {
+      var container = document.getElementById("swagger-ui");
+      if (!container) return;
+      var selects = container.querySelectorAll("select");
+      for (var i = 0; i < selects.length; i++) {
+        if (!selects[i].getAttribute("aria-label")) {
+          selects[i].setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
+        }
+      }
+      var nestedLinks = container.querySelectorAll("button.opblock-summary-control a.nostyle");
+      for (var j = 0; j < nestedLinks.length; j++) {
+        nestedLinks[j].setAttribute("tabindex", "-1");
+        nestedLinks[j].setAttribute("role", "presentation");
+        nestedLinks[j].removeAttribute("href");
+      }
+    }
   });
 });
 `;

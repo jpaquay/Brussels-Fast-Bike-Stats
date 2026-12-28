@@ -13,6 +13,8 @@ const {
   app,
   sanitizeCsvCell,
   buildGracqSystemInstruction,
+  getClientIp,
+  isTrustedFastlyProxyIp,
   resetServerStateForTesting,
 } = serverModule;
 
@@ -183,12 +185,17 @@ describe("server.ts: Offline BFF API, Security Guardrails & Resilience Tests", (
     assert.ok(fallbackData.regionalTotals.dayCount > 0);
   });
 
-  it("GET /api/export.csv neutralizes formula injection (=, +, -, @) per RFC-4180", async () => {
+  it("GET /api/export.csv neutralizes formula injection (=, +, -, @, whitespace/Unicode) per RFC-4180", async () => {
     // Unit verification of sanitizeCsvCell
     assert.equal(sanitizeCsvCell("=CMD|'/C calc'!A0"), `"'=CMD|'/C calc'!A0"`);
     assert.equal(sanitizeCsvCell("+1+1"), `"'+1+1"`);
     assert.equal(sanitizeCsvCell("-2+3"), `"'-2+3"`);
     assert.equal(sanitizeCsvCell("@SUM(A1)"), `"'@SUM(A1)"`);
+    assert.equal(sanitizeCsvCell(" =CMD()"), `"' =CMD()"`);
+    assert.equal(sanitizeCsvCell("\u00a0+1+1"), `"'\u00a0+1+1"`);
+    assert.equal(sanitizeCsvCell("\ufeff=1+1"), `"'\ufeff=1+1"`);
+    assert.equal(sanitizeCsvCell("\t=1+1"), `"'\t=1+1"`);
+    assert.equal(sanitizeCsvCell("\tfoo"), `"'\tfoo"`);
     assert.equal(sanitizeCsvCell('Normal "quoted", value'), `'"Normal ""quoted"", value"'`.slice(1, -1));
     assert.equal(sanitizeCsvCell("CB1142"), "CB1142");
 
@@ -369,5 +376,84 @@ describe("server.ts: Offline BFF API, Security Guardrails & Resilience Tests", (
     assert.ok(weatherProps.bestRideWindow);
     assert.ok(weatherProps.gearTips);
     assert.ok(weatherProps.hourly);
+  });
+
+  it("unwraps Fastly edge hop in getClientIp() without allowing direct XFF spoofing", () => {
+    assert.equal(isTrustedFastlyProxyIp("151.101.2.132"), true);
+    assert.equal(isTrustedFastlyProxyIp("203.0.113.5"), false);
+
+    // Behind Firebase Hosting (Fastly -> Cloud Run GFE): rightmost is Fastly PoP IP, client IP is hop -2
+    const viaFastlyReq = {
+      headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.77, 151.101.2.132" },
+      socket: { remoteAddress: "127.0.0.1" },
+    } as any;
+    assert.equal(getClientIp(viaFastlyReq), "198.51.100.77");
+
+    // Direct .run.app with spoofed XFF: rightmost is attacker IP appended by GFE
+    const directSpoofReq = {
+      headers: { "x-forwarded-for": "1.2.3.4, 203.0.113.99" },
+      socket: { remoteAddress: "127.0.0.1" },
+    } as any;
+    assert.equal(getClientIp(directSpoofReq), "203.0.113.99");
+  });
+
+  it("returns safe 400 JSON on malformed JSON, enforces strict CORS OPTIONS, and validates query params", async () => {
+    const badJsonRes = await originalFetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 TestBrowser",
+      },
+      body: "{malformed",
+    });
+    assert.equal(badJsonRes.status, 400);
+    assert.match(badJsonRes.headers.get("content-type") || "", /application\/json/i);
+    const badJsonBody = await badJsonRes.json();
+    assert.equal(badJsonBody.error, "Bad Request");
+
+    const allowedCors = await originalFetch(`${baseUrl}/api/healthz`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://fb.netdev.be" },
+    });
+    assert.equal(allowedCors.status, 204);
+    assert.equal(allowedCors.headers.get("access-control-allow-origin"), "https://fb.netdev.be");
+
+    const blockedCors = await originalFetch(`${baseUrl}/api/healthz`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(blockedCors.status, 204);
+    assert.equal(blockedCors.headers.get("access-control-allow-origin"), null);
+
+    const badHistoryFid = await originalFetch(`${baseUrl}/api/bike-history-query?featureID=../../etc/passwd`);
+    assert.equal(badHistoryFid.status, 400);
+
+    const badHistoryDate = await originalFetch(`${baseUrl}/api/bike-history-query?featureID=CB1101&startDate=bad`);
+    assert.equal(badHistoryDate.status, 400);
+
+    const badCountsFid = await originalFetch(`${baseUrl}/bike/api/counts?request=live&featureID=INVALID`);
+    assert.equal(badCountsFid.status, 400);
+
+    const missingHistoryFid = await originalFetch(`${baseUrl}/bike/api/counts?request=history`);
+    assert.equal(missingHistoryFid.status, 400);
+  });
+
+  it("enforces strict brute-force rate limiting on POST /api/admin/backfill and serves self-hosted /api-docs/swagger.css", async () => {
+    for (let i = 0; i < 5; i++) {
+      const r = await originalFetch(`${baseUrl}/api/admin/backfill`, {
+        method: "POST",
+        headers: { "X-Admin-Token": `wrong-token-${i}` },
+      });
+      assert.equal(r.status, 401);
+    }
+    const sixth = await originalFetch(`${baseUrl}/api/admin/backfill`, {
+      method: "POST",
+      headers: { "X-Admin-Token": "wrong-token-6" },
+    });
+    assert.equal(sixth.status, 429);
+
+    const cssRes = await originalFetch(`${baseUrl}/api-docs/swagger.css`);
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers.get("content-type") || "", /text\/css/i);
   });
 });

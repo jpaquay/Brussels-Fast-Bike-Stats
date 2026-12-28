@@ -319,6 +319,12 @@ describe("FB-W3A End-to-End Integration Suite (127.0.0.1:0, $0 Offline)", () => 
     assertSecurityHeaders(docsRes, "/docs");
     const docsHtml = await docsRes.text();
     assert.match(docsHtml, /src="\/api-docs\/swagger-init\.js"/);
+    assert.match(docsHtml, /src="\/vendor\/swagger-ui\/swagger-ui-bundle\.js"/);
+    assert.match(docsHtml, /href="\/api-docs\/swagger\.css"/);
+    assert.match(docsHtml, /<header class="top-header">/);
+    assert.match(docsHtml, /<div id="swagger-ui-wrapper">/);
+    assert.equal(/<main\b/i.test(docsHtml), false, "/docs SSR shell must not add duplicate <main>");
+    assert.equal(/unpkg\.com/i.test(docsHtml), false, "/docs must not reference unpkg.com");
     assert.match(docsHtml, /alt=""/);
 
     const initJsRes = await originalFetch(`${baseUrl}/api-docs/swagger-init.js`);
@@ -383,11 +389,24 @@ describe("FB-W3A End-to-End Integration Suite (127.0.0.1:0, $0 Offline)", () => 
       }
     }
 
-    // Verify Voice 2.0 AudioWorklet & PWA assets exist in public/
+    // Verify Voice 2.0 AudioWorklet, Swagger vendor, robots.txt & PWA assets exist in public/
     const publicDir = path.join(process.cwd(), "public");
     const workletFile = path.join(publicDir, WORKLET_MODULE_URL.replace(/^\//, ""));
     assert.ok(fs.existsSync(workletFile), `Missing AudioWorklet script at ${workletFile}`);
     assert.ok(fs.existsSync(path.join(publicDir, "manifest.webmanifest")), "Missing PWA manifest");
     assert.ok(fs.existsSync(path.join(publicDir, "sw.js")), "Missing PWA service worker");
+    assert.ok(fs.existsSync(path.join(publicDir, "robots.txt")), "Missing robots.txt");
+    assert.ok(fs.existsSync(path.join(publicDir, "vendor", "swagger-ui", "swagger-ui-bundle.js")), "Missing vendored Swagger UI bundle");
+    assert.ok(fs.existsSync(path.join(publicDir, "vendor", "swagger-ui", "swagger-ui.css")), "Missing vendored Swagger UI CSS");
+
+    // Verify firebase.json hosting ignore & tightened CSP
+    const fbJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), "firebase.json"), "utf8"));
+    const ignoreList: string[] = fbJson.hosting[0].ignore || [];
+    assert.ok(ignoreList.includes("server.cjs") && ignoreList.includes("server.cjs.map"), "firebase.json must ignore server.cjs*");
+    const wildcardRule = fbJson.hosting[0].headers.find((h: any) => h.source === "**");
+    const cspVal: string = wildcardRule.headers.find((h: any) => h.key === "Content-Security-Policy").value;
+    assert.equal(/unpkg\.com/i.test(cspVal), false, "Global CSP must not allow unpkg.com");
+    assert.match(cspVal, /worker-src 'self'/);
+    assert.match(cspVal, /manifest-src 'self'/);
   });
 });

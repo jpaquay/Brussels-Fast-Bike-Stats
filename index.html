@@ -30,13 +30,14 @@
       content="Real-time and multi-year Brussels Mobility bicycle counter analytics, interactive station map, and live weather impact."
     />
     <meta name="twitter:image" content="https://fb.netdev.be/images/fire_bike_logo.png" />
-    <!-- NetDev Unified Analytics & Consent Mode v2 (G-4XW5WFHVZT / G-VMWPB248HQ) -->
+    <!-- NetDev Unified Analytics & Consent Mode v2 -->
     <script src="/nd-analytics.js" defer></script>
     <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
     <div id="root">
-      <main class="fb-boot-shell" role="status" aria-live="polite" aria-label="Syncing Brussels Fast Bike Stats">
+      <main class="fb-boot-shell" aria-label="Brussels Fast Bike Stats">
+        <div role="status" aria-live="polite" aria-label="Syncing Brussels Fast Bike Stats">
         <header class="fb-boot-header">
           <div>
             <h1 class="fb-boot-title">Brussels Fast Bike Stats</h1>
@@ -58,6 +59,7 @@
             <div class="fb-boot-bar md" aria-hidden="true"></div>
             <p class="fb-boot-note">Syncing Open-Meteo Brussels conditions…</p>
           </section>
+        </div>
         </div>
       </main>
     </div>

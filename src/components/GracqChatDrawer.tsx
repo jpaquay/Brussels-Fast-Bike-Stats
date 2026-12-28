@@ -1,0 +1,601 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Image as ImageIcon,
+  Loader2,
+  Map as MapIcon,
+  Mic,
+  MicOff,
+  Send,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useLiveVoice } from '../hooks/useLiveVoice';
+import { LANG_LABELS } from '../i18n/translations';
+import { useI18n } from '../i18n/useI18n';
+import { trackEvent } from '../services/analytics';
+
+export interface GracqChatDrawerProps {
+  isOpen: boolean;
+  onClose: () => void;
+  isDark: boolean;
+}
+
+function isSafeMarkdownHref(href?: string): boolean {
+  if (!href) return false;
+  const trimmed = href.trim();
+  if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'mailto:'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSafeMarkdownImageSrc(src?: string): boolean {
+  if (!src) return false;
+  const trimmed = src.trim();
+  return trimmed.startsWith('/images/') && !trimmed.startsWith('//');
+}
+
+function sanitizeMarkdownUrl(url: string): string {
+  const trimmed = url.trim();
+  if (isSafeMarkdownHref(trimmed) || isSafeMarkdownImageSrc(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+const MARKDOWN_COMPONENTS = {
+  a: ({ href, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
+    if (!isSafeMarkdownHref(href)) {
+      return <span className="underline decoration-dotted">{children}</span>;
+    }
+    return (
+      <a
+        href={href!.trim()}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-blue-700 dark:text-blue-400 hover:underline break-all"
+      >
+        {children}
+      </a>
+    );
+  },
+  img: ({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) => {
+    if (!isSafeMarkdownImageSrc(src)) {
+      return (
+        <span className="text-xs italic opacity-80">
+          {alt ? `[${alt}]` : '[image omitted]'}
+        </span>
+      );
+    }
+    return (
+      <img
+        src={src!.trim()}
+        alt={alt || ''}
+        loading="lazy"
+        decoding="async"
+        className="rounded-lg max-w-full"
+      />
+    );
+  },
+};
+
+export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
+  isOpen,
+  onClose,
+  isDark,
+}) => {
+  const { lang, t } = useI18n();
+  const [chatMessages, setChatMessages] = useState<
+    { role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map' }[]
+  >([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatMode, setChatMode] = useState<'chat' | 'image' | 'map'>('chat');
+  const [isLoading, setIsLoading] = useState(false);
+
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap({
+    isOpen,
+    containerRef: drawerRef,
+    onClose,
+    initialFocusRef: inputRef,
+  });
+
+  const {
+    isConnected,
+    isRecording,
+    isSpeaking,
+    isReconnecting,
+    captureMode,
+    inputTranscript,
+    outputTranscript,
+    goAwayNotice,
+    error: voiceError,
+    connect,
+    disconnect,
+    startRecording,
+    stopRecording,
+    stopAllPlayback,
+  } = useLiveVoice({ lang });
+
+  useEffect(() => {
+    if (isOpen) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chatMessages, isOpen]);
+
+  const handleSendMessage = async (
+    e?: React.FormEvent,
+    forceInput?: string,
+    type: 'text' | 'high-think' | 'low-latency' = 'text',
+  ) => {
+    if (e) e.preventDefault();
+    const text = forceInput || chatInput;
+    if (!text.trim()) return;
+
+    trackEvent('ai_ask', {
+      chat_mode: chatMode,
+      prompt_type: type,
+      ui_lang: lang,
+    });
+
+    setChatInput('');
+    setIsLoading(true);
+
+    if (chatMode === 'image' && !forceInput) {
+      setChatMode('chat');
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
+      ]);
+      try {
+        const res = await fetch('/api/image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: text, aspectRatio: '16:9', lang }),
+        });
+        const data = await res.json();
+        if (data.imageUrl) {
+          setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl, type: 'image' }]);
+        } else if (data.throttled || data.text) {
+          setChatMessages((prev) => [
+            ...prev,
+            { role: 'model', text: data.text || data.message || t('gracqImageFailed') },
+          ]);
+        } else {
+          setChatMessages((prev) => [
+            ...prev,
+            { role: 'model', text: data.message || data.error || t('gracqImageFailed') },
+          ]);
+        }
+      } catch (err) {
+        console.error(err);
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    if (chatMode === 'map' && !forceInput) {
+      setChatMode('chat');
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
+      ]);
+      try {
+        const res = await fetch('/api/maps-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: text, lang }),
+        });
+        const data = await res.json();
+        const urlsText =
+          data.urls && data.urls.length > 0
+            ? `\n\n**${t('gracqMapSourcesHeading')}**\n${data.urls.map((u: string) => `- ${u}`).join('\n')}`
+            : '';
+        setChatMessages((prev) => [
+          ...prev,
+          { role: 'model', text: (data.text || data.message || data.error || '') + urlsText, type: 'map' },
+        ]);
+      } catch (err) {
+        console.error(err);
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    setChatMessages((prev) => [...prev, { role: 'user', text }]);
+
+    try {
+      let endpoint = '/api/chat';
+      let body: Record<string, unknown> = {
+        messages: [...chatMessages, { role: 'user', text }],
+        lang,
+      };
+
+      if (type === 'high-think') {
+        body.thinking = true;
+      } else if (type === 'low-latency') {
+        endpoint = '/api/stats-analysis';
+        body = { dataContext: text, lang };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'model', text: data.text || data.message || data.error || t('gracqError') },
+      ]);
+    } catch {
+      setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGenerateImage = () => {
+    setChatMode((prev) => (prev === 'image' ? 'chat' : 'image'));
+    if (chatMode !== 'image') setChatInput(t('gracqSampleImagePrompt'));
+  };
+
+  const handleMapsGrounding = () => {
+    setChatMode((prev) => (prev === 'map' ? 'chat' : 'map'));
+    if (chatMode !== 'map') setChatInput(t('gracqSampleMapPrompt'));
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40 transition-opacity duration-200"
+        aria-hidden="true"
+      />
+      <div
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="gracq-drawer-title"
+        className="fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl transition-transform duration-200"
+      >
+        <div
+          className={`w-full h-full flex flex-col border-l backdrop-blur-xl overflow-hidden ${
+            isDark
+              ? 'bg-[#0f172a]/95 border-white/10 text-white'
+              : 'bg-white/95 border-slate-200 text-slate-900'
+          }`}
+        >
+          {/* Drawer Header */}
+          <div
+            className={`p-4 border-b flex items-center justify-between ${
+              isDark ? 'border-white/10 bg-black/40' : 'border-slate-200 bg-slate-100/80'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="relative">
+                <div className="w-10 h-10 bg-blue-700 rounded-xl flex items-center justify-center shadow-inner">
+                  <Sparkles className="w-5 h-5 text-white" aria-hidden="true" />
+                </div>
+                <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full" />
+              </div>
+              <div>
+                <h2 id="gracq-drawer-title" className="font-bold text-sm">
+                  {t('gracqAssistant')}
+                </h2>
+                <p className="text-[11px] text-blue-700 dark:text-blue-400 font-semibold">
+                  {t('gracqSubtitle')} • {LANG_LABELS[lang].short}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleMapsGrounding}
+                title={t('mapsGrounding')}
+                aria-label={t('mapsGrounding')}
+                aria-pressed={chatMode === 'map'}
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                  chatMode === 'map'
+                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40'
+                    : isDark
+                      ? 'bg-white/5 hover:bg-white/10 text-slate-300'
+                      : 'bg-white hover:bg-slate-100 text-slate-700 shadow-sm'
+                }`}
+              >
+                <MapIcon size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateImage}
+                title={t('generateImage')}
+                aria-label={t('generateImage')}
+                aria-pressed={chatMode === 'image'}
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                  chatMode === 'image'
+                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40'
+                    : isDark
+                      ? 'bg-white/5 hover:bg-white/10 text-slate-300'
+                      : 'bg-white hover:bg-slate-100 text-slate-700 shadow-sm'
+                }`}
+              >
+                <ImageIcon size={16} aria-hidden="true" />
+              </button>
+
+              {/* Close / Fold Drawer Button */}
+              <button
+                type="button"
+                onClick={onClose}
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                  isDark
+                    ? 'bg-white/10 hover:bg-white/20 text-white'
+                    : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                }`}
+                title={t('closePanel')}
+                aria-label={t('closePanel')}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Live Voice 2.0 Status Bar */}
+          {(isConnected || isReconnecting || voiceError || goAwayNotice) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`px-4 py-2 border-b text-[11px] flex flex-col gap-1 ${
+                isDark
+                  ? 'border-white/10 bg-blue-950/40 text-blue-200'
+                  : 'border-blue-100 bg-blue-50 text-blue-900'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      voiceError
+                        ? 'bg-red-500'
+                        : isReconnecting
+                          ? 'bg-amber-400 animate-pulse'
+                          : isSpeaking
+                            ? 'bg-emerald-400 animate-ping'
+                            : 'bg-emerald-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {voiceError
+                      ? voiceError
+                      : isReconnecting
+                        ? goAwayNotice || t('voiceReconnecting')
+                        : isSpeaking
+                          ? t('voiceSpeaking')
+                          : isRecording
+                            ? captureMode === 'worklet'
+                              ? t('voiceListeningWorklet')
+                              : t('voiceListeningPcm')
+                            : t('voiceConnected')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {isSpeaking && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        trackEvent('voice_session', {
+                          action: 'mute',
+                          capture_mode: captureMode,
+                          ui_lang: lang,
+                        });
+                        stopAllPlayback();
+                      }}
+                      className="px-2 py-1 min-h-[24px] rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer"
+                    >
+                      {t('voiceMuteBtn')}
+                    </button>
+                  )}
+                  {isConnected && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        trackEvent('voice_session', {
+                          action: 'disconnect',
+                          capture_mode: captureMode,
+                          ui_lang: lang,
+                        });
+                        disconnect();
+                      }}
+                      className="px-2 py-1 min-h-[24px] rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer"
+                    >
+                      {t('voiceDisconnectBtn')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {(inputTranscript || outputTranscript) && (
+                <p className="text-[10px] opacity-85 truncate">
+                  {outputTranscript || inputTranscript}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Chat Messages */}
+          <div
+            role="log"
+            aria-live="polite"
+            aria-label={t('gracqAssistant')}
+            className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar"
+          >
+            <div
+              className={`p-3 rounded-2xl text-sm leading-relaxed rounded-tl-sm w-[90%] ${
+                isDark ? 'bg-black/40 text-slate-200' : 'bg-slate-100 text-slate-800'
+              }`}
+            >
+              {t('gracqWelcome')}
+            </div>
+
+            {chatMessages.map((msg, i) => (
+              <div
+                key={i}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`p-3 rounded-2xl text-sm leading-relaxed max-w-[90%] ${
+                    msg.role === 'user'
+                      ? 'bg-blue-700 text-white rounded-tr-sm'
+                      : isDark
+                        ? 'bg-black/40 text-slate-200 rounded-tl-sm'
+                        : 'bg-slate-100 text-slate-800 rounded-tl-sm'
+                  }`}
+                >
+                  {msg.type === 'image' ? (
+                    <img
+                      src={msg.text}
+                      alt={t('gracqGeneratedImageAlt')}
+                      className="rounded-lg max-w-full"
+                    />
+                  ) : (
+                    <div className="markdown-body text-sm">
+                      <ReactMarkdown
+                        urlTransform={sanitizeMarkdownUrl}
+                        components={MARKDOWN_COMPONENTS}
+                      >
+                        {msg.text}
+                      </ReactMarkdown>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            {isLoading && (
+              <div className="flex justify-start">
+                <div
+                  className={`p-3 rounded-2xl text-sm rounded-tl-sm flex items-center gap-2 ${
+                    isDark ? 'bg-black/40 text-slate-300' : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" /> {t('gracqThinking')}
+                </div>
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Chat Input */}
+          <div
+            className={`p-4 border-t ${
+              isDark ? 'border-white/10 bg-black/40' : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <form onSubmit={handleSendMessage} className="flex items-center gap-2 relative">
+              <input
+                ref={inputRef}
+                type="text"
+                aria-label={t('gracqAssistant')}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder={
+                  chatMode === 'image'
+                    ? t('gracqPlaceholderImage')
+                    : chatMode === 'map'
+                      ? t('gracqPlaceholderMap')
+                      : t('gracqPlaceholderChat')
+                }
+                className={`flex-1 pl-4 pr-10 py-2.5 rounded-xl text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
+                  isDark
+                    ? 'bg-white/5 focus:bg-white/10 text-white placeholder:text-slate-400'
+                    : 'bg-white border border-slate-300 focus:border-blue-600 text-slate-900 placeholder:text-slate-500 shadow-sm'
+                }`}
+              />
+
+              {isConnected ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    trackEvent('voice_session', {
+                      action: isRecording ? 'stop_recording' : 'start_recording',
+                      capture_mode: captureMode,
+                      ui_lang: lang,
+                    });
+                    if (isRecording) {
+                      stopRecording();
+                    } else {
+                      startRecording();
+                    }
+                  }}
+                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                    isRecording
+                      ? 'text-red-500 animate-pulse bg-red-500/10'
+                      : isDark
+                        ? 'text-slate-300 hover:text-white hover:bg-white/10'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                  title={isRecording ? t('stopRecording') : t('speakToGracq')}
+                  aria-label={isRecording ? t('stopRecording') : t('speakToGracq')}
+                >
+                  {isRecording ? (
+                    <MicOff size={16} aria-hidden="true" />
+                  ) : (
+                    <Mic size={16} aria-hidden="true" />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    trackEvent('voice_session', {
+                      action: 'connect',
+                      capture_mode: captureMode,
+                      ui_lang: lang,
+                    });
+                    connect();
+                  }}
+                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                    isDark
+                      ? 'text-blue-400 hover:text-blue-300 hover:bg-white/10'
+                      : 'text-blue-700 hover:text-blue-800 hover:bg-blue-50'
+                  }`}
+                  title={t('connectVoice')}
+                  aria-label={t('connectVoice')}
+                >
+                  <Mic size={16} aria-hidden="true" />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                disabled={!chatInput.trim() || isLoading}
+                aria-label={t('gracqSendAria')}
+                className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center hover:bg-blue-600 disabled:opacity-50 disabled:hover:bg-blue-700 transition-colors shrink-0 shadow-sm cursor-pointer"
+              >
+                <Send size={16} aria-hidden="true" />
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+};

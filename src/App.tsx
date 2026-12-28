@@ -1,13 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { useLiveVoice } from './hooks/useLiveVoice';
 import {
-  Mic,
-  MicOff,
-  Send,
-  Image as ImageIcon,
-  Map as MapIcon,
-  Loader2,
   Sparkles,
   Sun,
   Moon,
@@ -23,7 +15,6 @@ import {
   RefreshCw,
   ArrowLeftRight,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
 import { RideabilityCard } from './components/RideabilityCard';
 import { EcoImpactTicker } from './components/EcoImpactTicker';
 import { COUNTER_PHOTOS } from './data/counterPhotos';
@@ -33,6 +24,7 @@ import type { BrusselsWeatherReport } from './services/weatherEngine';
 import { useI18n } from './i18n/useI18n';
 import { LANG_LABELS, SUPPORTED_LANGS, type SupportedLang } from './i18n/translations';
 import { setAnalyticsContext, trackEvent } from './services/analytics';
+import { useFocusTrap } from './hooks/useFocusTrap';
 
 const MapTab = lazy(() => import('./components/MapTab').then((m) => ({ default: m.MapTab })));
 const AnalyticsTab = lazy(() =>
@@ -46,36 +38,9 @@ const CounterDetails = lazy(() =>
 const ShareSnapshotModal = lazy(() =>
   import('./components/ShareSnapshotModal').then((m) => ({ default: m.ShareSnapshotModal })),
 );
-
-function isSafeMarkdownHref(href?: string): boolean {
-  if (!href) return false;
-  const trimmed = href.trim();
-  if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
-  } catch {
-    return false;
-  }
-}
-
-const MARKDOWN_COMPONENTS = {
-  a: ({ href, children }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
-    if (!isSafeMarkdownHref(href)) {
-      return <span className="underline decoration-dotted">{children}</span>;
-    }
-    return (
-      <a
-        href={href!.trim()}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-blue-500 hover:underline break-all"
-      >
-        {children}
-      </a>
-    );
-  },
-};
+const GracqChatDrawer = lazy(() =>
+  import('./components/GracqChatDrawer').then((m) => ({ default: m.GracqChatDrawer })),
+);
 
 const FB_SWR_TTL_MS = 6 * 60 * 60 * 1000;
 const FB_SWR_WEATHER_KEY = 'fb_swr_weather_v1';
@@ -86,14 +51,19 @@ function readSwrCache<T>(key: string): T | null {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { savedAt?: number; payload?: T };
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; payload?: unknown };
     if (
       parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
       typeof parsed.savedAt === 'number' &&
+      Number.isFinite(parsed.savedAt) &&
       Date.now() - parsed.savedAt <= FB_SWR_TTL_MS &&
-      parsed.payload !== undefined
+      parsed.payload !== null &&
+      typeof parsed.payload === 'object' &&
+      !Array.isArray(parsed.payload)
     ) {
-      return parsed.payload;
+      return parsed.payload as T;
     }
   } catch {
     // ignore storage errors
@@ -211,11 +181,6 @@ export default function App() {
       ? parseTabFromUrl(window.location.pathname, window.location.search)
       : 'dashboard',
   );
-  const [chatMessages, setChatMessages] = useState<
-    { role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map' }[]
-  >([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatMode, setChatMode] = useState<'chat' | 'image' | 'map'>('chat');
   const initialCachedBikes = useMemo(
     () => readSwrCache<{ data: any; observedAt: string | null }>(FB_SWR_BIKES_KEY),
     [],
@@ -225,7 +190,6 @@ export default function App() {
     [],
   );
 
-  const [isLoading, setIsLoading] = useState(false);
   const [bikeData, setBikeData] = useState<any>(() => initialCachedBikes?.data ?? null);
   const [isBikeLoading, setIsBikeLoading] = useState<boolean>(() => !initialCachedBikes?.data);
   const [bikeDataSource, setBikeDataSource] = useState<string>(() =>
@@ -250,8 +214,9 @@ export default function App() {
   // Real-time streaming toggle state (OFF BY DEFAULT per user request)
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
 
-  // Gracq AI Agent Slide-Over Drawer state (Folded out on right overlay)
+  // Gracq AI Agent Slide-Over Drawer state (lazy-loaded on first open)
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
+  const [hasOpenedChat, setHasOpenedChat] = useState<boolean>(false);
 
   // Deep-linkable selected counter & comparison station state
   const [selectedCounterId, setSelectedCounterId] = useState<string>(() =>
@@ -273,8 +238,9 @@ export default function App() {
   const [showInfoModal, setShowInfoModal] = useState<boolean>(false);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [hasOpenedShareModal, setHasOpenedShareModal] = useState<boolean>(false);
+  const [isPrivacyOpen, setIsPrivacyOpen] = useState<boolean>(false);
 
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const infoModalRef = useRef<HTMLDivElement | null>(null);
   const privacyDialogRef = useRef<HTMLDialogElement>(null);
 
   const openPrivacyDialog = useCallback(() => {
@@ -287,16 +253,38 @@ export default function App() {
         dlg.setAttribute('open', '');
       }
     }
+    setIsPrivacyOpen(true);
   }, []);
 
   const closePrivacyDialog = useCallback(() => {
     const dlg = privacyDialogRef.current;
+    setIsPrivacyOpen(false);
     if (!dlg) return;
     if (typeof dlg.close === 'function') {
-      dlg.close();
+      if (dlg.open) dlg.close();
     } else {
       dlg.removeAttribute('open');
     }
+  }, []);
+
+  const closeInfoModal = useCallback(() => setShowInfoModal(false), []);
+  const closeChatDrawer = useCallback(() => setIsChatOpen(false), []);
+
+  useFocusTrap({
+    isOpen: showInfoModal,
+    containerRef: infoModalRef,
+    onClose: closeInfoModal,
+  });
+
+  useFocusTrap({
+    isOpen: isPrivacyOpen,
+    containerRef: privacyDialogRef,
+    onClose: closePrivacyDialog,
+  });
+
+  const openChatDrawer = useCallback(() => {
+    setHasOpenedChat(true);
+    setIsChatOpen(true);
   }, []);
 
   const openShareModal = useCallback(() => {
@@ -347,43 +335,28 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Global Escape handler for modals & drawer (respects nested modal defaultPrevented)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (showShareModal) {
-        setShowShareModal(false);
-      } else if (showInfoModal) {
-        setShowInfoModal(false);
-      } else if (showDetailsModal) {
-        setShowDetailsModal(false);
-      } else if (isChatOpen) {
-        setIsChatOpen(false);
+  const handleTabChange = useCallback(
+    (tab: ActiveTab, _path: string, e?: React.MouseEvent) => {
+      if (e) e.preventDefault();
+      if (tab !== activeTab) {
+        trackEvent('tab_switch', {
+          tab_name: tab,
+          previous_tab: activeTab,
+          ui_lang: lang,
+          ui_theme: theme,
+        });
       }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showShareModal, showInfoModal, showDetailsModal, isChatOpen]);
-
-  const handleTabChange = (tab: ActiveTab, _path: string, e?: React.MouseEvent) => {
-    if (e) e.preventDefault();
-    if (tab !== activeTab) {
-      trackEvent('tab_switch', {
-        tab_name: tab,
-        previous_tab: activeTab,
-        ui_lang: lang,
-        ui_theme: theme,
+      setActiveTab(tab);
+      syncDeepLinkUrl({
+        tab,
+        station: selectedCounterId,
+        compare: compareCounterId,
+        lang,
+        push: true,
       });
-    }
-    setActiveTab(tab);
-    syncDeepLinkUrl({
-      tab,
-      station: selectedCounterId,
-      compare: compareCounterId,
-      lang,
-      push: true,
-    });
-  };
+    },
+    [activeTab, lang, theme, selectedCounterId, compareCounterId],
+  );
 
   // Fetch Live Weather for Brussels
   const fetchLiveBrusselsWeather = useCallback(async () => {
@@ -411,7 +384,7 @@ export default function App() {
     fetchLiveBrusselsWeather();
   }, [fetchLiveBrusselsWeather, realWeather, activeTab]);
 
-  // Fetch Live Bike Data & Devices
+  // Fetch Live Bike Data
   const fetchBikeData = useCallback(async () => {
     try {
       const res = await fetch('/api/bike-data');
@@ -424,7 +397,8 @@ export default function App() {
       const data = await res.json();
       if (data?.data && typeof data.data === 'object') {
         setBikeData(data.data);
-        const requestDate = typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
+        const requestDate =
+          typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
         let latestCntTime: string | null = null;
         for (const entry of Object.values(data.data) as Array<{ cnt_time?: string }>) {
           if (entry?.cnt_time && (!latestCntTime || entry.cnt_time > latestCntTime)) {
@@ -447,12 +421,16 @@ export default function App() {
     fetchLiveBrusselsWeather();
   }, [fetchLiveBrusselsWeather]);
 
+  // Initial mount fetch: prioritize critical telemetry first, defer /api/bike-devices until idle
   useEffect(() => {
+    fetchBikeData();
+
+    let cancelled = false;
     const fetchDevices = async () => {
       try {
         const res = await fetch('/api/bike-devices');
         const data = await res.json();
-        if (data?.features) {
+        if (!cancelled && data?.features) {
           setDevicesList(data.features);
         }
       } catch (err) {
@@ -460,17 +438,35 @@ export default function App() {
       }
     };
 
-    fetchBikeData();
-    fetchDevices();
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
 
-    let interval: ReturnType<typeof setInterval> | null = null;
-    if (isStreaming) {
-      interval = setInterval(fetchBikeData, 10000);
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      const idleId = idleWindow.requestIdleCallback(() => {
+        void fetchDevices();
+      }, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        idleWindow.cancelIdleCallback?.(idleId);
+      };
     }
 
+    const timerId = window.setTimeout(() => {
+      void fetchDevices();
+    }, 300);
     return () => {
-      if (interval) clearInterval(interval);
+      cancelled = true;
+      window.clearTimeout(timerId);
     };
+  }, [fetchBikeData]);
+
+  // Real-time 10s polling only when live streaming is enabled
+  useEffect(() => {
+    if (!isStreaming) return;
+    const interval = setInterval(fetchBikeData, 10000);
+    return () => clearInterval(interval);
   }, [isStreaming, fetchBikeData]);
 
   // Resolve metadata if a deep-linked station was loaded before devicesList arrived
@@ -482,28 +478,6 @@ export default function App() {
       if (found) setSelectedCounterMeta(found);
     }
   }, [selectedCounterId, devicesList, selectedCounterMeta]);
-
-  const {
-    isConnected,
-    isRecording,
-    isSpeaking,
-    isReconnecting,
-    captureMode,
-    inputTranscript,
-    outputTranscript,
-    goAwayNotice,
-    error: voiceError,
-    connect,
-    disconnect,
-    startRecording,
-    stopRecording,
-    stopAllPlayback,
-  } = useLiveVoice({ lang });
-
-  // Scroll to bottom of chat
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages]);
 
   const toggleTheme = (newTheme: 'dark' | 'light') => {
     if (newTheme !== theme) {
@@ -582,119 +556,6 @@ export default function App() {
         action: 'compare_banner',
       });
     }
-  };
-
-  const handleSendMessage = async (
-    e?: React.FormEvent,
-    forceInput?: string,
-    type: 'text' | 'high-think' | 'low-latency' = 'text',
-  ) => {
-    if (e) e.preventDefault();
-    const text = forceInput || chatInput;
-    if (!text.trim()) return;
-
-    trackEvent('ai_ask', {
-      chat_mode: chatMode,
-      prompt_type: type,
-      ui_lang: lang,
-    });
-
-    setChatInput('');
-    setIsLoading(true);
-
-    if (chatMode === 'image' && !forceInput) {
-      setChatMode('chat');
-      setChatMessages((prev) => [
-        ...prev,
-        { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
-      ]);
-      try {
-        const res = await fetch('/api/image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: text, aspectRatio: '16:9', lang }),
-        });
-        const data = await res.json();
-        if (data.imageUrl) {
-          setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl, type: 'image' }]);
-        } else {
-          setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqImageFailed') }]);
-        }
-      } catch (err) {
-        console.error(err);
-        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
-      } finally {
-        setIsLoading(false);
-      }
-      return;
-    }
-
-    if (chatMode === 'map' && !forceInput) {
-      setChatMode('chat');
-      setChatMessages((prev) => [
-        ...prev,
-        { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
-      ]);
-      try {
-        const res = await fetch('/api/maps-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: text, lang }),
-        });
-        const data = await res.json();
-        const urlsText =
-          data.urls && data.urls.length > 0
-            ? `\n\n**${t('gracqMapSourcesHeading')}**\n${data.urls.map((u: string) => `- ${u}`).join('\n')}`
-            : '';
-        setChatMessages((prev) => [...prev, { role: 'model', text: data.text + urlsText, type: 'map' }]);
-      } catch (err) {
-        console.error(err);
-        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
-      } finally {
-        setIsLoading(false);
-      }
-      return;
-    }
-
-    setChatMessages((prev) => [...prev, { role: 'user', text }]);
-
-    try {
-      let endpoint = '/api/chat';
-      let body: Record<string, unknown> = {
-        messages: [...chatMessages, { role: 'user', text }],
-        lang,
-      };
-
-      if (type === 'high-think') {
-        body.thinking = true;
-      } else if (type === 'low-latency') {
-        endpoint = '/api/stats-analysis';
-        body = { dataContext: text, lang };
-      }
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-
-      setChatMessages((prev) => [...prev, { role: 'model', text: data.text || data.error }]);
-    } catch {
-      setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleGenerateImage = () => {
-    setChatMode((prev) => (prev === 'image' ? 'chat' : 'image'));
-    if (chatMode !== 'image') setChatInput(t('gracqSampleImagePrompt'));
-  };
-
-  const handleMapsGrounding = () => {
-    setChatMode((prev) => (prev === 'map' ? 'chat' : 'map'));
-    if (chatMode !== 'map') setChatInput(t('gracqSampleMapPrompt'));
   };
 
   // Corridor & Ecological Impact Intelligence (memoized client-side rollup)
@@ -787,8 +648,6 @@ export default function App() {
   const cardBgClass = isDark
     ? 'bg-white/[0.03] border-white/10 text-white'
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
-  const meshDark2 = 'bg-blue-600/10 blur-[150px]';
-  const meshLight2 = 'bg-blue-300/30 blur-[150px]';
 
   // Fallback counter list
   const activeDevices =
@@ -818,27 +677,29 @@ export default function App() {
   const primaryCompareId = selectedCounterId || 'CB1142';
 
   return (
-    <MotionConfig reducedMotion="user">
     <div
       className={`w-full h-full font-sans overflow-hidden flex flex-col relative transition-colors duration-300 ${bgClass}`}
     >
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-600 focus:text-white focus:text-xs focus:font-bold focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-emerald-700 focus:text-white focus:text-xs focus:font-bold focus:shadow-lg"
       >
         {t('skipToMainContent')}
       </a>
 
-      {/* Bottom Background Mesh Gradient Only */}
+      {/* Lightweight Ambient Background Gradient (avoids 150px GPU blur on mobile) */}
       <div
-        className={`absolute bottom-[-10%] right-[-10%] w-[60%] h-[60%] rounded-full transition-all pointer-events-none ${
-          isDark ? meshDark2 : meshLight2
+        aria-hidden="true"
+        className={`absolute inset-0 pointer-events-none ${
+          isDark
+            ? 'bg-[radial-gradient(circle_at_90%_90%,rgba(37,99,235,0.12),transparent_55%)]'
+            : 'bg-[radial-gradient(circle_at_90%_90%,rgba(147,197,253,0.28),transparent_55%)]'
         }`}
       />
 
       {/* Full Page Width Top Navigation Header (Mobile-Responsive) */}
       <header
-        className={`fixed top-0 left-0 right-0 w-full min-h-16 z-40 px-3 sm:px-6 py-2 border-b backdrop-blur-xl transition-all flex flex-wrap items-center justify-between gap-2 shadow-sm ${
+        className={`fixed top-0 left-0 right-0 w-full min-h-16 z-40 px-3 sm:px-6 py-2 border-b transition-colors flex flex-wrap items-center justify-between gap-2 shadow-sm ${
           isDark
             ? 'bg-[#15171A]/95 border-white/10 shadow-black/60'
             : 'bg-white/95 border-slate-200 shadow-slate-200/60'
@@ -849,15 +710,19 @@ export default function App() {
           <a
             href="https://fb.netdev.be"
             target="_self"
-            className="flex items-center gap-2.5 pr-2 sm:pr-3 border-r border-slate-500/20 hover:opacity-85 transition-opacity"
+            className="flex items-center gap-2.5 pr-2 sm:pr-3 border-r border-slate-500/20 hover:opacity-85 transition-opacity min-h-[36px]"
             title="Open fb.netdev.be"
           >
             <img
-              src="/images/fire_bike_logo.png"
+              src="/images/fire_bike_logo_80.webp"
               alt="Fire Bike Logo"
+              width={40}
+              height={40}
+              decoding="async"
+              fetchPriority="high"
               className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover border-2 border-amber-400/80 shadow-lg shadow-amber-500/30"
             />
-            <span className="font-black text-xs sm:text-sm tracking-wide bg-gradient-to-r from-amber-400 via-emerald-400 to-teal-400 bg-clip-text text-transparent whitespace-nowrap">
+            <span className="font-black text-xs sm:text-sm tracking-wide bg-gradient-to-r from-amber-500 via-emerald-600 to-teal-600 dark:from-amber-400 dark:via-emerald-400 dark:to-teal-400 bg-clip-text text-transparent whitespace-nowrap">
               {t('appTitle')}
             </span>
           </a>
@@ -866,15 +731,16 @@ export default function App() {
           <button
             type="button"
             onClick={handleToggleStream}
-            className={`px-2.5 py-1 text-[10px] sm:text-[11px] font-bold rounded-full flex items-center gap-1.5 transition-all cursor-pointer border ${
+            className={`px-2.5 py-1 min-h-[26px] text-[10px] sm:text-[11px] font-bold rounded-full flex items-center gap-1.5 transition-all cursor-pointer border ${
               isStreaming
-                ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/40 shadow-sm shadow-emerald-500/20'
-                : 'bg-slate-500/10 text-slate-500 dark:text-slate-400 border-slate-500/20 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/40 shadow-sm shadow-emerald-500/20'
+                : 'bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/25 hover:text-slate-900 dark:hover:text-white'
             }`}
             title={isStreaming ? t('streamOnTooltip') : t('streamOffTooltip')}
             aria-pressed={isStreaming}
           >
             <span
+              aria-hidden="true"
               className={`w-2 h-2 rounded-full ${
                 isStreaming ? 'bg-emerald-500 animate-ping' : 'bg-slate-500'
               }`}
@@ -888,10 +754,10 @@ export default function App() {
               aria-label={t('allCounters', { count: activeDevices.length })}
               value={selectedCounterId}
               onChange={(e) => handleSelectCounter(e.target.value, undefined, 'header_select')}
-              className={`px-3 py-1 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border transition-all max-w-[240px] ${
+              className={`px-3 py-1 min-h-[28px] text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer border transition-all max-w-[240px] ${
                 isDark
                   ? 'bg-black/80 border-white/20 text-emerald-400 hover:border-emerald-500'
-                  : 'bg-slate-100 border-slate-300 text-emerald-700 hover:border-emerald-500'
+                  : 'bg-slate-100 border-slate-300 text-emerald-800 hover:border-emerald-600'
               }`}
             >
               <option value="">🚴 {t('allCounters', { count: activeDevices.length })}</option>
@@ -949,10 +815,10 @@ export default function App() {
                 : item.tab === 'docs'
                   ? isDark
                     ? 'text-blue-400 hover:text-blue-300'
-                    : 'text-blue-700 hover:text-blue-900'
+                    : 'text-blue-800 hover:text-blue-950'
                   : isDark
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-500 hover:text-slate-900';
+                    ? 'text-slate-300 hover:text-white'
+                    : 'text-slate-700 hover:text-slate-900';
 
               return (
                 <a
@@ -960,23 +826,18 @@ export default function App() {
                   href={item.path}
                   aria-current={isActive ? 'page' : undefined}
                   onClick={(e) => handleTabChange(item.tab, item.path, e)}
-                  className={`relative px-2.5 py-1 rounded-full text-xs font-bold transition-colors ${textClass} ${
-                    !isActive && item.tab === 'docs'
-                      ? isDark
-                        ? 'bg-blue-500/15 hover:bg-blue-500/25'
-                        : 'bg-blue-50 hover:bg-blue-100'
-                      : ''
+                  className={`relative px-2.5 py-1 min-h-[26px] inline-flex items-center rounded-full text-xs font-bold transition-colors ${textClass} ${
+                    isActive
+                      ? activePillClass
+                      : item.tab === 'docs'
+                        ? isDark
+                          ? 'bg-blue-500/15 hover:bg-blue-500/25'
+                          : 'bg-blue-50 hover:bg-blue-100'
+                        : 'hover:bg-slate-500/10'
                   }`}
                 >
-                  {isActive && (
-                    <motion.span
-                      layoutId="active-nav-pill"
-                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                      className={`absolute inset-0 rounded-full ${activePillClass}`}
-                    />
-                  )}
                   <span className="relative z-10 flex items-center gap-1">
-                    {'isDocs' in item && item.isDocs && <BookOpen size={13} />}
+                    {'isDocs' in item && item.isDocs && <BookOpen size={13} aria-hidden="true" />}
                     {item.label}
                   </span>
                 </a>
@@ -1001,21 +862,14 @@ export default function App() {
                   onClick={() => handleLanguageChange(code)}
                   aria-pressed={active}
                   title={LANG_LABELS[code].native}
-                  className={`relative px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                  className={`relative px-2.5 py-1 min-h-[24px] min-w-[28px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                     active
-                      ? 'text-white'
+                      ? 'bg-emerald-700 text-white shadow-xs'
                       : isDark
-                        ? 'text-slate-400 hover:text-white'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'text-slate-300 hover:text-white'
+                        : 'text-slate-700 hover:text-slate-900'
                   }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="active-lang-pill"
-                      transition={{ type: 'spring', stiffness: 450, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-emerald-600 shadow-xs"
-                    />
-                  )}
                   <span className="relative z-10">{LANG_LABELS[code].short}</span>
                 </button>
               );
@@ -1029,7 +883,7 @@ export default function App() {
                 trackEvent('cta_click', { cta_id: 'header_share_pulse', tab_name: activeTab });
                 openShareModal();
               }}
-              className={`p-1.5 rounded-full transition-all cursor-pointer ${
+              className={`p-1.5 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-full transition-all cursor-pointer ${
                 isDark
                   ? 'hover:bg-white/10 text-emerald-400'
                   : 'hover:bg-emerald-50 text-emerald-700'
@@ -1037,7 +891,7 @@ export default function App() {
               title={t('sharePulse')}
               aria-label={t('sharePulse')}
             >
-              <Share2 size={15} />
+              <Share2 size={15} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -1045,13 +899,13 @@ export default function App() {
                 trackEvent('cta_click', { cta_id: 'header_info_modal', tab_name: activeTab });
                 setShowInfoModal(true);
               }}
-              className={`p-1.5 rounded-full transition-all cursor-pointer ${
-                isDark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-600'
+              className={`p-1.5 min-w-[26px] min-h-[26px] inline-flex items-center justify-center rounded-full transition-all cursor-pointer ${
+                isDark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
               }`}
               title={t('dataSourcesTitle')}
               aria-label={t('dataSourcesTitle')}
             >
-              <Info size={15} />
+              <Info size={15} aria-hidden="true" />
             </button>
             <div
               className={`flex items-center gap-1 p-1 rounded-full ${
@@ -1061,28 +915,30 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => toggleTheme('light')}
-                className={`p-1 rounded-full transition-all cursor-pointer ${
+                className={`p-1.5 min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-full transition-all cursor-pointer ${
                   !isDark
-                    ? 'bg-white shadow-md text-amber-500 font-bold'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-white shadow-md text-amber-700 font-bold'
+                    : 'text-slate-300 hover:text-white'
                 }`}
                 title={t('lightMode')}
                 aria-label={t('lightMode')}
+                aria-pressed={!isDark}
               >
-                <Sun size={13} />
+                <Sun size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={() => toggleTheme('dark')}
-                className={`p-1 rounded-full transition-all cursor-pointer ${
+                className={`p-1.5 min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-full transition-all cursor-pointer ${
                   isDark
                     ? 'bg-[#2A2D35] shadow-lg text-blue-400 font-bold'
-                    : 'text-slate-500 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
                 title={t('darkMode')}
                 aria-label={t('darkMode')}
+                aria-pressed={isDark}
               >
-                <Moon size={13} />
+                <Moon size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -1095,17 +951,17 @@ export default function App() {
           type="button"
           onClick={() => {
             trackEvent('cta_click', { cta_id: 'open_gracq_ai', tab_name: activeTab });
-            setIsChatOpen(true);
+            openChatDrawer();
           }}
-          className="fixed bottom-16 right-4 sm:right-6 z-40 px-4 py-2.5 bg-blue-600 text-white rounded-2xl font-bold text-xs flex items-center gap-2 shadow-2xl hover:bg-blue-500 transition-all border border-blue-400/40 hover:scale-105 cursor-pointer"
+          className="fixed bottom-20 sm:bottom-16 right-4 sm:right-6 z-40 px-4 py-2.5 min-h-[40px] bg-blue-700 text-white rounded-2xl font-bold text-xs flex items-center gap-2 shadow-2xl hover:bg-blue-600 transition-all border border-blue-400/40 hover:scale-105 cursor-pointer"
         >
-          <Sparkles size={16} className="text-amber-300 animate-pulse" /> {t('gracqAssistant')}
+          <Sparkles size={16} className="text-amber-300 animate-pulse" aria-hidden="true" /> {t('gracqAssistant')}
         </button>
       )}
 
       {/* Scrollable Main Content Container */}
       <main id="main-content" tabIndex={-1} className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar outline-none">
-        <section className="w-full flex flex-col gap-5 sm:gap-6 p-4 sm:p-6 pt-28 sm:pt-20 pb-16 transition-all duration-300">
+        <section className="w-full flex flex-col gap-5 sm:gap-6 p-4 sm:p-6 pt-28 sm:pt-20 pb-24 sm:pb-16 transition-all duration-300">
           {/* Stale-Data / Offline Indicator Banner */}
           {isDataStale && (
             <div
@@ -1143,27 +999,19 @@ export default function App() {
           )}
 
           {/* DYNAMIC TAB CONTENT */}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
-              className="flex flex-col gap-5 sm:gap-6"
-            >
+          <div className="flex flex-col gap-5 sm:gap-6">
               <Suspense fallback={<TabSkeleton isDark={isDark} />}>
           {activeTab === 'dashboard' && (
             <>
               {/* SIDE-BY-SIDE ROW 1 (RESPONSIVE): TOTAL FLOW (12 -> lg:7) + RIDEABILITY CARD (12 -> lg:5) */}
-              <div className="grid grid-cols-12 gap-4 sm:gap-6 flex-none">
+              <div className="grid grid-cols-12 gap-4 sm:gap-6 flex-none lg:min-h-[520px]">
                 {/* Brussels Total Flow Card */}
                 <div
-                  className={`col-span-12 lg:col-span-7 border backdrop-blur-2xl rounded-3xl p-5 relative overflow-hidden transition-colors flex flex-col justify-between gap-4 ${cardBgClass}`}
+                  className={`col-span-12 lg:col-span-7 border rounded-3xl p-5 relative overflow-hidden transition-colors flex flex-col justify-between gap-4 ${cardBgClass}`}
                 >
                   <div className="flex justify-between items-start relative z-10 flex-wrap gap-3">
                     <div>
-                      <p className="text-[11px] uppercase tracking-[0.2em] text-emerald-600 dark:text-emerald-500 font-bold mb-1">
+                      <p className="text-[11px] uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400 font-bold mb-1">
                         {selectedCounterId
                           ? t('counterActiveLabel', { id: selectedCounterId })
                           : t('totalFlowLabel', {
@@ -1176,6 +1024,7 @@ export default function App() {
                           isDark ? 'text-white' : 'text-slate-900'
                         }`}
                       >
+                        <span className="sr-only">{t('appTitle')} — </span>
                         {dashboardMetrics.heroDisplayNumber !== null
                           ? formatNumber(dashboardMetrics.heroDisplayNumber)
                           : '—'}
@@ -1184,18 +1033,19 @@ export default function App() {
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 ${
                             isStreaming
-                              ? 'bg-emerald-500/20 text-emerald-500'
-                              : 'bg-slate-500/20 text-slate-500 dark:text-slate-400'
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400'
+                              : 'bg-slate-500/20 text-slate-700 dark:text-slate-300'
                           }`}
                         >
                           <span
+                            aria-hidden="true"
                             className={`w-2 h-2 rounded-full ${
                               isStreaming ? 'bg-emerald-500 animate-ping' : 'bg-slate-500'
                             }`}
                           />
                           {isStreaming ? t('liveStreamActive') : t('liveStreamOff')}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-700 dark:text-blue-400">
                           {dashboardMetrics.heroTodayNumber !== null
                             ? t('todayLive', { count: formatNumber(dashboardMetrics.heroTodayNumber) })
                             : isBikeLoading
@@ -1203,17 +1053,17 @@ export default function App() {
                               : t('todayUnavailable')}
                         </span>
                         {dashboardMetrics.heroHourNumber !== null && (
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
                             {t('pastHour', { count: formatNumber(dashboardMetrics.heroHourNumber) })}
                           </span>
                         )}
                         <span
-                          className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                          className={`text-[11px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}
                         >
                           {t('fullYearProj')} <strong className="tabular-nums">13.51M</strong> {t('yoyGrowth')}
                         </span>
                       </div>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                      <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-2 tabular-nums">
                         {t('heroProvenance', {
                           source:
                             bikeDataSource === 'stale-cache'
@@ -1237,20 +1087,20 @@ export default function App() {
                           trackEvent('cta_click', { cta_id: 'hero_share_pulse', tab_name: activeTab });
                           openShareModal();
                         }}
-                        className={`px-3 py-2 rounded-2xl border font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+                        className={`px-3 py-2 min-h-[34px] rounded-2xl border font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                           isDark
                             ? 'bg-white/5 border-white/15 hover:border-emerald-400 text-emerald-300'
-                            : 'bg-emerald-50 border-emerald-200 hover:border-emerald-500 text-emerald-800'
+                            : 'bg-emerald-50 border-emerald-200 hover:border-emerald-600 text-emerald-800'
                         }`}
                       >
-                        <Share2 size={14} /> {t('sharePulse')}
+                        <Share2 size={14} aria-hidden="true" /> {t('sharePulse')}
                       </button>
 
                       {selectedCounterId && (
                         <button
                           type="button"
                           onClick={() => setShowDetailsModal(true)}
-                          className="px-3.5 py-2 bg-emerald-500 text-white rounded-2xl font-bold text-xs flex items-center gap-1 shadow-lg shadow-emerald-500/20 hover:bg-emerald-600 transition-all cursor-pointer"
+                          className="px-3.5 py-2 min-h-[34px] bg-emerald-700 text-white rounded-2xl font-bold text-xs flex items-center gap-1 shadow-lg shadow-emerald-500/20 hover:bg-emerald-800 transition-all cursor-pointer"
                         >
                           {t('inspectDetails')} &rarr;
                         </button>
@@ -1267,7 +1117,7 @@ export default function App() {
                       className={`w-full px-3 py-2 text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 border ${
                         isDark
                           ? 'bg-black/60 border-white/20 text-emerald-400'
-                          : 'bg-slate-100 border-slate-300 text-emerald-700'
+                          : 'bg-slate-100 border-slate-300 text-emerald-800'
                       }`}
                     >
                       <option value="">🚴 {t('allCounters', { count: activeDevices.length })}</option>
@@ -1302,9 +1152,9 @@ export default function App() {
                               isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                               <span className="truncate">{t('heroTargetProgress')}</span>
-                              <span className="text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                              <span className="text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
                                 {targetPct.toFixed(1)}%
                               </span>
                             </div>
@@ -1317,7 +1167,7 @@ export default function App() {
                               aria-label={t('heroTargetProgress')}
                             >
                               <div
-                                className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                                className="h-full rounded-full bg-emerald-600 transition-all duration-500"
                                 style={{ width: `${targetPct}%` }}
                               />
                             </div>
@@ -1331,13 +1181,13 @@ export default function App() {
                               isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
                             }`}
                           >
-                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 truncate">
                               {t('heroLeadingCorridor')}
                             </p>
                             <p className="text-xs sm:text-sm font-black mt-1 truncate">
                               {dashboardMetrics.hasLiveBikeData ? leadingName : '—'}
                             </p>
-                            <p className="text-[11px] font-bold text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
+                            <p className="text-[11px] font-bold text-blue-700 dark:text-blue-400 tabular-nums mt-0.5">
                               {dashboardMetrics.hasLiveBikeData
                                 ? `${formatNumber(leadingCorridor?.totalDayCount ?? 0)} ${t('bikesUnit')}`
                                 : '—'}
@@ -1349,7 +1199,7 @@ export default function App() {
                               isDark ? 'bg-black/25 border-white/10' : 'bg-slate-50 border-slate-200/80'
                             }`}
                           >
-                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 truncate">
                               {t('heroActiveNetwork')}
                             </p>
                             <p className="text-xs sm:text-sm font-black mt-1 tabular-nums">
@@ -1360,7 +1210,7 @@ export default function App() {
                                   })
                                 : '—'}
                             </p>
-                            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                            <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
                               {t('heroYtdDailyAvg', { count: formatNumber(dashboardMetrics.dailyPace) })}
                             </p>
                           </div>
@@ -1379,18 +1229,18 @@ export default function App() {
                       }`}
                     >
                       <div className="flex items-center gap-2 flex-wrap">
-                        <ArrowLeftRight size={14} className="text-blue-500 shrink-0" />
+                        <ArrowLeftRight size={14} className="text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
                         <span className="font-bold">
                           {t('comparingBanner', {
                             primary: primaryCompareId,
                             secondary: compareCounterId,
                           })}
                         </span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
                           {primaryCompareId}:{' '}
                           {formatNumber(bikeData?.[primaryCompareId]?.day_cnt ?? 0)}
                         </span>
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 font-bold tabular-nums">
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-400 font-bold tabular-nums">
                           {compareCounterId}:{' '}
                           {formatNumber(bikeData?.[compareCounterId]?.day_cnt ?? 0)}
                         </span>
@@ -1398,7 +1248,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleCompareCounter(compareCounterId)}
-                        className="px-2 py-1 rounded-lg bg-slate-500/20 hover:bg-slate-500/30 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 min-h-[24px] rounded-lg bg-slate-500/20 hover:bg-slate-500/30 text-[11px] font-bold cursor-pointer"
                       >
                         {t('clearCompare')}
                       </button>
@@ -1406,35 +1256,39 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Brussels Smart Rideability Card (col-span-12 lg:col-span-5) */}
-                <RideabilityCard
-                  weather={realWeather}
-                  isLoading={isWeatherLoading}
-                  onRefresh={handleWeatherRefresh}
+                {/* Brussels Smart Rideability Card (col-span-12 lg:col-span-5, CLS-locked wrapper) */}
+                <div className="col-span-12 lg:col-span-5 min-h-[540px] lg:min-h-[520px] flex flex-col [&>*]:flex-1">
+                  <RideabilityCard
+                    weather={realWeather}
+                    isLoading={isWeatherLoading}
+                    onRefresh={handleWeatherRefresh}
+                    isDark={isDark}
+                  />
+                </div>
+              </div>
+
+              {/* ROW 2: LIVE ECOLOGICAL IMPACT & CORRIDOR PULSE TICKER (CLS-locked wrapper) */}
+              <div className="min-h-[340px] sm:min-h-[300px] flex flex-col [&>*]:flex-1">
+                <EcoImpactTicker
+                  report={corridorReport}
                   isDark={isDark}
+                  isLoading={isBikeLoading}
+                  hasLiveData={dashboardMetrics.hasLiveBikeData}
+                  dataSource={bikeDataSource}
+                  observedAt={bikeObservedAt}
+                  onSelectStation={(stationId) => handleSelectCounter(stationId, undefined, 'eco_ticker')}
+                  onOpenShare={openShareModal}
                 />
               </div>
 
-              {/* ROW 2: LIVE ECOLOGICAL IMPACT & CORRIDOR PULSE TICKER */}
-              <EcoImpactTicker
-                report={corridorReport}
-                isDark={isDark}
-                isLoading={isBikeLoading}
-                hasLiveData={dashboardMetrics.hasLiveBikeData}
-                dataSource={bikeDataSource}
-                observedAt={bikeObservedAt}
-                onSelectStation={(stationId) => handleSelectCounter(stationId, undefined, 'eco_ticker')}
-                onOpenShare={openShareModal}
-              />
-
               {/* ROW 3: LEADERBOARD PODIUM */}
-              <div className={`p-5 sm:p-6 rounded-3xl border transition-colors ${cardBgClass}`}>
+              <div className={`p-5 sm:p-6 rounded-3xl border transition-colors min-h-[296px] ${cardBgClass}`}>
                 <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
                   <div className="flex items-center gap-2">
-                    <Award className="text-amber-500" size={20} />
-                    <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <Award className="text-amber-500" size={20} aria-hidden="true" />
+                    <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                       {t('busiestCorridors')}
-                    </h3>
+                    </h2>
                   </div>
                   <a
                     href="/map"
@@ -1442,7 +1296,7 @@ export default function App() {
                       trackEvent('cta_click', { cta_id: 'leaderboard_view_map', tab_name: activeTab });
                       handleTabChange('hotspots', '/map', e);
                     }}
-                    className="text-xs font-bold text-emerald-600 dark:text-emerald-500 hover:underline flex items-center gap-1"
+                    className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline py-1 min-h-[24px] inline-flex items-center gap-1"
                   >
                     {t('viewComparativeMap')} &rarr;
                   </a>
@@ -1468,28 +1322,27 @@ export default function App() {
                             <img
                               src={pInfo?.photo || `/images/counters/${item.cId}.webp`}
                               alt={t('stationAltSuffix', { label: `${item.cId} — ${item.name}` })}
+                              width={640}
+                              height={427}
                               loading="lazy"
                               decoding="async"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                              onError={(e: any) => {
-                                e.target.src = `/images/counters/${item.cId}.jpg`;
-                              }}
                             />
-                            <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-amber-400">
+                            <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/75 rounded-md text-[10px] font-bold text-amber-300">
                               {item.badge}
                             </div>
                           </div>
                           <div className="p-3.5">
-                            <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
+                            <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400">
                               {item.cId}
                             </span>
-                            <h4 className="text-xs font-bold truncate">{item.name}</h4>
+                            <h3 className="text-xs font-bold truncate">{item.name}</h3>
                             <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-500/20">
-                              <span className="text-sm font-black text-blue-600 dark:text-blue-500 tabular-nums">
+                              <span className="text-sm font-black text-blue-700 dark:text-blue-400 tabular-nums">
                                 {formatNumber(item.count)} {t('bikesUnit')}
                               </span>
-                              <span className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 tabular-nums">
-                                <Gauge size={10} /> {item.speed}
+                              <span className="text-[10px] text-slate-600 dark:text-slate-400 flex items-center gap-1 tabular-nums">
+                                <Gauge size={10} aria-hidden="true" /> {item.speed}
                               </span>
                             </div>
                           </div>
@@ -1499,23 +1352,26 @@ export default function App() {
                   </div>
                 ) : isBikeLoading ? (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 animate-pulse" aria-label={t('ecoLoading')}>
-                    <div className="h-44 rounded-2xl bg-slate-500/15" />
-                    <div className="h-44 rounded-2xl bg-slate-500/15" />
-                    <div className="h-44 rounded-2xl bg-slate-500/15" />
+                    <div className="h-[214px] rounded-2xl bg-slate-500/15" />
+                    <div className="h-[214px] rounded-2xl bg-slate-500/15" />
+                    <div className="h-[214px] rounded-2xl bg-slate-500/15" />
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
                     {t('ecoUnavailable')}
                   </p>
                 )}
               </div>
 
               {/* ROW 4: STATION GRID */}
-              <div className={`border p-5 sm:p-6 rounded-3xl transition-colors ${cardBgClass}`}>
+              <div
+                style={{ contentVisibility: 'auto', containIntrinsicSize: '1px 1600px' }}
+                className={`border p-5 sm:p-6 rounded-3xl transition-colors ${cardBgClass}`}
+              >
                 <div className="flex justify-between items-center mb-4">
-                  <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                     {t('allStations', { count: activeDevices.length })}
-                  </h3>
+                  </h2>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1555,32 +1411,31 @@ export default function App() {
                             <img
                               src={pInfo?.photo || `/images/counters/${cId}.webp`}
                               alt={t('stationAltSuffix', { label: shortLabel })}
+                              width={640}
+                              height={427}
                               loading="lazy"
                               decoding="async"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                              onError={(e: any) => {
-                                e.target.src = `/images/counters/${cId}.jpg`;
-                              }}
                             />
-                            <div className="absolute top-2 right-2 px-2 py-0.5 bg-black/70 backdrop-blur-md rounded-md text-[10px] font-bold text-white">
+                            <div className="absolute top-2 right-2 px-2 py-0.5 bg-black/75 rounded-md text-[10px] font-bold text-white">
                               {districtLabel}
                             </div>
                           </div>
 
                           <div className="p-3 pb-2 flex-1">
                             <div className="flex justify-between items-center gap-2">
-                              <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-500">
+                              <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400">
                                 {cId}
                               </span>
                               {dayCnt !== undefined && (
-                                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded tabular-nums">
+                                <span className="text-[10px] font-bold text-blue-700 dark:text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded tabular-nums">
                                   {t('todayCount', { count: formatNumber(dayCnt) })}
                                 </span>
                               )}
                             </div>
-                            <h4 className="text-xs font-bold mt-0.5 truncate">{shortLabel}</h4>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                              <MapPin size={10} className="text-emerald-500" /> {t('inspectHistory')}
+                            <h3 className="text-xs font-bold mt-0.5 truncate">{shortLabel}</h3>
+                            <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-1">
+                              <MapPin size={10} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> {t('inspectHistory')}
                             </p>
                           </div>
                         </button>
@@ -1589,12 +1444,12 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => handleCompareCounter(cId)}
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                            className={`text-[10px] font-bold px-2.5 py-1 min-h-[24px] rounded border transition-colors cursor-pointer ${
                               isComparing
-                                ? 'bg-blue-600 text-white border-blue-500'
+                                ? 'bg-blue-700 text-white border-blue-600'
                                 : isDark
                                   ? 'bg-white/5 text-slate-300 border-white/15 hover:border-blue-400'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:border-blue-500'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:border-blue-600'
                             }`}
                             title={t('compareLabel')}
                           >
@@ -1622,511 +1477,172 @@ export default function App() {
           {activeTab === 'help' && <HelpTab isDark={isDark} cardBgClass={cardBgClass} />}
           {activeTab === 'docs' && <DocsTab isDark={isDark} cardBgClass={cardBgClass} />}
               </Suspense>
-            </motion.div>
-          </AnimatePresence>
+          </div>
         </section>
       </main>
 
-      {/* Gracq AI Agent Fixed Slide-Over Drawer Panel */}
-      <AnimatePresence>
-        {isChatOpen && (
-          <>
-            <motion.div
-              key="gracq-backdrop"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onClick={() => setIsChatOpen(false)}
-              className="fixed inset-0 bg-black/45 backdrop-blur-[2px] z-40"
-              aria-hidden="true"
-            />
-            <motion.aside
-              key="gracq-drawer"
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('gracqAssistant')}
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl"
-            >
+      {/* Lazy-Loaded Gracq AI Agent Fixed Slide-Over Drawer Panel */}
+      {hasOpenedChat && (
+        <Suspense fallback={null}>
+          <GracqChatDrawer isOpen={isChatOpen} onClose={closeChatDrawer} isDark={isDark} />
+        </Suspense>
+      )}
+
+      {/* Info & Data Sources Modal (ARIA + Escape + Focus Trap + Backdrop Handler) */}
+      {showInfoModal && (
         <div
-          className={`w-full h-full flex flex-col border-l backdrop-blur-2xl overflow-hidden ${
-            isDark
-              ? 'bg-[#0f172a]/95 border-white/10 text-white'
-              : 'bg-white/95 border-slate-200 text-slate-900'
-          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="info-modal-title"
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 cursor-pointer"
+          onClick={closeInfoModal}
         >
-          {/* Drawer Header */}
           <div
-            className={`p-4 border-b flex items-center justify-between ${
-              isDark ? 'border-white/10 bg-black/40' : 'border-slate-200 bg-slate-100/60'
+            ref={infoModalRef}
+            className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl cursor-default ${
+              isDark
+                ? 'bg-[#0f172a] border-white/20 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
             }`}
+            onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center gap-3">
-              <div className="relative">
-                <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center shadow-inner">
-                  <Sparkles className="w-5 h-5 text-white" />
-                </div>
-                <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full" />
-              </div>
-              <div>
-                <h4 className="font-bold text-sm">{t('gracqAssistant')}</h4>
-                <p className="text-[10px] text-blue-500 font-medium">
-                  {t('gracqSubtitle')} • {LANG_LABELS[lang].short}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleMapsGrounding}
-                title={t('mapsGrounding')}
-                aria-label={t('mapsGrounding')}
-                className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                  chatMode === 'map'
-                    ? 'bg-emerald-500/20 text-emerald-500 border border-emerald-500/30'
-                    : isDark
-                      ? 'bg-white/5 hover:bg-white/10 text-slate-300'
-                      : 'bg-white hover:bg-slate-100 text-slate-600 shadow-sm'
+            <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
+              <h2
+                id="info-modal-title"
+                className={`text-lg font-bold flex items-center gap-2 ${
+                  isDark ? 'text-white' : 'text-slate-900'
                 }`}
               >
-                <MapIcon size={16} />
-              </button>
+                <Info size={18} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> {t('infoModalTitle')}
+              </h2>
               <button
                 type="button"
-                onClick={handleGenerateImage}
-                title={t('generateImage')}
-                aria-label={t('generateImage')}
-                className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                  chatMode === 'image'
-                    ? 'bg-emerald-500/20 text-emerald-500 border border-emerald-500/30'
-                    : isDark
-                      ? 'bg-white/5 hover:bg-white/10 text-slate-300'
-                      : 'bg-white hover:bg-slate-100 text-slate-600 shadow-sm'
-                }`}
-              >
-                <ImageIcon size={16} />
-              </button>
-
-              {/* Close / Fold Drawer Button */}
-              <button
-                type="button"
-                onClick={() => setIsChatOpen(false)}
-                className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                onClick={closeInfoModal}
+                aria-label={t('closeModal')}
+                className={`p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-full cursor-pointer ${
                   isDark
-                    ? 'bg-white/10 hover:bg-white/20 text-white'
-                    : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                    ? 'hover:bg-white/10 text-slate-300 hover:text-white'
+                    : 'hover:bg-slate-100 text-slate-700 hover:text-slate-900'
                 }`}
-                title={t('closePanel')}
-                aria-label={t('closePanel')}
               >
-                <X size={16} />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
-          </div>
 
-          {/* Live Voice 2.0 Status Bar (AudioWorklet + Gapless PCM Queue + GoAway Reconnect) */}
-          {(isConnected || isReconnecting || voiceError || goAwayNotice) && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={`px-4 py-2 border-b text-[11px] flex flex-col gap-1 ${
-                isDark
-                  ? 'border-white/10 bg-blue-950/40 text-blue-200'
-                  : 'border-blue-100 bg-blue-50 text-blue-900'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-bold">
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      voiceError
-                        ? 'bg-red-500'
-                        : isReconnecting
-                          ? 'bg-amber-400 animate-pulse'
-                          : isSpeaking
-                            ? 'bg-emerald-400 animate-ping'
-                            : 'bg-emerald-500'
-                    }`}
-                  />
-                  <span>
-                    {voiceError
-                      ? voiceError
-                      : isReconnecting
-                        ? goAwayNotice || t('voiceReconnecting')
-                        : isSpeaking
-                          ? t('voiceSpeaking')
-                          : isRecording
-                            ? captureMode === 'worklet'
-                              ? t('voiceListeningWorklet')
-                              : t('voiceListeningPcm')
-                            : t('voiceConnected')}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {isSpeaking && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        trackEvent('voice_session', {
-                          action: 'mute',
-                          capture_mode: captureMode,
-                          ui_lang: lang,
-                        });
-                        stopAllPlayback();
-                      }}
-                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer"
-                    >
-                      {t('voiceMuteBtn')}
-                    </button>
-                  )}
-                  {isConnected && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        trackEvent('voice_session', {
-                          action: 'disconnect',
-                          capture_mode: captureMode,
-                          ui_lang: lang,
-                        });
-                        disconnect();
-                      }}
-                      className="px-2 py-0.5 rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer"
-                    >
-                      {t('voiceDisconnectBtn')}
-                    </button>
-                  )}
-                </div>
-              </div>
-              {(inputTranscript || outputTranscript) && (
-                <p className="text-[10px] opacity-85 truncate">
-                  {outputTranscript || inputTranscript}
-                </p>
-              )}
-            </div>
-          )}
+            <div className="py-4 space-y-3 text-xs leading-relaxed">
+              <p className={isDark ? 'text-slate-300 font-medium' : 'text-slate-700'}>
+                {t('infoModalDesc')}
+              </p>
 
-          {/* Chat Messages */}
-          <div
-            role="log"
-            aria-live="polite"
-            aria-label={t('gracqAssistant')}
-            className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar"
-          >
-            <div
-              className={`p-3 rounded-2xl text-sm leading-relaxed rounded-tl-sm w-[90%] ${
-                isDark ? 'bg-black/40 text-slate-300' : 'bg-slate-100 text-slate-700'
-              }`}
-            >
-              {t('gracqWelcome')}
-            </div>
-
-            {chatMessages.map((msg, i) => (
-              <motion.div
-                key={i}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.18 }}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div
-                  className={`p-3 rounded-2xl text-sm leading-relaxed max-w-[90%] ${
-                    msg.role === 'user'
-                      ? 'bg-blue-600 text-white rounded-tr-sm'
-                      : isDark
-                        ? 'bg-black/40 text-slate-300 rounded-tl-sm'
-                        : 'bg-slate-100 text-slate-800 rounded-tl-sm'
-                  }`}
-                >
-                  {msg.type === 'image' ? (
-                    <img
-                      src={msg.text}
-                      alt={t('gracqGeneratedImageAlt')}
-                      className="rounded-lg max-w-full"
-                    />
-                  ) : (
-                    <div className="markdown-body text-sm">
-                      <ReactMarkdown components={MARKDOWN_COMPONENTS}>{msg.text}</ReactMarkdown>
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            ))}
-            {isLoading && (
-              <div className="flex justify-start">
-                <div
-                  className={`p-3 rounded-2xl text-sm rounded-tl-sm flex items-center gap-2 ${
-                    isDark ? 'bg-black/40 text-slate-400' : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  <Loader2 size={14} className="animate-spin" /> {t('gracqThinking')}
-                </div>
-              </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          {/* Chat Input */}
-          <div
-            className={`p-4 border-t ${
-              isDark ? 'border-white/10 bg-black/40' : 'border-slate-200 bg-slate-50'
-            }`}
-          >
-            <form onSubmit={handleSendMessage} className="flex items-center gap-2 relative">
-              <input
-                type="text"
-                aria-label={t('gracqAssistant')}
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={
-                  chatMode === 'image'
-                    ? t('gracqPlaceholderImage')
-                    : chatMode === 'map'
-                      ? t('gracqPlaceholderMap')
-                      : t('gracqPlaceholderChat')
-                }
-                className={`flex-1 pl-4 pr-10 py-2.5 rounded-xl text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
-                  isDark
-                    ? 'bg-white/5 focus:bg-white/10 text-white placeholder:text-slate-500'
-                    : 'bg-white border border-slate-300 focus:border-blue-500 text-slate-900 placeholder:text-slate-400 shadow-sm'
-                }`}
-              />
-
-              {isConnected ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    trackEvent('voice_session', {
-                      action: isRecording ? 'stop_recording' : 'start_recording',
-                      capture_mode: captureMode,
-                      ui_lang: lang,
-                    });
-                    if (isRecording) {
-                      stopRecording();
-                    } else {
-                      startRecording();
-                    }
-                  }}
-                  className={`absolute right-12 p-1.5 rounded-lg transition-colors cursor-pointer ${
-                    isRecording
-                      ? 'text-red-500 animate-pulse bg-red-500/10'
-                      : isDark
-                        ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                        : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
-                  }`}
-                  title={isRecording ? t('stopRecording') : t('speakToGracq')}
-                  aria-label={isRecording ? t('stopRecording') : t('speakToGracq')}
-                >
-                  {isRecording ? <MicOff size={16} /> : <Mic size={16} />}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    trackEvent('voice_session', {
-                      action: 'connect',
-                      capture_mode: captureMode,
-                      ui_lang: lang,
-                    });
-                    connect();
-                  }}
-                  className={`absolute right-12 p-1.5 rounded-lg transition-colors cursor-pointer ${
+              <div className="space-y-2 pt-2">
+                <a
+                  href="https://bike.brussels/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('cta_click', { cta_id: 'info_bike_brussels', tab_name: activeTab })
+                  }
+                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
                     isDark
-                      ? 'text-blue-400 hover:text-blue-300 hover:bg-white/10'
-                      : 'text-blue-600 hover:text-blue-700 hover:bg-blue-50'
+                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:border-emerald-400'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:border-emerald-600'
                   }`}
-                  title={t('connectVoice')}
-                  aria-label={t('connectVoice')}
                 >
-                  <Mic size={16} />
-                </button>
-              )}
+                  <div>
+                    <p className="font-bold">{t('infoBikeBrussels')}</p>
+                    <p
+                      className={`text-[10px] ${
+                        isDark ? 'text-emerald-400/90' : 'text-emerald-800'
+                      }`}
+                    >
+                      {t('infoBikeBrusselsSub')}
+                    </p>
+                  </div>
+                  <ExternalLink size={14} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                </a>
 
+                <a
+                  href="/docs"
+                  onClick={(e) => {
+                    closeInfoModal();
+                    handleTabChange('docs', '/docs', e);
+                  }}
+                  className={`w-full flex items-center justify-between p-3 rounded-xl border transition-colors text-left ${
+                    isDark
+                      ? 'bg-blue-500/10 border-blue-500/40 text-blue-300 hover:border-blue-400'
+                      : 'bg-blue-50 border-blue-200 text-blue-900 hover:border-blue-600'
+                  }`}
+                >
+                  <div>
+                    <p className="font-bold">{t('infoSwagger')}</p>
+                    <p className={`text-[10px] ${isDark ? 'text-blue-400/90' : 'text-blue-800'}`}>
+                      {t('infoSwaggerSub')}
+                    </p>
+                  </div>
+                  <BookOpen size={14} className="text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                </a>
+
+                <a
+                  href="https://data.mobility.brussels/en/info/rt_counting/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('cta_click', { cta_id: 'info_mobility_opendata', tab_name: activeTab })
+                  }
+                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                    isDark
+                      ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
+                      : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-600'
+                  }`}
+                >
+                  <div>
+                    <p className="font-bold">{t('infoMobility')}</p>
+                    <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      {t('infoMobilitySub')}
+                    </p>
+                  </div>
+                  <ExternalLink size={14} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                </a>
+
+                <a
+                  href="https://johndoe.be/lab/bbc/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('cta_click', { cta_id: 'info_ben_baudart', tab_name: activeTab })
+                  }
+                  className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                    isDark
+                      ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
+                      : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-600'
+                  }`}
+                >
+                  <div>
+                    <p className="font-bold">{t('infoLab')}</p>
+                    <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      {t('infoLabSub')}
+                    </p>
+                  </div>
+                  <ExternalLink size={14} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-500/20 flex justify-between items-center">
+              <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                {t('closeHint')}
+              </span>
               <button
-                type="submit"
-                disabled={!chatInput.trim() || isLoading}
-                aria-label={t('gracqSendAria')}
-                className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 transition-colors shrink-0 shadow-sm cursor-pointer"
+                type="button"
+                onClick={closeInfoModal}
+                className="px-4 py-2 min-h-[32px] bg-emerald-700 text-white rounded-xl text-xs font-bold hover:bg-emerald-800 transition-all cursor-pointer"
               >
-                <Send size={16} />
+                {t('closeModal')}
               </button>
-            </form>
+            </div>
           </div>
         </div>
-            </motion.aside>
-          </>
-        )}
-      </AnimatePresence>
-
-      {/* Info & Data Sources Modal (ARIA + Escape + Backdrop Handler) */}
-      <AnimatePresence>
-        {showInfoModal && (
-          <motion.div
-            key="info-modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="info-modal-title"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="fixed inset-0 bg-black/70 backdrop-blur-md z-50 flex items-center justify-center p-4 cursor-pointer"
-            onClick={() => setShowInfoModal(false)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 8 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl cursor-default ${
-                isDark
-                  ? 'bg-[#0f172a] border-white/20 text-slate-100'
-                  : 'bg-white border-slate-200 text-slate-900'
-              }`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
-                <h3
-                  id="info-modal-title"
-                  className={`text-lg font-bold flex items-center gap-2 ${
-                    isDark ? 'text-white' : 'text-slate-900'
-                  }`}
-                >
-                  <Info size={18} className="text-emerald-500" /> {t('infoModalTitle')}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowInfoModal(false)}
-                  aria-label={t('closeModal')}
-                  className={`p-1 rounded-full cursor-pointer ${
-                    isDark
-                      ? 'hover:bg-white/10 text-slate-400 hover:text-white'
-                      : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="py-4 space-y-3 text-xs leading-relaxed">
-                <p className={isDark ? 'text-slate-300 font-medium' : 'text-slate-600'}>
-                  {t('infoModalDesc')}
-                </p>
-
-                <div className="space-y-2 pt-2">
-                  <a
-                    href="https://bike.brussels/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() =>
-                      trackEvent('cta_click', { cta_id: 'info_bike_brussels', tab_name: activeTab })
-                    }
-                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                      isDark
-                        ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300 hover:border-emerald-400'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:border-emerald-500'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold">{t('infoBikeBrussels')}</p>
-                      <p
-                        className={`text-[10px] ${
-                          isDark ? 'text-emerald-400/80' : 'text-emerald-700'
-                        }`}
-                      >
-                        {t('infoBikeBrusselsSub')}
-                      </p>
-                    </div>
-                    <ExternalLink size={14} className="text-emerald-500" />
-                  </a>
-
-                  <a
-                    href="/docs"
-                    onClick={(e) => {
-                      setShowInfoModal(false);
-                      handleTabChange('docs', '/docs', e);
-                    }}
-                    className={`w-full flex items-center justify-between p-3 rounded-xl border transition-colors text-left ${
-                      isDark
-                        ? 'bg-blue-500/10 border-blue-500/40 text-blue-300 hover:border-blue-400'
-                        : 'bg-blue-50 border-blue-200 text-blue-800 hover:border-blue-500'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold">{t('infoSwagger')}</p>
-                      <p className={`text-[10px] ${isDark ? 'text-blue-400/80' : 'text-blue-700'}`}>
-                        {t('infoSwaggerSub')}
-                      </p>
-                    </div>
-                    <BookOpen size={14} className="text-blue-500" />
-                  </a>
-
-                  <a
-                    href="https://data.mobility.brussels/en/info/rt_counting/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() =>
-                      trackEvent('cta_click', { cta_id: 'info_mobility_opendata', tab_name: activeTab })
-                    }
-                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                      isDark
-                        ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
-                        : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold">{t('infoMobility')}</p>
-                      <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        {t('infoMobilitySub')}
-                      </p>
-                    </div>
-                    <ExternalLink size={14} className="text-emerald-500" />
-                  </a>
-
-                  <a
-                    href="https://johndoe.be/lab/bbc/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() =>
-                      trackEvent('cta_click', { cta_id: 'info_ben_baudart', tab_name: activeTab })
-                    }
-                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
-                      isDark
-                        ? 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-emerald-500'
-                        : 'bg-slate-100 border-slate-200 text-slate-800 hover:border-emerald-500'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-bold">{t('infoLab')}</p>
-                      <p className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                        {t('infoLabSub')}
-                      </p>
-                    </div>
-                    <ExternalLink size={14} className="text-emerald-500" />
-                  </a>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-500/20 flex justify-between items-center">
-                <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  {t('closeHint')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowInfoModal(false)}
-                  className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-all cursor-pointer"
-                >
-                  {t('closeModal')}
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      )}
 
       {/* Shareable Brussels Bike Pulse Snapshot & Open-Data Export Modal */}
       {hasOpenedShareModal && (
@@ -2172,6 +1688,7 @@ export default function App() {
       {/* Accessible Native Privacy <dialog> */}
       <dialog
         ref={privacyDialogRef}
+        aria-modal="true"
         aria-labelledby="fb-privacy-dialog-title"
         onClick={(e) => {
           if (e.target === privacyDialogRef.current) {
@@ -2186,29 +1703,29 @@ export default function App() {
       >
         <div className="p-6">
           <div className="flex justify-between items-center pb-4 border-b border-slate-500/20">
-            <h3
+            <h2
               id="fb-privacy-dialog-title"
               className={`text-lg font-bold flex items-center gap-2 ${
                 isDark ? 'text-white' : 'text-slate-900'
               }`}
             >
-              <Info size={18} className="text-emerald-500" /> {t('privacyTitle')}
-            </h3>
+              <Info size={18} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> {t('privacyTitle')}
+            </h2>
             <button
               type="button"
               onClick={closePrivacyDialog}
               aria-label={t('closeModal')}
-              className={`p-1 rounded-full cursor-pointer ${
+              className={`p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-full cursor-pointer ${
                 isDark
-                  ? 'hover:bg-white/10 text-slate-400 hover:text-white'
-                  : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
+                  ? 'hover:bg-white/10 text-slate-300 hover:text-white'
+                  : 'hover:bg-slate-100 text-slate-700 hover:text-slate-900'
               }`}
             >
-              <X size={18} />
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
 
-          <div className={`py-4 space-y-2.5 text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+          <div className={`py-4 space-y-2.5 text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
             <p>{t('privacyTelemetry')}</p>
             <p>{t('privacyAi')}</p>
             <p>{t('privacyStorage')}</p>
@@ -2222,14 +1739,14 @@ export default function App() {
                 closePrivacyDialog();
                 setShowInfoModal(true);
               }}
-              className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+              className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline py-1 min-h-[24px] cursor-pointer"
             >
               {t('privacyDataSourcesLink')}
             </button>
             <button
               type="button"
               onClick={closePrivacyDialog}
-              className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-all cursor-pointer"
+              className="px-4 py-2 min-h-[32px] bg-emerald-700 text-white rounded-xl text-xs font-bold hover:bg-emerald-800 transition-all cursor-pointer"
             >
               {t('closeModal')}
             </button>
@@ -2241,15 +1758,15 @@ export default function App() {
       <footer
         className={`border-t px-4 sm:px-8 py-2.5 md:py-0 md:h-12 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] relative z-10 ${
           isDark
-            ? 'border-white/5 text-slate-400 bg-[#070a0f]'
-            : 'border-slate-200 text-slate-600 bg-white/90'
+            ? 'border-white/5 text-slate-300 bg-[#070a0f]'
+            : 'border-slate-200 text-slate-700 bg-white/90'
         }`}
       >
         <a
           href="https://github.com/jpaquay/Brussels-Fast-Bike-Stats"
           target="_blank"
           rel="noopener noreferrer"
-          className="font-semibold hover:text-emerald-500 hover:underline transition-colors"
+          className="font-semibold py-1 px-1 min-h-[24px] inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors"
         >
           {t('footerGitHub')}
         </a>
@@ -2261,7 +1778,7 @@ export default function App() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => trackEvent('cta_click', { cta_id: 'footer_web3', tab_name: activeTab })}
-            className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+            className="font-semibold py-1 px-1 min-h-[24px] inline-flex items-center text-amber-800 dark:text-amber-400 hover:underline"
           >
             web3.netdev.be
           </a>
@@ -2273,7 +1790,7 @@ export default function App() {
             trackEvent('cta_click', { cta_id: 'footer_privacy_modal', tab_name: activeTab });
             openPrivacyDialog();
           }}
-          className="font-semibold hover:text-emerald-500 hover:underline transition-colors cursor-pointer"
+          className="font-semibold py-1 px-1 min-h-[24px] inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors cursor-pointer"
         >
           {t('footerPrivacy')}
         </button>
@@ -2284,12 +1801,11 @@ export default function App() {
           onClick={() =>
             trackEvent('cta_click', { cta_id: 'footer_cookie_prefs', tab_name: activeTab })
           }
-          className="font-semibold hover:text-emerald-500 hover:underline transition-colors cursor-pointer"
+          className="font-semibold py-1 px-1 min-h-[24px] inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors cursor-pointer"
         >
           {t('footerCookies')}
         </button>
       </footer>
     </div>
-    </MotionConfig>
   );
 }

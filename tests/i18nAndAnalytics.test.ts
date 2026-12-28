@@ -1,6 +1,5 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
@@ -181,7 +180,7 @@ describe('Trilingual i18n completeness, placeholder parity & localized domain he
     const app = fs.readFileSync(path.join(repoRoot, 'src', 'App.tsx'), 'utf8');
     assert.match(css, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
     assert.match(css, /:focus-visible\s*\{/);
-    assert.match(app, /<MotionConfig\s+reducedMotion="user">/);
+    assert.doesNotMatch(app, /from\s+['"]motion\/react['"]/);
     assert.match(app, /t\('heroYtdDailyAvg'/);
   });
 });
@@ -466,11 +465,13 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
     assert.deepEqual(pageViews, ['/dashboard', '/map', '/stats']);
   });
 
-  it('verifies public/sw.js v3 cache bump & bypass patterns and dead public/gtag-init.js removal', () => {
+  it('verifies public/sw.js v4 cache bump, bounded API cache & bypass patterns and dead public/gtag-init.js removal', () => {
     assert.equal(fs.existsSync(deadGtagPath), false, 'public/gtag-init.js must be removed');
     const swSource = fs.readFileSync(swPath, 'utf8');
-    assert.match(swSource, /fb-bxl-static-v3/);
-    assert.match(swSource, /fb-bxl-api-v3/);
+    assert.match(swSource, /fb-bxl-static-v4/);
+    assert.match(swSource, /fb-bxl-api-v4/);
+    assert.match(swSource, /MAX_API_CACHE_ENTRIES/);
+    assert.match(swSource, /API_CACHE_MAX_AGE_MS/);
     assert.match(swSource, /nd-analytics\\\.js/);
     assert.match(swSource, /sw\\\.js/);
   });
@@ -505,30 +506,25 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
     const wildcardCsp = wildcardHeaders['Content-Security-Policy'] ?? '';
     const scriptSrc = /script-src\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
     assert.ok(!scriptSrc.includes("'unsafe-inline'"), 'script-src must not allow unsafe-inline');
+    assert.ok(!scriptSrc.includes('unpkg.com'), 'script-src must not allow unpkg.com');
     assert.doesNotMatch(wildcardCsp, /\bstyle-src\s/i, 'legacy style-src directive must be split into style-src-elem/style-src-attr');
     const styleSrcElem = /style-src-elem\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
     assert.ok(styleSrcElem.includes("'self'"), 'style-src-elem must include self');
-    assert.ok(styleSrcElem.includes('https://fonts.googleapis.com'), 'style-src-elem must include Google Fonts');
-    assert.ok(styleSrcElem.includes('https://unpkg.com'), 'style-src-elem must include unpkg.com');
+    assert.ok(!styleSrcElem.includes('fonts.googleapis.com'), 'style-src-elem must not include unused Google Fonts');
+    assert.ok(!styleSrcElem.includes('unpkg.com'), 'style-src-elem must not include unpkg.com');
     assert.ok(!styleSrcElem.includes("'unsafe-inline'"), 'style-src-elem must not allow unsafe-inline');
     const styleSrcAttr = /style-src-attr\s+([^;]+)/i.exec(wildcardCsp)?.[1] ?? '';
     assert.equal(styleSrcAttr.trim(), "'unsafe-inline'");
+    assert.match(wildcardCsp, /worker-src\s+'self'/i);
+    assert.match(wildcardCsp, /manifest-src\s+'self'/i);
 
-    const swaggerStyleMatch = /<style[^>]*>([\s\S]*?)<\/style>/i.exec(renderSwaggerHtml());
-    assert.ok(swaggerStyleMatch, 'Expected static <style> block in renderSwaggerHtml()');
-    const swaggerHash = `'sha256-${crypto.createHash('sha256').update(swaggerStyleMatch[1], 'utf8').digest('base64')}'`;
-
-    for (const route of ['/docs', '/api-docs']) {
-      const idx = headerRules.findIndex((r) => r.source === route);
-      assert.ok(idx > wildcardIdx, `${route} must follow **`);
-      const routeHeaders = Object.fromEntries(headerRules[idx].headers.map((h) => [h.key, h.value]));
-      const routeCsp = routeHeaders['Content-Security-Policy'] ?? '';
-      const routeStyleElem = /style-src-elem\s+([^;]+)/i.exec(routeCsp)?.[1] ?? '';
-      assert.ok(!routeStyleElem.includes("'unsafe-inline'"), `${route} style-src-elem must not allow unsafe-inline`);
-      assert.ok(routeStyleElem.includes(swaggerHash), `${route} style-src-elem must allow ${swaggerHash}`);
-    }
+    const swaggerHtml = renderSwaggerHtml();
+    assert.ok(!swaggerHtml.includes('<style'), 'renderSwaggerHtml() must not emit inline <style>');
+    assert.match(swaggerHtml, /\/api-docs\/swagger\.css/);
+    assert.match(swaggerHtml, /\/vendor\/swagger-ui\/swagger-ui\.css/);
 
     const docsTabSrc = fs.readFileSync(path.join(repoRoot, 'src', 'components', 'DocsTab.tsx'), 'utf8');
     assert.ok(!docsTabSrc.includes('<style'), 'DocsTab.tsx must not inject inline <style>');
+    assert.ok(!docsTabSrc.includes('unpkg.com'), 'DocsTab.tsx must not reference unpkg.com');
   });
 });

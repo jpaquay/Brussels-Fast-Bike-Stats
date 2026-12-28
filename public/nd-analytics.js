@@ -529,32 +529,44 @@
     bar.setAttribute('aria-label', copy.ariaLabel);
     bar.setAttribute('data-nd-banner', '1');
     bar.style.cssText =
-      'position:fixed;bottom:16px;right:16px;left:16px;max-width:520px;margin:0 auto;z-index:2147483647;' +
-      'background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;padding:14px 16px;' +
+      'position:fixed;bottom:12px;right:12px;left:12px;max-width:480px;margin:0 auto;z-index:2147483647;' +
+      'background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;padding:12px 14px;' +
       'box-shadow:0 12px 32px rgba(0,0,0,0.45);font:13px/1.45 system-ui,-apple-system,sans-serif;' +
-      'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;';
+      'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;';
 
     var msg = document.createElement('span');
-    msg.style.cssText = 'flex:1 1 260px;color:#e2e8f0;';
+    msg.style.cssText = 'flex:1 1 240px;color:#e2e8f0;';
     msg.textContent = copy.message;
 
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:8px;flex-shrink:0;';
 
     var btnBase =
-      'cursor:pointer;border-radius:8px;padding:7px 14px;font:600 12px/1 system-ui,-apple-system,sans-serif;border:1px solid #475569;';
+      'cursor:pointer;border-radius:8px;padding:7px 14px;min-height:28px;font:600 12px/1 system-ui,-apple-system,sans-serif;border:1px solid #475569;outline:none;';
+
+    function attachFocusRing(btn) {
+      btn.addEventListener('focus', function () {
+        btn.style.outline = '2px solid #10b981';
+        btn.style.outlineOffset = '2px';
+      });
+      btn.addEventListener('blur', function () {
+        btn.style.outline = 'none';
+      });
+    }
 
     var declineBtn = document.createElement('button');
     declineBtn.type = 'button';
     declineBtn.setAttribute('data-nd-action', 'decline');
     declineBtn.style.cssText = btnBase + 'background:#1e293b;color:#f8fafc;';
     declineBtn.textContent = copy.decline;
+    attachFocusRing(declineBtn);
 
     var acceptBtn = document.createElement('button');
     acceptBtn.type = 'button';
     acceptBtn.setAttribute('data-nd-action', 'accept');
-    acceptBtn.style.cssText = btnBase + 'background:#1e293b;color:#f8fafc;';
+    acceptBtn.style.cssText = btnBase + 'background:#047857;border-color:#059669;color:#ffffff;';
     acceptBtn.textContent = copy.accept;
+    attachFocusRing(acceptBtn);
 
     declineBtn.addEventListener('click', function () {
       setCookie(CONSENT_COOKIE, 'denied', 180);

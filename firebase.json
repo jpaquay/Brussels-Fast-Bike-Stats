@@ -18,6 +18,9 @@
       "public": "dist",
       "ignore": [
         "firebase.json",
+        "server.cjs",
+        "server.cjs.map",
+        "**/*.map",
         "**/.git/**",
         "**/.DS_Store",
         "**/.firebase/**",
@@ -95,6 +98,22 @@
           ]
         },
         {
+          "source": "/vendor/swagger-ui/**",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=604800, s-maxage=604800"
+            }
+          ]
+        },
+        {
+          "source": "/robots.txt",
+          "headers": [
+            { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+            { "key": "Cache-Control", "value": "public, max-age=3600, s-maxage=86400" }
+          ]
+        },
+        {
           "source": "**/*.@(jpg|jpeg|gif|png|svg|webp|ico|woff|woff2)",
           "headers": [
             {
@@ -136,7 +155,7 @@
             },
             {
               "key": "Content-Security-Policy",
-              "value": "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://unpkg.com; style-src-elem 'self' https://fonts.googleapis.com https://unpkg.com; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' wss://fb.netdev.be wss://bike.netdev.be wss://bigbbc.web.app https://data.mobility.brussels https://api.open-meteo.com https://*.googleapis.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+              "value": "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com; style-src-elem 'self' 'sha256-RL3ie0nH+Lzz2YNqQN83mnU0J1ot4QL7b99vMdIX99w='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://*.google.com https://*.googleapis.com https://*.gstatic.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com; font-src 'self' data:; connect-src 'self' wss://fb.netdev.be wss://bike.netdev.be wss://bigbbc.web.app https://data.mobility.brussels https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com; worker-src 'self'; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
             }
           ]
         },
@@ -153,24 +172,6 @@
           "headers": [
             { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
             { "key": "Cache-Control", "value": "public, max-age=3600, s-maxage=86400" }
-          ]
-        },
-        {
-          "source": "/docs",
-          "headers": [
-            {
-              "key": "Content-Security-Policy",
-              "value": "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://unpkg.com; style-src-elem 'self' https://fonts.googleapis.com https://unpkg.com 'sha256-2lwpYjbENEPGUKgv5oa9KEegPKgLzco1GWSaLd8Uut4='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' wss://fb.netdev.be wss://bike.netdev.be wss://bigbbc.web.app https://data.mobility.brussels https://api.open-meteo.com https://*.googleapis.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
-            }
-          ]
-        },
-        {
-          "source": "/api-docs",
-          "headers": [
-            {
-              "key": "Content-Security-Policy",
-              "value": "default-src 'self'; script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://unpkg.com; style-src-elem 'self' https://fonts.googleapis.com https://unpkg.com 'sha256-2lwpYjbENEPGUKgv5oa9KEegPKgLzco1GWSaLd8Uut4='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' wss://fb.netdev.be wss://bike.netdev.be wss://bigbbc.web.app https://data.mobility.brussels https://api.open-meteo.com https://*.googleapis.com https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
-            }
           ]
         }
       ],

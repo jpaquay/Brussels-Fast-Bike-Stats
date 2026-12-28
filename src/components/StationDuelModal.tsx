@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   X,
   Swords,
@@ -31,6 +30,7 @@ import {
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
 import { useI18n } from '../i18n/useI18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { trackEvent } from '../services/analytics';
 import type {
   LiveCounterMap,
@@ -302,13 +302,13 @@ function formatDateParam(d: Date): string {
 function getSurgeBadgeClasses(status: SurgeStatus): string {
   switch (status) {
     case 'surge':
-      return 'bg-rose-500/20 text-rose-500 dark:text-rose-400 border-rose-500/40';
+      return 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-500/40';
     case 'elevated':
-      return 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border-amber-500/40';
+      return 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-500/40';
     case 'quiet':
-      return 'bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/40';
+      return 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-500/40';
     default:
-      return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30';
+      return 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30';
   }
 }
 
@@ -365,21 +365,8 @@ export function StationDuelModal({
     setStationBId(nextB);
   }, [isOpen, initialStationA, initialStationB]);
 
-  // Escape key & initial focus handling for accessibility
-  useEffect(() => {
-    if (!isOpen) return;
-    dialogRef.current?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, onClose]);
+  // Focus trap, Escape key & initial focus restoration for accessibility
+  useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
 
   // Keep `?compare=A,B` reflected in browser URL while open
   useEffect(() => {
@@ -564,45 +551,35 @@ export function StationDuelModal({
     return t('duelWinner', { id: winner === 'A' ? stationA.id : stationB.id });
   };
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="station-duel-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) onClose();
-          }}
-        >
-          <motion.div
-            ref={dialogRef}
-            key="station-duel-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="station-duel-title"
-            tabIndex={-1}
-            initial={{ opacity: 0, scale: 0.96, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 12 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
-          >
+    <div
+      className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="station-duel-title"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
+      >
             {/* Header */}
             <div className="flex flex-wrap justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
               <div className="flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-500">
-                  <Swords size={20} />
+                <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                  <Swords size={20} aria-hidden="true" />
                 </span>
                 <div>
                   <h2 id="station-duel-title" className="text-xl font-black tracking-tight">
                     {t('duelTitle')}
                   </h2>
-                  <p className="text-xs text-slate-400">{t('duelSubtitle')}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">{t('duelSubtitle')}</p>
                 </div>
               </div>
 
@@ -612,14 +589,14 @@ export function StationDuelModal({
                   onClick={handleCopyShareLink}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
                     copiedShare
-                      ? 'bg-emerald-500 text-white border-emerald-500 shadow-md'
+                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-md'
                       : isDark
                         ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
                         : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
                   }`}
                   title={shareUrl}
                 >
-                  {copiedShare ? <Check size={14} /> : <Share2 size={14} />}
+                  {copiedShare ? <Check size={14} aria-hidden="true" /> : <Share2 size={14} aria-hidden="true" />}
                   {copiedShare
                     ? t('duelCopiedLink')
                     : t('duelShareLink', { pair: `${stationA.id},${stationB.id}` })}
@@ -629,13 +606,13 @@ export function StationDuelModal({
                   type="button"
                   onClick={onClose}
                   aria-label={t('duelCloseAria')}
-                  className={`p-2 rounded-full transition-colors cursor-pointer ${
+                  className={`p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                     isDark
                       ? 'bg-white/10 hover:bg-white/20 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                   }`}
                 >
-                  <X size={20} />
+                  <X size={20} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -645,7 +622,7 @@ export function StationDuelModal({
               {/* Station A Picker */}
               <div className={`p-3.5 rounded-2xl border-2 border-emerald-500/50 ${subCardClass}`}>
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                     {t('duelStationALabel')}
                   </span>
                   <span
@@ -658,10 +635,8 @@ export function StationDuelModal({
                   <img
                     src={stationA.photo}
                     alt={stationA.id}
+                    decoding="async"
                     className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shrink-0"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationA.id}.jpg`;
-                    }}
                   />
                   <div className="flex-1 min-w-0">
                     <select
@@ -676,10 +651,10 @@ export function StationDuelModal({
                           action: 'select_station_a'
                         });
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer ${
                         isDark
                           ? 'bg-black/70 border-emerald-500/40 text-emerald-300'
-                          : 'bg-white border-emerald-400 text-emerald-900'
+                          : 'bg-white border-emerald-500 text-emerald-900'
                       }`}
                     >
                       {STATIONS.map((s) => (
@@ -688,8 +663,9 @@ export function StationDuelModal({
                         </option>
                       ))}
                     </select>
-                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
                       <span
+                        aria-hidden="true"
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: corridorColorA }}
                       />
@@ -707,21 +683,21 @@ export function StationDuelModal({
                   type="button"
                   onClick={handleSwap}
                   aria-label={t('duelSwapAria')}
-                  className={`p-3 rounded-2xl border transition-all cursor-pointer ${
+                  className={`p-3 min-w-[40px] min-h-[40px] rounded-2xl border transition-all cursor-pointer ${
                     isDark
                       ? 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
                       : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                   }`}
                   title={t('duelSwapTitle')}
                 >
-                  <ArrowLeftRight size={18} />
+                  <ArrowLeftRight size={18} aria-hidden="true" />
                 </button>
               </div>
 
               {/* Station B Picker */}
               <div className={`p-3.5 rounded-2xl border-2 border-blue-500/50 ${subCardClass}`}>
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-blue-500">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-blue-700 dark:text-blue-400">
                     {t('duelStationBLabel')}
                   </span>
                   <span
@@ -734,10 +710,8 @@ export function StationDuelModal({
                   <img
                     src={stationB.photo}
                     alt={stationB.id}
+                    decoding="async"
                     className="w-11 h-11 rounded-xl object-cover border border-blue-500/40 shrink-0"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = `/images/counters/${stationB.id}.jpg`;
-                    }}
                   />
                   <div className="flex-1 min-w-0">
                     <select
@@ -752,10 +726,10 @@ export function StationDuelModal({
                           action: 'select_station_b'
                         });
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer ${
                         isDark
                           ? 'bg-black/70 border-blue-500/40 text-blue-300'
-                          : 'bg-white border-blue-400 text-blue-900'
+                          : 'bg-white border-blue-500 text-blue-900'
                       }`}
                     >
                       {STATIONS.map((s) => (
@@ -764,8 +738,9 @@ export function StationDuelModal({
                         </option>
                       ))}
                     </select>
-                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-400 truncate">
+                    <div className="flex items-center gap-2 mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
                       <span
+                        aria-hidden="true"
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: corridorColorB }}
                       />
@@ -889,75 +864,102 @@ export function StationDuelModal({
                 </div>
               </div>
 
-              <div className="h-[250px] w-full">
+              <div
+                className="h-[250px] w-full"
+                role="region"
+                aria-label={`${t('duelHistoryTitle')} (${stationA.id} vs ${stationB.id})`}
+              >
                 {isLoadingHistory ? (
-                  <div className="h-full flex items-center justify-center text-sm text-slate-400 animate-pulse">
+                  <div className="h-full flex items-center justify-center text-sm text-slate-600 dark:text-slate-300 animate-pulse">
                     {t('duelLoadingHistory', {
                       stationA: stationA.id,
                       stationB: stationB.id
                     })}
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height={240}>
-                    <AreaChart
-                      data={historySeries}
-                      margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
-                    >
-                      <defs>
-                        <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                          <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
-                        </linearGradient>
-                        <linearGradient id="duelFillB" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
-                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        stroke={isDark ? '#334155' : '#e2e8f0'}
-                      />
-                      <XAxis
-                        dataKey="date"
-                        stroke={isDark ? '#94a3b8' : '#475569'}
-                        fontSize={10}
-                      />
-                      <YAxis
-                        stroke={isDark ? '#94a3b8' : '#475569'}
-                        fontSize={10}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                          borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                          color: isDark ? '#f8fafc' : '#0f172a',
-                          borderRadius: '10px',
-                          fontSize: '12px'
-                        }}
-                        formatter={(val: unknown, name: unknown) => [
-                          `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
-                          String(name)
-                        ]}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Area
-                        type="monotone"
-                        dataKey="countA"
-                        name={`${stationA.id} (${localizeCommune(stationA.commune)})`}
-                        stroke="#10b981"
-                        strokeWidth={2.5}
-                        fill="url(#duelFillA)"
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="countB"
-                        name={`${stationB.id} (${localizeCommune(stationB.commune)})`}
-                        stroke="#3b82f6"
-                        strokeWidth={2.5}
-                        fill="url(#duelFillB)"
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
+                  <>
+                    <ResponsiveContainer width="100%" height={240}>
+                      <AreaChart
+                        data={historySeries}
+                        margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                            <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                          </linearGradient>
+                          <linearGradient id="duelFillB" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
+                            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke={isDark ? '#334155' : '#e2e8f0'}
+                        />
+                        <XAxis
+                          dataKey="date"
+                          stroke={isDark ? '#cbd5e1' : '#475569'}
+                          fontSize={10}
+                        />
+                        <YAxis
+                          stroke={isDark ? '#cbd5e1' : '#475569'}
+                          fontSize={10}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
+                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
+                            color: isDark ? '#f8fafc' : '#0f172a',
+                            borderRadius: '10px',
+                            fontSize: '12px'
+                          }}
+                          formatter={(val: unknown, name: unknown) => [
+                            `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                            String(name)
+                          ]}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '12px' }} />
+                        <Area
+                          type="monotone"
+                          dataKey="countA"
+                          name={`${stationA.id} (${localizeCommune(stationA.commune)})`}
+                          stroke="#10b981"
+                          strokeWidth={2.5}
+                          fill="url(#duelFillA)"
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="countB"
+                          name={`${stationB.id} (${localizeCommune(stationB.commune)})`}
+                          stroke="#3b82f6"
+                          strokeWidth={2.5}
+                          fill="url(#duelFillB)"
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                    {historySeries.length > 0 && (
+                      <table className="sr-only">
+                        <caption>{t('a11yChartDataSummary')}: {stationA.id} vs {stationB.id}</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">{t('a11yDateColumn')}</th>
+                            <th scope="col">{stationA.id}</th>
+                            <th scope="col">{stationB.id}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {historySeries.map((pt) => (
+                            <tr key={pt.fullDate}>
+                              <td>{pt.fullDate}</td>
+                              <td>{formatNumber(pt.countA)}</td>
+                              <td>{formatNumber(pt.countB)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -1074,9 +1076,7 @@ export function StationDuelModal({
                 )}
               </div>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 }

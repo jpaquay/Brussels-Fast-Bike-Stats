@@ -266,7 +266,7 @@ export const STATIONS: readonly StationMetadata[] = [
     shortLabel: 'CEK31 — Avenue des Nerviens, 1040',
     street: 'Avenue des Nerviens 135',
     caption: 'Avenue des Nerviens 135 (Jourdan Link)',
-    photo: '/images/counters/CEK31.jpg',
+    photo: '/images/counters/CEK31.webp',
     postalCode: '1040',
     commune: 'Etterbeek',
     district: 'Etterbeek / EU',

@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -17,6 +16,7 @@ import {
   formatCorridorReportAsJson,
 } from '../services/corridorIntelligence';
 import { useI18n } from '../i18n/useI18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { trackEvent } from '../services/analytics';
 
 export interface ShareSnapshotModalProps {
@@ -166,18 +166,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
 }) => {
   const { t, formatNumber, localizeCorridor } = useI18n();
   const [copied, setCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
 
   const score = weather ? Math.round(weather.rideabilityScore) : null;
   const temp = weather?.temperature !== undefined ? `${weather.temperature}°C` : '—';
@@ -308,39 +299,33 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
 
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
-          className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
-          onClick={onClose}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="share-snapshot-title"
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 8 }}
-            transition={{ duration: 0.2, ease: 'easeOut' }}
-            className={`w-full max-w-2xl max-h-[92vh] overflow-y-auto custom-scrollbar p-5 sm:p-6 rounded-3xl border shadow-2xl ${
-              isDark
-                ? 'bg-[#0f172a] border-white/20 text-slate-100'
-                : 'bg-white border-slate-200 text-slate-900'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-snapshot-title"
+    >
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`w-full max-w-2xl max-h-[92vh] overflow-y-auto custom-scrollbar p-5 sm:p-6 rounded-3xl border shadow-2xl outline-none ${
+          isDark
+            ? 'bg-[#0f172a] border-white/20 text-slate-100'
+            : 'bg-white border-slate-200 text-slate-900'
+        }`}
+        onClick={(e) => e.stopPropagation()}
+      >
             {/* Modal Header */}
             <div className="flex justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
               <div>
                 <h3 id="share-snapshot-title" className="text-lg font-black flex items-center gap-2">
-                  <Share2 size={18} className="text-emerald-500" /> {t('shareModalTitle')}
+                  <Share2 size={18} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> {t('shareModalTitle')}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                   {t('shareModalSubtitle')}
                 </p>
               </div>
@@ -348,13 +333,13 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={t('closeModal')}
-                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                className={`p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   isDark
-                    ? 'hover:bg-white/10 text-slate-400 hover:text-white'
-                    : 'hover:bg-slate-100 text-slate-600 hover:text-slate-900'
+                    ? 'hover:bg-white/10 text-slate-300 hover:text-white'
+                    : 'hover:bg-slate-100 text-slate-700 hover:text-slate-900'
                 }`}
               >
-                <X size={18} />
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
 
@@ -472,9 +457,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <Download size={15} /> {t('downloadPng')}
+                <Download size={15} aria-hidden="true" /> {t('downloadPng')}
               </button>
 
               <button
@@ -486,7 +471,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                     : 'bg-slate-100 border-slate-200 hover:bg-slate-200 text-slate-900'
                 }`}
               >
-                {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
+                {copied ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
                 {copied ? t('copied') : t('copySummary')}
               </button>
 
@@ -494,9 +479,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 <button
                   type="button"
                   onClick={handleNativeShare}
-                  className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
-                  <Share2 size={15} /> {t('shareNative')}
+                  <Share2 size={15} aria-hidden="true" /> {t('shareNative')}
                 </button>
               )}
             </div>
@@ -507,7 +492,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 isDark ? 'bg-black/30 border-white/10' : 'bg-slate-50 border-slate-200'
               }`}
             >
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2.5">
                 {t('openDataExportTitle')}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -520,7 +505,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                       : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                   }`}
                 >
-                  <FileSpreadsheet size={14} /> {t('exportCsv')}
+                  <FileSpreadsheet size={14} aria-hidden="true" /> {t('exportCsv')}
                 </button>
 
                 <button
@@ -532,7 +517,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                       : 'bg-blue-50 border-blue-200 text-blue-800 hover:bg-blue-100'
                   }`}
                 >
-                  <FileJson size={14} /> {t('exportJson')}
+                  <FileJson size={14} aria-hidden="true" /> {t('exportJson')}
                 </button>
 
                 <a
@@ -551,14 +536,14 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <ExternalLink size={13} /> {t('apiCsvLink')}
+                  <ExternalLink size={13} aria-hidden="true" /> {t('apiCsvLink')}
                 </a>
               </div>
             </div>
 
             {/* Footer */}
             <div className="pt-4 mt-4 border-t border-slate-500/20 flex justify-between items-center">
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">{t('closeHint')}</span>
+              <span className="text-[10px] text-slate-600 dark:text-slate-300">{t('closeHint')}</span>
               <button
                 type="button"
                 onClick={onClose}
@@ -567,9 +552,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 {t('closeModal')}
               </button>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 };

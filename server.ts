@@ -1,11 +1,12 @@
 import express from "express";
+import compression from "compression";
 import crypto from "crypto";
 import path from "path";
 import { GoogleGenAI, ThinkingLevel, Modality, LiveServerMessage } from "@google/genai";
 import { WebSocketServer } from "ws";
 import * as http from "http";
 import { onRequest } from "firebase-functions/v2/https";
-import { openApiSpec, renderSwaggerHtml, renderSwaggerInitJs } from "./src/data/swaggerDocs";
+import { openApiSpec, renderSwaggerCss, renderSwaggerHtml, renderSwaggerInitJs } from "./src/data/swaggerDocs";
 import { getHistoricalCounts, isBackfillRunning, runFullBackfill, getAggregatedStats, persistDailySnapshotIfNeeded, sanitizeDateRange, VALID_COUNTERS } from "./src/services/historyStorage";
 import { getBrusselsWeather, getWeatherCacheStatus, getCachedWeatherSnapshot, resetWeatherCache } from "./src/services/weatherEngine";
 
@@ -22,7 +23,37 @@ const ai = new GoogleGenAI({
 
 export const app = express();
 app.disable("x-powered-by");
+app.use(compression({ threshold: 512 }));
 app.use(express.json({ limit: "32kb" }));
+
+// Catch malformed JSON / oversized payload errors early and return safe JSON (never HTML or stack traces)
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
+    return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
+  }
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Payload Too Large", message: "Request body exceeds 32KB limit." });
+  }
+  next(err);
+});
+
+const SERVER_CSP_DIRECTIVES = [
+  "default-src 'self'",
+  "script-src 'self' https://www.googletagmanager.com https://*.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com",
+  "style-src-elem 'self' 'sha256-RL3ie0nH+Lzz2YNqQN83mnU0J1ot4QL7b99vMdIX99w='",
+  "style-src-attr 'unsafe-inline'",
+  "img-src 'self' data: blob: https://*.google.com https://*.googleapis.com https://*.gstatic.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com",
+  "font-src 'self' data:",
+  "connect-src 'self' wss://fb.netdev.be wss://bike.netdev.be wss://bigbbc.web.app https://data.mobility.brussels https://www.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://*.analytics.google.com https://*.googletagmanager.com",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "upgrade-insecure-requests",
+].join("; ");
 
 // Enforce strict HTTP method allow-list & BFF security headers (mandatory-secure-web-skills)
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "POST", "OPTIONS"]);
@@ -31,7 +62,13 @@ app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(), geolocation=(self), microphone=(self), payment=(), usb=()");
+  res.setHeader("Permissions-Policy", "camera=(), geolocation=(self), microphone=(self), payment=(), usb=(), browsing-topics=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Content-Security-Policy", SERVER_CSP_DIRECTIVES);
+  if (process.env.NODE_ENV === "production" || req.secure || req.headers["x-forwarded-proto"] === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  }
   if (!ALLOWED_HTTP_METHODS.has(req.method.toUpperCase())) {
     res.setHeader("Allow", "GET, HEAD, POST, OPTIONS");
     return res.status(405).json({ error: "Method Not Allowed" });
@@ -54,6 +91,7 @@ const SUPPORTED_LANGS = new Set(["en", "fr", "nl"]);
 // ============================================================================
 const MAX_DAILY_LLM_CALLS = Number(process.env.MAX_DAILY_LLM_CALLS) || 350;
 const MAX_IP_DAILY_LLM_CALLS = 30;
+const MAX_IP_DAILY_IMAGE_CALLS = 5;
 const MAX_IP_BURST_PER_MIN = 6;
 const MAX_PROMPT_CHARS = 800;
 const MAX_HISTORY_TURNS = 6;
@@ -61,6 +99,11 @@ const MAX_TRACKED_IPS = 2000;
 const MAX_CACHE_ENTRIES = 256;
 const MAX_CONCURRENT_WS = 20;
 const MAX_IP_CONCURRENT_WS = 2;
+const WS_IDLE_TIMEOUT_MS = 45_000;
+const WS_MAX_SESSION_MS = 180_000;
+const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+const WS_MAX_FRAMES_PER_SEC = 40;
+const WS_MAX_INVALID_FRAMES = 10;
 const UPSTREAM_FETCH_TIMEOUT_MS = 8_000;
 const BOT_UA_PATTERN = /(curl|wget|python-requests|scrapy|go-http-client|httpclient|libwww)/i;
 const ALLOWED_ASPECT_RATIOS = new Set(["1:1", "16:9", "4:3", "3:4", "9:16"]);
@@ -69,7 +112,8 @@ const BASE64_AUDIO_PATTERN = /^[A-Za-z0-9+/=]+$/;
 let globalDailyLlmCount = 0;
 let globalDailyResetAt = Date.now() + 86_400_000;
 const ipDailyQuota = new Map<string, { count: number; resetAt: number }>();
-const promptResponseCache = new Map<string, { text: string; urls?: string[]; expiresAt: number }>();
+const ipDailyImageQuota = new Map<string, { count: number; resetAt: number }>();
+const promptResponseCache = new Map<string, { text: string; urls?: string[]; imageUrl?: string; expiresAt: number }>();
 
 function setBoundedMap<K, V extends { resetAt?: number; expiresAt?: number }>(
   map: Map<K, V>,
@@ -101,14 +145,62 @@ function sanitizeUserText(raw: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-function getClientIp(req: express.Request | http.IncomingMessage): string {
-  // Behind Google Front End / Cloud Run / Firebase Hosting, the rightmost XFF hop is appended by
-  // the trusted edge proxy; using the leftmost hop allows trivial client header spoofing.
+// Fastly CDN IPv4 ranges (Firebase Hosting edge PoPs connecting to Cloud Run GFE)
+const FASTLY_IPV4_CIDRS: Array<[number, number]> = [
+  "23.235.32.0/20",
+  "43.249.72.0/22",
+  "103.244.50.0/24",
+  "103.245.222.0/23",
+  "103.245.224.0/24",
+  "104.156.80.0/20",
+  "140.248.64.0/18",
+  "140.248.128.0/17",
+  "146.75.0.0/16",
+  "151.101.0.0/16",
+  "157.52.64.0/18",
+  "167.82.0.0/17",
+  "167.82.128.0/20",
+  "167.82.160.0/20",
+  "167.82.224.0/20",
+  "172.111.64.0/18",
+  "185.31.16.0/22",
+  "199.27.72.0/21",
+  "199.232.0.0/16",
+].map((cidr) => {
+  const [ipStr, prefixStr] = cidr.split("/");
+  const octets = ipStr.split(".").map(Number);
+  const ipNum = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const prefix = Number(prefixStr);
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+  return [ipNum & mask, mask];
+});
+
+export function isTrustedFastlyProxyIp(rawIp: string): boolean {
+  const normalized = rawIp.trim().toLowerCase().replace(/^::ffff:/, "");
+  if (normalized.startsWith("2a04:4e40:") || normalized.startsWith("2a04:4e42:")) {
+    return true;
+  }
+  const parts = normalized.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const ipNum = ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+  return FASTLY_IPV4_CIDRS.some(([network, mask]) => (ipNum & mask) === network);
+}
+
+export function getClientIp(req: express.Request | http.IncomingMessage): string {
+  // Behind Firebase Hosting (Fastly CDN) -> Cloud Run (GFE), GFE appends Fastly's PoP IP as the
+  // rightmost XFF hop; unwrapping one hop ONLY when that rightmost hop is a verified Fastly CIDR
+  // prevents PoP-wide rate-limit collisions while blocking direct-.run.app XFF spoofing.
   const forwarded = req.headers["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.trim()) {
     const parts = forwarded.split(",").map((part) => part.trim()).filter(Boolean);
     if (parts.length > 0) {
-      return parts[parts.length - 1];
+      const rightmost = parts[parts.length - 1];
+      if (parts.length >= 2 && isTrustedFastlyProxyIp(rightmost)) {
+        return parts[parts.length - 2];
+      }
+      return rightmost;
     }
   }
   return req.socket.remoteAddress || "unknown";
@@ -139,12 +231,25 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
   };
 }
 
-// Multi-tier Public Agent Guardrail Middleware (Bot UA filter + IP Daily Quota + Global Daily Circuit Breaker)
+function getOrResetQuota(
+  map: Map<string, { count: number; resetAt: number }>,
+  ip: string,
+  now: number
+): { count: number; resetAt: number } {
+  const existing = map.get(ip);
+  if (!existing || now > existing.resetAt) {
+    const fresh = { count: 0, resetAt: now + 86_400_000 };
+    setBoundedMap(map, ip, fresh, MAX_TRACKED_IPS, now);
+    return fresh;
+  }
+  return existing;
+}
+
+// Multi-tier Public Agent Pre-Guard (Bot UA filter + read-only quota check; quota is charged ONLY on cache miss)
 function publicAgentGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
   const now = Date.now();
   const ua = ((req.headers["user-agent"] as string) || "").toLowerCase();
 
-  // Block automated CLI scrapers / headless abuse tools
   if (!ua || BOT_UA_PATTERN.test(ua)) {
     return res.status(403).json({
       error: "Forbidden",
@@ -152,43 +257,64 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
     });
   }
 
-  // Reset global 24h counter if window elapsed
   if (now > globalDailyResetAt) {
     globalDailyLlmCount = 0;
     globalDailyResetAt = now + 86_400_000;
   }
 
-  // Enforce Global Daily FinOps Circuit Breaker (protects against distributed IP botnets)
+  const isImageEndpoint = req.path === "/api/image" || req.originalUrl.startsWith("/api/image");
+
   if (globalDailyLlmCount >= MAX_DAILY_LLM_CALLS) {
-    return res.status(200).json({
-      text: "⚡ **Gracq Eco-Shield Active**: Daily public AI compute budget reached to keep Brussels Big Bike Counter 100% free and sustainable. Live sensor counts, 2018–2026 historical charts (2026 YTD: **9.58M**, Full-Year Projection: **13.51M**), and station telemetry remain live!",
-      throttled: true
+    const msg =
+      "⚡ **Gracq Eco-Shield Active**: Daily public AI compute budget reached to keep Brussels Big Bike Counter 100% free and sustainable. Live sensor counts, 2018–2026 historical charts (2026 YTD: **9.58M**, Full-Year Projection: **13.51M**), and station telemetry remain live!";
+    if (isImageEndpoint) {
+      return res.status(429).json({ error: "Daily Quota Reached", text: msg, throttled: true });
+    }
+    return res.status(200).json({ text: msg, throttled: true });
+  }
+
+  const ip = getClientIp(req);
+  const ipEntry = getOrResetQuota(ipDailyQuota, ip, now);
+  if (ipEntry.count >= MAX_IP_DAILY_LLM_CALLS) {
+    return res.status(429).json({
+      error: "Daily Quota Reached",
+      message: `You have reached the daily public limit of ${MAX_IP_DAILY_LLM_CALLS} AI queries per day. Please check back tomorrow!`
     });
   }
 
-  // Enforce Per-IP Daily Quota (30 AI queries / 24h per user IP)
-  const ip = getClientIp(req);
-  const ipEntry = ipDailyQuota.get(ip);
-  if (!ipEntry || now > ipEntry.resetAt) {
-    setBoundedMap(ipDailyQuota, ip, { count: 1, resetAt: now + 86_400_000 }, MAX_TRACKED_IPS, now);
-  } else {
-    ipEntry.count++;
-    if (ipEntry.count > MAX_IP_DAILY_LLM_CALLS) {
+  if (isImageEndpoint) {
+    const imgEntry = getOrResetQuota(ipDailyImageQuota, ip, now);
+    if (imgEntry.count >= MAX_IP_DAILY_IMAGE_CALLS) {
       return res.status(429).json({
-        error: "Daily Quota Reached",
-        message: `You have reached the daily public limit of ${MAX_IP_DAILY_LLM_CALLS} AI queries per day. Please check back tomorrow!`
+        error: "Daily Image Quota Reached",
+        message: `You have reached the daily public limit of ${MAX_IP_DAILY_IMAGE_CALLS} AI image generations per day.`
       });
     }
   }
 
-  globalDailyLlmCount++;
   next();
+}
+
+function consumeLlmQuota(ip: string, isImage = false): void {
+  const now = Date.now();
+  if (now > globalDailyResetAt) {
+    globalDailyLlmCount = 0;
+    globalDailyResetAt = now + 86_400_000;
+  }
+  globalDailyLlmCount++;
+  const ipEntry = getOrResetQuota(ipDailyQuota, ip, now);
+  ipEntry.count++;
+  if (isImage) {
+    const imgEntry = getOrResetQuota(ipDailyImageQuota, ip, now);
+    imgEntry.count++;
+  }
 }
 
 // Protect all API routes against abuse (120 req/min global API; 6 req/min burst + 30/day quota on Gemini LLM endpoints)
 app.use("/api/", createRateLimiter(120, 60_000));
 app.use(["/api/chat", "/api/maps-chat", "/api/image", "/api/stats-analysis"], createRateLimiter(MAX_IP_BURST_PER_MIN, 60_000), publicAgentGuard);
 const csvExportRateLimiter = createRateLimiter(20, 60_000);
+const adminBackfillRateLimiter = createRateLimiter(5, 15 * 60_000);
 
 // 10x Private Backend Security Middleware (Enforces request origin via Firebase Hosting CDN)
 const PRODUCTION_FRONTEND_DOMAINS = [
@@ -212,33 +338,61 @@ function isAllowedFrontendHost(hostname: string): boolean {
 
 const ALLOWED_CORS_ORIGINS = PRODUCTION_FRONTEND_DOMAINS.map((domain) => `https://${domain}`);
 
-app.use((req, res, next) => {
-  // Always allow CORS preflight OPTIONS requests
-  if (req.method === "OPTIONS") return next();
-
-  // In production, enforce that requests originate from authorized Firebase Hosting CDN rewrites
-  if (process.env.NODE_ENV === "production" && !process.env.DISABLE_HOST_CHECK) {
-    const forwardedHost = (req.headers["x-forwarded-host"] as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
-    const hostHeader = (req.headers.host as string || "").split(":")[0].toLowerCase();
-    const viaHeader = (req.headers.via as string || "").toLowerCase();
-    const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
-
-    const requestHost = forwardedHost || hostHeader;
-    const isAllowedDomain = isAllowedFrontendHost(requestHost);
-
-    if (!isAllowedDomain || (!isFirebaseProxy && hostHeader.includes("run.app"))) {
-      return res.status(403).json({
-        error: "Forbidden",
-        message: "Direct access to raw Cloud Run endpoint is restricted. Access backend via production portal: https://fb.netdev.be"
-      });
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (ALLOWED_CORS_ORIGINS.includes(origin)) return true;
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      const parsed = new URL(origin);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && LOCAL_DEV_DOMAINS.includes(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
     }
+  }
+  return false;
+}
+
+function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
+  if (process.env.NODE_ENV !== "production" || process.env.DISABLE_HOST_CHECK) {
+    return true;
+  }
+  const forwardedHost = (req.headers["x-forwarded-host"] as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
+  const fhHost = (req.headers["x-fh-requested-host"] as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
+  const hostHeader = (req.headers.host as string || "").split(":")[0].toLowerCase();
+  const viaHeader = (req.headers.via as string || "").toLowerCase();
+  const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
+
+  const requestHost = forwardedHost || fhHost || hostHeader;
+  const isAllowedDomain = isAllowedFrontendHost(requestHost);
+  return isAllowedDomain && (!hostHeader.includes("run.app") || isFirebaseProxy);
+}
+
+app.use((req, res, next) => {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  if (origin && isAllowedCorsOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
+    res.setHeader("Access-Control-Max-Age", "86400");
+  }
+
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+
+  if (!isAuthorizedProxyRequest(req)) {
+    return res.status(403).json({
+      error: "Forbidden",
+      message: "Direct access to raw Cloud Run endpoint is restricted. Access backend via production portal: https://fb.netdev.be"
+    });
   }
 
   next();
 });
 
-// Proxy route for official Brussels Mobility API with strict query allow-listing
+// Proxy route for official Brussels Mobility API with strict query allow-listing & short TTL cache
 const ALLOWED_MOBILITY_REQUESTS = new Set(["live", "devices", "history", "time_gaps"]);
+const mobilityProxyCache = new Map<string, { contentType: string; body: string; expiresAt: number }>();
 app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
   try {
     const targetUrl = new URL("https://data.mobility.brussels/bike/api/counts/");
@@ -248,26 +402,47 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     }
     targetUrl.searchParams.set("request", reqType);
 
-    if (req.query.featureID) {
-      const fid = String(req.query.featureID);
-      if (VALID_COUNTERS.has(fid)) {
-        targetUrl.searchParams.set("featureID", fid);
+    if (req.query.featureID !== undefined) {
+      const fid = typeof req.query.featureID === "string" ? req.query.featureID.trim() : "";
+      if (!VALID_COUNTERS.has(fid)) {
+        return res.status(400).json({ error: "Invalid featureID parameter" });
       }
+      targetUrl.searchParams.set("featureID", fid);
+    } else if (reqType === "history") {
+      return res.status(400).json({ error: "featureID is required when request=history" });
     }
+
     if (req.query.startDate || req.query.endDate) {
       const { startDate, endDate } = sanitizeDateRange(
-        req.query.startDate as string | undefined,
-        req.query.endDate as string | undefined
+        typeof req.query.startDate === "string" ? req.query.startDate : undefined,
+        typeof req.query.endDate === "string" ? req.query.endDate : undefined
       );
       targetUrl.searchParams.set("startDate", startDate);
       targetUrl.searchParams.set("endDate", endDate);
     }
-    const outputFormat = req.query.outputFormat === "csv" ? "csv" : req.query.outputFormat === "json" ? "json" : undefined;
-    if (outputFormat) {
-      targetUrl.searchParams.set("outputFormat", outputFormat);
+
+    let outputFormat: "csv" | "json" | undefined;
+    if (req.query.outputFormat !== undefined) {
+      if (req.query.outputFormat === "csv" || req.query.outputFormat === "json") {
+        outputFormat = req.query.outputFormat;
+        targetUrl.searchParams.set("outputFormat", outputFormat);
+      } else {
+        return res.status(400).json({ error: "Invalid outputFormat parameter" });
+      }
     }
 
-    const fetchRes = await fetch(targetUrl.toString(), {
+    const cacheKey = targetUrl.toString();
+    const now = Date.now();
+    const cached = mobilityProxyCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res.setHeader("Content-Type", cached.contentType);
+      if (outputFormat === "csv") {
+        res.setHeader("Content-Disposition", 'attachment; filename="brussels-counts.csv"');
+      }
+      return res.send(cached.body);
+    }
+
+    const fetchRes = await fetch(cacheKey, {
       headers: { "Accept-Encoding": "identity" },
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
@@ -275,22 +450,39 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       return res.status(502).json({ error: "Upstream telemetry service returned an error" });
     }
     if (outputFormat === "csv") {
-      const csvText = await fetchRes.text();
-      res.setHeader("Content-Type", "text/csv; charset=utf-8");
-      return res.send(csvText);
+      const rawCsv = await fetchRes.text();
+      const safeCsv = rawCsv
+        .split(/\r?\n/)
+        .map((line) => (line ? line.split(",").map((cell) => sanitizeCsvCell(cell)).join(",") : ""))
+        .join("\r\n");
+      const contentType = "text/csv; charset=utf-8";
+      setBoundedMap(mobilityProxyCache, cacheKey, { contentType, body: safeCsv, expiresAt: now + (reqType === "live" ? 10_000 : 300_000) }, MAX_CACHE_ENTRIES, now);
+      res.setHeader("Content-Type", contentType);
+      res.setHeader("Content-Disposition", 'attachment; filename="brussels-counts.csv"');
+      return res.send(safeCsv);
     }
     const data = await fetchRes.json();
-    res.json(data);
+    const serialized = JSON.stringify(data);
+    const contentType = "application/json; charset=utf-8";
+    setBoundedMap(mobilityProxyCache, cacheKey, { contentType, body: serialized, expiresAt: now + (reqType === "live" ? 10_000 : 300_000) }, MAX_CACHE_ENTRIES, now);
+    res.setHeader("Content-Type", contentType);
+    res.send(serialized);
   } catch (e: any) {
     console.error("Brussels Mobility proxy error:", e);
     res.status(502).json({ error: "Upstream telemetry service unavailable" });
   }
 });
 
-// Documentation Endpoint: Interactive Swagger UI & OpenAPI Specification (CSP-compliant external init script)
+// Documentation Endpoint: Interactive Swagger UI & OpenAPI Specification (CSP-compliant external CSS + JS)
 app.get(["/docs", "/api-docs"], (_req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(renderSwaggerHtml());
+});
+
+app.get("/api-docs/swagger.css", (_req, res) => {
+  res.setHeader("Content-Type", "text/css; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(renderSwaggerCss());
 });
 
 app.get("/api-docs/swagger-init.js", (_req, res) => {
@@ -302,20 +494,6 @@ app.get("/api-docs/swagger-init.js", (_req, res) => {
 app.get("/api-docs/openapi.json", (_req, res) => {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.json(openApiSpec);
-});
-
-// Runtime Google Maps JS Bootstrap Loader (injects GOOGLE_MAPS_API_KEY from Cloud Run runtime env)
-app.get("/api/maps-loader.js", (_req, res) => {
-  const mapsKey = process.env.GOOGLE_MAPS_API_KEY || "";
-  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=3600");
-  if (!mapsKey) {
-    return res.send("console.warn('[bbbc] GOOGLE_MAPS_API_KEY not set in runtime environment.');");
-  }
-  const scriptUrl = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey)}&libraries=places`;
-  res.send(
-    `(function(){var s=document.createElement('script');s.src=${JSON.stringify(scriptUrl)};s.async=true;document.head.appendChild(s);})();`
-  );
 });
 
 // ============================================================================
@@ -402,13 +580,13 @@ function normalizeLang(raw: unknown): "en" | "fr" | "nl" {
 
 /**
  * RFC-4180 CSV cell serializer with spreadsheet formula-injection neutralization
- * escaping leading `=`, `+`, `-`, `@` (including after leading tabs/CR).
+ * escaping leading `=`, `+`, `-`, `@`, `\t`, `\r` (including after leading ASCII/Unicode whitespace or BOM).
  */
 export function sanitizeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^[\t\r\n]*[=+\-@]/.test(str)) {
+  if (/^(?:[\t\r]|[\s\u00a0\ufeff]*[=+\-@])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -524,6 +702,7 @@ app.post("/api/chat", async (req, res) => {
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
     };
 
+    consumeLlmQuota(getClientIp(req));
     const response = await generateWithGeminiFlash(history, config);
     const responseText = response.text || "Hello! I am Gracq powered by Gemini Flash. How can I help you with Brussels bike counts today?";
 
@@ -548,13 +727,15 @@ app.post("/api/maps-chat", async (req, res) => {
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required" });
     }
+    const lang = normalizeLang(req.body?.lang);
     const now = Date.now();
-    const cacheKey = `maps:${prompt}`;
+    const cacheKey = `maps:${lang}:${prompt}`;
     const cached = promptResponseCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
       return res.json({ text: cached.text, urls: cached.urls || [], cached: true });
     }
 
+    consumeLlmQuota(getClientIp(req));
     const response = await generateWithGeminiFlash(prompt, {
       systemInstruction: GRACQ_BASE_SYSTEM_INSTRUCTION,
       tools: [{ googleMaps: {} }],
@@ -582,7 +763,7 @@ app.post("/api/maps-chat", async (req, res) => {
   }
 });
 
-// API Route: Image Generation
+// API Route: Image Generation (Cached & Stricter Per-IP Daily Cap)
 app.post("/api/image", async (req, res) => {
   try {
     const prompt = sanitizeUserText(req.body?.prompt, MAX_PROMPT_CHARS);
@@ -591,6 +772,14 @@ app.post("/api/image", async (req, res) => {
     }
     const rawAspectRatio = typeof req.body?.aspectRatio === "string" ? req.body.aspectRatio : "1:1";
     const aspectRatio = ALLOWED_ASPECT_RATIOS.has(rawAspectRatio) ? rawAspectRatio : "1:1";
+    const now = Date.now();
+    const cacheKey = `image:${aspectRatio}:${prompt}`;
+    const cached = promptResponseCache.get(cacheKey);
+    if (cached && cached.imageUrl && cached.expiresAt > now) {
+      return res.json({ imageUrl: cached.imageUrl, cached: true });
+    }
+
+    consumeLlmQuota(getClientIp(req), true);
     const scopedPrompt = `Brussels cycling illustration: ${prompt}`;
     const response = await ai.models.generateContent({
       model: process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image',
@@ -615,6 +804,16 @@ app.post("/api/image", async (req, res) => {
           break;
         }
       }
+    }
+
+    if (imageUrl) {
+      setBoundedMap(
+        promptResponseCache,
+        cacheKey,
+        { text: "", imageUrl, expiresAt: now + 30 * 60_000 },
+        MAX_CACHE_ENTRIES,
+        now
+      );
     }
 
     res.json({ imageUrl });
@@ -644,6 +843,7 @@ app.post("/api/stats-analysis", async (req, res) => {
       return res.json({ text: cached.text, cached: true });
     }
 
+    consumeLlmQuota(getClientIp(req));
     const systemInstruction = await buildGracqSystemInstruction(lang);
     const response = await generateWithGeminiFlash(promptStr, {
       systemInstruction,
@@ -716,6 +916,7 @@ app.get("/api/bike-data", async (req, res) => {
   try {
     const result = await fetchOrServeBikeData();
     res.setHeader("X-Data-Source", result.source);
+    res.setHeader("Cache-Control", "public, max-age=5, s-maxage=10, stale-while-revalidate=30");
     return res.status(200).json(result.payload);
   } catch (e: any) {
     console.error("Bike live data fetch error:", e);
@@ -731,6 +932,7 @@ app.get("/api/bike-devices", async (req, res) => {
     const now = Date.now();
     if (cachedDevices && now - lastDevicesFetchTime < BIKE_DEVICES_TTL_MS) {
       res.setHeader("X-Data-Source", "cache");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
       return res.json(cachedDevices);
     }
     const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=devices", {
@@ -744,11 +946,13 @@ app.get("/api/bike-devices", async (req, res) => {
     cachedDevices = data;
     lastDevicesFetchTime = now;
     res.setHeader("X-Data-Source", "live");
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
     res.json(data);
   } catch (e: any) {
     console.error("Bike devices fetch error:", e);
     if (cachedDevices) {
       res.setHeader("X-Data-Source", "stale-cache");
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedDevices, stale: true });
     }
     res.status(502).json({ error: "Bike device registry temporarily unavailable", fallback: null });
@@ -797,7 +1001,22 @@ app.get("/api/aggregated-stats", async (req, res) => {
 // Query Specific Counter History by featureID and Date Range (GCS + Local Disk Caching + Anti-Abuse Clamping)
 app.get("/api/bike-history-query", async (req, res) => {
   try {
-    const featureID = (req.query.featureID as string) || "CB1101";
+    const rawFeatureId = req.query.featureID;
+    let featureID = "CB1101";
+    if (rawFeatureId !== undefined) {
+      if (typeof rawFeatureId !== "string" || !VALID_COUNTERS.has(rawFeatureId.trim())) {
+        return res.status(400).json({ error: "Invalid featureID parameter" });
+      }
+      featureID = rawFeatureId.trim();
+    }
+
+    if (req.query.startDate !== undefined && (typeof req.query.startDate !== "string" || !/^\d{8}$/.test(req.query.startDate))) {
+      return res.status(400).json({ error: "Invalid startDate format; expected YYYYMMDD" });
+    }
+    if (req.query.endDate !== undefined && (typeof req.query.endDate !== "string" || !/^\d{8}$/.test(req.query.endDate))) {
+      return res.status(400).json({ error: "Invalid endDate format; expected YYYYMMDD" });
+    }
+
     const { startDate, endDate } = sanitizeDateRange(
       req.query.startDate as string | undefined,
       req.query.endDate as string | undefined
@@ -993,9 +1212,9 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
       sanitizeCsvCell(featureID),
       sanitizeCsvCell(corridor),
       sanitizeCsvCell(roadName),
-      sanitizeCsvCell(Number(entry.day_cnt) || 0),
-      sanitizeCsvCell(Number(entry.hour_cnt) || 0),
-      sanitizeCsvCell(Number(entry.year_cnt) || 0),
+      sanitizeCsvCell(Math.max(0, Number(entry.day_cnt) || 0)),
+      sanitizeCsvCell(Math.max(0, Number(entry.hour_cnt) || 0)),
+      sanitizeCsvCell(Math.max(0, Number(entry.year_cnt) || 0)),
       sanitizeCsvCell(typeof entry.cnt_time === "string" ? entry.cnt_time : ""),
       sanitizeCsvCell(source),
     ];
@@ -1022,14 +1241,16 @@ export function resetServerStateForTesting(): void {
   globalDailyLlmCount = 0;
   globalDailyResetAt = Date.now() + 86_400_000;
   ipDailyQuota.clear();
+  ipDailyImageQuota.clear();
   promptResponseCache.clear();
+  mobilityProxyCache.clear();
   for (const reset of rateLimiterResetters) {
     reset();
   }
   resetWeatherCache();
 }
 
-// Admin Route: State-mutating POST protected by timing-safe X-Admin-Token header & concurrency mutex
+// Admin Route: State-mutating POST protected by brute-force rate limiter, HMAC timing-safe token & concurrency mutex
 app.get("/api/admin/backfill", (_req, res) => {
   res.setHeader("Allow", "POST");
   return res.status(405).json({
@@ -1038,15 +1259,16 @@ app.get("/api/admin/backfill", (_req, res) => {
   });
 });
 
-app.post("/api/admin/backfill", async (req, res) => {
+app.post("/api/admin/backfill", adminBackfillRateLimiter, async (req, res) => {
   const expectedToken = process.env.ADMIN_API_TOKEN || "";
   const providedToken = String(req.headers["x-admin-token"] || "");
-  const expectedBuf = Buffer.from(expectedToken, "utf8");
-  const providedBuf = Buffer.from(providedToken, "utf8");
   const isValid =
-    expectedBuf.length > 0 &&
-    expectedBuf.length === providedBuf.length &&
-    crypto.timingSafeEqual(expectedBuf, providedBuf);
+    expectedToken.length > 0 &&
+    providedToken.length > 0 &&
+    crypto.timingSafeEqual(
+      crypto.createHash("sha256").update(expectedToken, "utf8").digest(),
+      crypto.createHash("sha256").update(providedToken, "utf8").digest()
+    );
 
   if (!isValid) {
     return res.status(401).json({
@@ -1112,11 +1334,14 @@ async function startStandaloneServer() {
     app.use(express.static(distPath, {
       maxAge: "1y",
       immutable: true,
+      dotfiles: "ignore",
       setHeaders: (res, filePath) => {
         const base = path.basename(filePath);
         if (base === "sw.js") {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
         } else if (base === "nd-analytics.js") {
+          res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+          res.setHeader("Access-Control-Allow-Origin", "*");
           res.setHeader("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=86400");
         }
       },
@@ -1135,12 +1360,15 @@ async function startStandaloneServer() {
   let activeWsConnections = 0;
   const activeWsByIp = new Map<string, number>();
 
-  // WebSocket Server for Gemini Multimodal Live API (Hardened with Strict Origin, Bot, Concurrency, FinOps & Cleanup Guards)
+  // WebSocket Server for Gemini Multimodal Live API (Hardened with Host, Origin, Bot, Concurrency, Rate Limit, Idle Timeout & Heartbeat)
   const wss = new WebSocketServer({
     server,
     path: "/live",
     maxPayload: 64 * 1024, // 64 KB max frame payload
     verifyClient: (info, cb) => {
+      if (!isAuthorizedProxyRequest(info.req)) {
+        return cb(false, 403, "Forbidden Host");
+      }
       const origin = (info.origin || "").trim();
       const ua = String(info.req.headers["user-agent"] || "").toLowerCase();
       if (!ua || BOT_UA_PATTERN.test(ua)) {
@@ -1182,30 +1410,46 @@ async function startStandaloneServer() {
       if (globalDailyLlmCount >= MAX_DAILY_LLM_CALLS) {
         return cb(false, 429, "Daily AI Quota Reached");
       }
-      const ipEntry = ipDailyQuota.get(ip);
-      if (!ipEntry || now > ipEntry.resetAt) {
-        setBoundedMap(ipDailyQuota, ip, { count: 1, resetAt: now + 86_400_000 }, MAX_TRACKED_IPS, now);
-      } else if (ipEntry.count >= MAX_IP_DAILY_LLM_CALLS) {
+      const ipEntry = getOrResetQuota(ipDailyQuota, ip, now);
+      if (ipEntry.count >= MAX_IP_DAILY_LLM_CALLS) {
         return cb(false, 429, "Per-IP Daily AI Quota Reached");
-      } else {
-        ipEntry.count++;
       }
-      globalDailyLlmCount++;
       cb(true);
     }
   });
 
+  wss.on("error", (err) => {
+    console.error("WebSocket server error:", err);
+  });
+
   wss.on("connection", async (clientWs, req) => {
     const ip = getClientIp(req);
+    if (activeWsConnections >= MAX_CONCURRENT_WS || (activeWsByIp.get(ip) || 0) >= MAX_IP_CONCURRENT_WS) {
+      try { clientWs.close(1013, "Voice capacity reached"); } catch {}
+      return;
+    }
+
     activeWsConnections++;
     activeWsByIp.set(ip, (activeWsByIp.get(ip) || 0) + 1);
+    consumeLlmQuota(ip);
 
     let session: any = null;
     let cleanedUp = false;
+    let isAlive = true;
+    let frameWindowStart = Date.now();
+    let framesInWindow = 0;
+    let invalidFrames = 0;
+
+    let sessionTimeout: ReturnType<typeof setTimeout>;
+    let idleTimeout: ReturnType<typeof setTimeout>;
+    let heartbeatInterval: ReturnType<typeof setInterval>;
+
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
       clearTimeout(sessionTimeout);
+      clearTimeout(idleTimeout);
+      clearInterval(heartbeatInterval);
       activeWsConnections = Math.max(0, activeWsConnections - 1);
       const remaining = (activeWsByIp.get(ip) || 1) - 1;
       if (remaining <= 0) {
@@ -1216,12 +1460,36 @@ async function startStandaloneServer() {
       try { session?.close?.(); } catch {}
     };
 
-    // Enforce 180-second maximum voice session timeout to prevent idle stream billing
-    const sessionTimeout = setTimeout(() => {
+    const resetIdleTimeout = () => {
+      clearTimeout(idleTimeout);
+      idleTimeout = setTimeout(() => {
+        cleanup();
+        try { clientWs.close(1000, "Idle timeout reached"); } catch {}
+      }, WS_IDLE_TIMEOUT_MS);
+    };
+
+    // Enforce 180s max session cap, 45s idle timeout & 25s ping/pong heartbeat
+    sessionTimeout = setTimeout(() => {
       cleanup();
       try { clientWs.close(1000, "Session duration limit reached"); } catch {}
-    }, 180_000);
+    }, WS_MAX_SESSION_MS);
+    idleTimeout = setTimeout(() => {
+      cleanup();
+      try { clientWs.close(1000, "Idle timeout reached"); } catch {}
+    }, WS_IDLE_TIMEOUT_MS);
+    heartbeatInterval = setInterval(() => {
+      if (!isAlive) {
+        cleanup();
+        try { clientWs.terminate(); } catch {}
+        return;
+      }
+      isAlive = false;
+      try { clientWs.ping(); } catch {}
+    }, WS_HEARTBEAT_INTERVAL_MS);
 
+    clientWs.on("pong", () => {
+      isAlive = true;
+    });
     clientWs.on("close", cleanup);
     clientWs.on("error", cleanup);
 
@@ -1242,6 +1510,7 @@ async function startStandaloneServer() {
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
             if (clientWs.readyState !== 1) return;
+            resetIdleTimeout();
             const audio = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
             if (audio) {
               clientWs.send(JSON.stringify({ audio }));
@@ -1275,6 +1544,19 @@ async function startStandaloneServer() {
               }));
             }
           },
+          onerror: (err: unknown) => {
+            console.error("Live API upstream error:", err);
+            cleanup();
+            try { clientWs.close(1011, "Upstream voice service error"); } catch {}
+          },
+          onclose: () => {
+            cleanup();
+            try {
+              if (clientWs.readyState === 1) {
+                clientWs.close(1000, "Upstream session ended");
+              }
+            } catch {}
+          },
         },
       });
 
@@ -1284,26 +1566,51 @@ async function startStandaloneServer() {
       }
 
       clientWs.on("message", (data) => {
+        const now = Date.now();
+        if (now - frameWindowStart >= 1_000) {
+          frameWindowStart = now;
+          framesInWindow = 0;
+        }
+        framesInWindow++;
+        if (framesInWindow > WS_MAX_FRAMES_PER_SEC) {
+          cleanup();
+          try { clientWs.close(1008, "Message rate limit exceeded"); } catch {}
+          return;
+        }
+
         try {
           const parsed = JSON.parse(data.toString());
+          let handled = false;
           if (
             typeof parsed.audio === "string" &&
             parsed.audio.length > 0 &&
             parsed.audio.length <= 65536 &&
             BASE64_AUDIO_PATTERN.test(parsed.audio)
           ) {
+            resetIdleTimeout();
             session.sendRealtimeInput({
               audio: { data: parsed.audio, mimeType: "audio/pcm;rate=16000" },
             });
+            handled = true;
           }
           if (typeof parsed.text === "string" && parsed.text.length <= MAX_PROMPT_CHARS) {
             const safeText = sanitizeUserText(parsed.text, MAX_PROMPT_CHARS);
             if (safeText) {
+              resetIdleTimeout();
               session.sendRealtimeInput({ text: safeText });
+              handled = true;
             }
           }
+          if (!handled) {
+            invalidFrames++;
+          }
         } catch {
-          // Ignore malformed client WebSocket frames safely
+          invalidFrames++;
+        }
+
+        if (invalidFrames >= WS_MAX_INVALID_FRAMES) {
+          cleanup();
+          try { clientWs.close(1008, "Too many invalid frames"); } catch {}
         }
       });
     } catch (err) {

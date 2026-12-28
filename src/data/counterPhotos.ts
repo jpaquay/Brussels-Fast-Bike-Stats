@@ -121,7 +121,7 @@ export const COUNTER_PHOTOS: { [key: string]: CounterPhotoInfo } = {
     lng: 4.3980
   },
   'CEK31': {
-    photo: '/images/counters/CEK31.jpg',
+    photo: '/images/counters/CEK31.webp',
     caption: 'Avenue des Nerviens 135 (Jourdan Link)',
     speedAvg: '17.9 km/h',
     peakHour: '390 bikes/h (08:40 AM)',

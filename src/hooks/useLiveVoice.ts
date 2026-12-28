@@ -186,6 +186,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const inputTurnFinishedRef = useRef<boolean>(false);
   const outputTurnFinishedRef = useRef<boolean>(false);
   const manualDisconnectRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef<number>(0);
   const resumeRecordingAfterReconnectRef = useRef<boolean>(false);
@@ -326,6 +327,10 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           channelCount: 1,
         },
       });
+      if (!isMountedRef.current || manualDisconnectRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const AudioCtxCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -612,7 +617,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       disconnect();
     };
   }, [disconnect]);

@@ -20,7 +20,11 @@
     @apply bg-background text-slate-100 font-sans overflow-hidden;
   }
   :focus-visible {
-    outline: 2px solid #10b981;
+    outline: 2px solid #047857;
+    outline-offset: 2px;
+  }
+  .dark :focus-visible {
+    outline: 2px solid #34d399;
     outline-offset: 2px;
   }
 }
@@ -111,10 +115,16 @@
 .swagger-theme-dark .swagger-ui select { background: #1e293b !important; color: #fff !important; border: 1px solid #334155 !important; }
 .swagger-theme-dark .swagger-ui label,
 .swagger-theme-dark .swagger-ui table thead tr th,
-.swagger-theme-dark .swagger-ui .opblock-description-wrapper p { color: #cbd5e1 !important; }
+.swagger-theme-dark .swagger-ui .opblock-description-wrapper p,
+.swagger-theme-dark .swagger-ui .opblock .opblock-summary-description { color: #cbd5e1 !important; }
+.swagger-theme-dark .swagger-ui .opblock-tag,
+.swagger-theme-dark .swagger-ui .opblock-tag a.nostyle,
+.swagger-theme-dark .swagger-ui .opblock .opblock-summary-path { color: #f8fafc !important; }
+.swagger-theme-dark .swagger-ui .info a.link { color: #60a5fa !important; }
 
 .swagger-theme-light .swagger-ui { color: #0f172a !important; }
-.swagger-theme-light .swagger-ui .info .title { color: #0284c7 !important; }
+.swagger-theme-light .swagger-ui .info .title { color: #0369a1 !important; }
+.swagger-theme-light .swagger-ui .info a.link { color: #1d4ed8 !important; }
 .swagger-theme-light .swagger-ui .info p,
 .swagger-theme-light .swagger-ui .info li { color: #334155 !important; }
 .swagger-theme-light .swagger-ui .scheme-container { background: #f8fafc !important; border: 1px solid #cbd5e1 !important; box-shadow: none !important; }
@@ -124,3 +134,12 @@
 .swagger-theme-light .swagger-ui label,
 .swagger-theme-light .swagger-ui table thead tr th { color: #1e293b !important; }
 .swagger-theme-light .swagger-ui .opblock-description-wrapper p { color: #334155 !important; }
+
+.swagger-ui .download-url-button { background: #047857 !important; color: #ffffff !important; border-color: #047857 !important; }
+.swagger-ui .info .title small pre.version { background: #475569 !important; color: #ffffff !important; }
+.swagger-ui .info .title small.version-stamp pre.version { background: #047857 !important; color: #ffffff !important; }
+.swagger-ui .opblock.opblock-get .opblock-summary-method { background-color: #1d4ed8 !important; color: #ffffff !important; }
+.swagger-ui .opblock.opblock-post .opblock-summary-method { background-color: #047857 !important; color: #ffffff !important; }
+.swagger-ui .opblock.opblock-put .opblock-summary-method { background-color: #b45309 !important; color: #ffffff !important; }
+.swagger-ui .opblock.opblock-delete .opblock-summary-method { background-color: #b91c1c !important; color: #ffffff !important; }
+.swagger-ui .opblock .opblock-summary-path .nostyle { min-height: 24px; display: inline-flex; align-items: center; }

@@ -261,6 +261,16 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         actual: csp ? `present (${csp.length} chars)` : "missing",
       });
 
+      const hasUnpkg = Boolean(csp && /unpkg\.com/i.test(csp));
+      checks.push({
+        id: "home-csp-no-unpkg",
+        endpoint,
+        description: "Content-Security-Policy omits unpkg.com",
+        passed: Boolean(csp && !hasUnpkg),
+        expected: "absent unpkg.com",
+        actual: hasUnpkg ? "leaked unpkg.com in CSP" : "clean",
+      });
+
       const referrerPolicy = response.headers.get("referrer-policy");
       checks.push({
         id: "home-referrer-policy",
@@ -425,6 +435,42 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
 
       checks.push(checkNoXPoweredBy(endpoint, "sw", response.headers));
+    }
+  }
+
+  // 5. GET /server.cjs & /server.cjs.map — Must NOT expose backend bundle or source maps
+  for (const [idPrefix, endpoint] of [
+    ["server-cjs", "/server.cjs"],
+    ["server-cjs-map", "/server.cjs.map"],
+  ] as const) {
+    const { response, error } = await safeGet(`${baseUrl}${endpoint}`, timeoutMs, fetchImpl);
+    if (error || !response) {
+      checks.push({
+        id: `${idPrefix}-not-exposed`,
+        endpoint,
+        description: `${endpoint} must not expose backend source or sourcemaps`,
+        passed: false,
+        expected: "404 or SPA HTML fallback (never backend bundle)",
+        actual: error || "No response",
+      });
+    } else {
+      const ct = (response.headers.get("content-type") ?? "").toLowerCase();
+      const bodyText = await response.text();
+      const looksLikeHtml = /^\s*<(?:!doctype|html)/i.test(bodyText) || /text\/html/i.test(ct);
+      const looksExposed =
+        response.status === 200 &&
+        !looksLikeHtml &&
+        bodyText.trim().length > 0;
+      checks.push({
+        id: `${idPrefix}-not-exposed`,
+        endpoint,
+        description: `${endpoint} must not expose backend source or sourcemaps`,
+        passed: !looksExposed,
+        expected: "non-200 or SPA HTML fallback",
+        actual: looksExposed
+          ? `EXPOSED HTTP ${response.status} (${ct || "unknown"}, ${bodyText.length} bytes)`
+          : `HTTP ${response.status} (${ct || "no content-type"})`,
+      });
     }
   }
 

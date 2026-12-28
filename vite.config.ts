@@ -21,10 +21,47 @@ export default defineConfig(() => {
     build: {
       rollupOptions: {
         output: {
-          manualChunks: {
-            'vendor-charts': ['recharts'],
-            'vendor-maps': ['leaflet', 'react-leaflet'],
-            'vendor-ui': ['react', 'react-dom', 'motion', 'lucide-react', 'react-markdown'],
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (
+              id.includes('/node_modules/leaflet/') ||
+              id.includes('/node_modules/react-leaflet/')
+            ) {
+              return 'vendor-maps';
+            }
+            if (
+              id.includes('/node_modules/recharts/') ||
+              id.includes('/node_modules/d3-') ||
+              id.includes('/node_modules/victory-vendor/')
+            ) {
+              return 'vendor-charts';
+            }
+            if (
+              id.includes('/node_modules/react-markdown/') ||
+              id.includes('/node_modules/remark') ||
+              id.includes('/node_modules/rehype') ||
+              id.includes('/node_modules/mdast') ||
+              id.includes('/node_modules/micromark') ||
+              id.includes('/node_modules/unist') ||
+              id.includes('/node_modules/unified/') ||
+              id.includes('/node_modules/vfile') ||
+              id.includes('/node_modules/hast')
+            ) {
+              return 'vendor-markdown';
+            }
+            if (
+              id.includes('/node_modules/motion/') ||
+              id.includes('/node_modules/framer-motion/')
+            ) {
+              return 'vendor-motion';
+            }
           },
         },
       },

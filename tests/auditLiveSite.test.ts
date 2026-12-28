@@ -281,4 +281,35 @@ describe("scripts/audit_live_site.ts — Offline Live Smoke & Security Audit CLI
     const txt = formatTextReport(report);
     assert.match(txt, /Live Site Audit: https:\/\/fb\.netdev\.be \[PASS\]/);
   });
+
+  it("flags exposed /server.cjs, /server.cjs.map, and unpkg.com in CSP as FAIL", async () => {
+    const report = await runLiveSiteAudit({
+      baseUrl: "https://fb.netdev.be",
+      fetchImpl: createMockFetch({
+        "/": {
+          status: 200,
+          headers: {
+            ...HEALTHY_HOME_HEADERS,
+            "content-security-policy": "default-src 'self'; script-src 'self' https://unpkg.com",
+          },
+          body: "<!doctype html><html></html>",
+        },
+        "/server.cjs": {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8" },
+          body: "var __create = Object.create;",
+        },
+        "/server.cjs.map": {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: '{"version":3,"sources":["../server.ts"]}',
+        },
+      }),
+    });
+
+    assert.equal(report.passed, false);
+    assert.equal(getCheck(report, "home-csp-no-unpkg").passed, false);
+    assert.equal(getCheck(report, "server-cjs-not-exposed").passed, false);
+    assert.equal(getCheck(report, "server-cjs-map-not-exposed").passed, false);
+  });
 });

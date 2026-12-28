@@ -1,15 +1,18 @@
 /* Brussels Fast Bike Stats — Service Worker
  * Strategy:
  * - Never cache non-GET requests (POST/PUT/DELETE/PATCH).
- * - Never cache AI endpoints (/api/ai, /api/chat, /api/gemini, /api/gracq, /api/assistant)
- *   or live WebSocket/streaming endpoints (/live) or runtime Maps bootstrap (/api/maps-loader.js).
- * - Network-first with stale fallback for read-only GET /api/* endpoints.
- * - Cache-first with network fallback for static assets (/assets/*, /images/*, icons, manifest).
+ * - Never cache AI endpoints (/api/ai, /api/chat, /api/maps-chat, /api/image, /api/stats-analysis,
+ *   /api/gemini, /api/gracq, /api/assistant), admin (/api/admin/*), operational (/api/healthz),
+ *   CSV downloads (/api/export.csv), live WebSocket (/live), docs (/docs, /api-docs), or analytics/SW scripts.
+ * - Network-first with bounded LRU/TTL stale fallback for read-only GET /api/* endpoints.
+ * - Cache-first for immutable hashed /assets/* & /vendor/swagger-ui/*; Stale-While-Revalidate for unhashed static files.
  */
 
-const STATIC_CACHE = 'fb-bxl-static-v3';
-const API_CACHE = 'fb-bxl-api-v3';
+const STATIC_CACHE = 'fb-bxl-static-v4';
+const API_CACHE = 'fb-bxl-api-v4';
 const CACHE_ALLOWLIST = [STATIC_CACHE, API_CACHE];
+const MAX_API_CACHE_ENTRIES = 40;
+const API_CACHE_MAX_AGE_MS = 60 * 60 * 1000;
 
 const PRECACHE_ASSETS = [
   '/',
@@ -19,17 +22,39 @@ const PRECACHE_ASSETS = [
 
 const NEVER_CACHE_PATTERNS = [
   /^\/live(\/|$)/i,
-  /^\/api\/(ai|chat|gemini|gracq|assistant)(\/|$)/i,
+  /^\/docs(\/|$)/i,
+  /^\/api-docs(\/|$)/i,
+  /^\/api\/(ai|chat|maps-chat|image|stats-analysis|gemini|gracq|assistant)(\/|$)/i,
+  /^\/api\/admin(\/|$)/i,
+  /^\/api\/healthz$/i,
+  /^\/api\/export\.csv$/i,
   /^\/api\/maps-loader\.js$/i,
   /^\/nd-analytics\.js$/i,
   /^\/sw\.js$/i,
 ];
 
+const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
-  /^\/(assets|images)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
+  /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
 
 function isBypassedPath(pathname) {
   return NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(pathname));
+}
+
+async function trimApiCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= MAX_API_CACHE_ENTRIES) return;
+  const excess = keys.length - MAX_API_CACHE_ENTRIES;
+  for (let i = 0; i < excess; i++) {
+    await cache.delete(keys[i]);
+  }
+}
+
+function isFreshEnough(response) {
+  const cachedAtHeader = response.headers.get('x-sw-cached-at');
+  if (!cachedAtHeader) return true;
+  const cachedAt = Number(cachedAtHeader);
+  return Number.isFinite(cachedAt) && Date.now() - cachedAt <= API_CACHE_MAX_AGE_MS;
 }
 
 self.addEventListener('install', (event) => {
@@ -60,13 +85,22 @@ async function networkFirstApi(request) {
   const cache = await caches.open(API_CACHE);
   try {
     const response = await fetch(request);
-    if (response && response.ok && response.type === 'basic') {
-      cache.put(request, response.clone());
+    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+    if (response && response.ok && response.type === 'basic' && !cacheControl.includes('no-store')) {
+      const headers = new Headers(response.headers);
+      headers.set('x-sw-cached-at', String(Date.now()));
+      const stamped = new Response(response.clone().body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+      await cache.put(request, stamped).catch(() => {});
+      await trimApiCache(cache).catch(() => {});
     }
     return response;
   } catch {
     const cached = await cache.match(request);
-    if (cached) {
+    if (cached && isFreshEnough(cached)) {
       return cached;
     }
     return new Response(
@@ -79,7 +113,7 @@ async function networkFirstApi(request) {
   }
 }
 
-async function cacheFirstStatic(request) {
+async function cacheFirstImmutable(request) {
   const cache = await caches.open(STATIC_CACHE);
   const cached = await cache.match(request);
   if (cached) {
@@ -87,9 +121,28 @@ async function cacheFirstStatic(request) {
   }
   const response = await fetch(request);
   if (response && response.ok && response.type === 'basic') {
-    cache.put(request, response.clone());
+    await cache.put(request, response.clone()).catch(() => {});
   }
   return response;
+}
+
+async function staleWhileRevalidateStatic(request, event) {
+  const cache = await caches.open(STATIC_CACHE);
+  const cached = await cache.match(request);
+  const networkPromise = fetch(request)
+    .then(async (response) => {
+      if (response && response.ok && response.type === 'basic') {
+        await cache.put(request, response.clone()).catch(() => {});
+      }
+      return response;
+    })
+    .catch(() => cached);
+
+  if (cached) {
+    event.waitUntil(networkPromise);
+    return cached;
+  }
+  return networkPromise;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -107,19 +160,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache /live, AI endpoints, or dynamic runtime loaders
+  // Never cache /live, AI endpoints, admin, healthz, CSV export, docs, or dynamic runtime loaders
   if (isBypassedPath(url.pathname)) {
     return;
   }
 
-  // Network-first with stale cache fallback for read-only GET API calls
+  // Network-first with bounded stale cache fallback for read-only GET API calls
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(networkFirstApi(request));
     return;
   }
 
-  // Cache-first for static assets
+  // Cache-first strictly for immutable content-hashed/versioned assets; SWR for unhashed static files
+  if (IMMUTABLE_ASSET_PATTERN.test(url.pathname)) {
+    event.respondWith(cacheFirstImmutable(request));
+    return;
+  }
+
   if (STATIC_ASSET_PATTERN.test(url.pathname)) {
-    event.respondWith(cacheFirstStatic(request));
+    event.respondWith(staleWhileRevalidateStatic(request, event));
   }
 });
