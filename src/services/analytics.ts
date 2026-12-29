@@ -141,6 +141,8 @@ export interface AnalyticsContext {
 
 export function sanitizeAnalyticsValue(val: unknown): string {
   if (val === undefined || val === null) return '';
+  if (typeof val === 'number' && !Number.isFinite(val)) return '';
+  if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
   return String(val)
     .toLowerCase()
     .replace(/[^a-z0-9_./:-]/g, '-')
@@ -163,7 +165,15 @@ export function sanitizeAnalyticsParams(
     if (!ALLOWED_GA4_PARAM_SET.has(key)) continue;
 
     if (isSearchFilter && key === 'filter_value') {
-      const rawVal = String(rawParams[key] ?? '').trim().toLowerCase();
+      const rawSearch = rawParams[key];
+      const rawVal =
+        rawSearch === undefined ||
+        rawSearch === null ||
+        typeof rawSearch === 'object' ||
+        typeof rawSearch === 'function' ||
+        typeof rawSearch === 'symbol'
+          ? ''
+          : String(rawSearch).trim().toLowerCase();
       clean[key] = rawVal === '' || rawVal === 'cleared' ? 'cleared' : 'active';
       continue;
     }
@@ -187,7 +197,11 @@ export function trackEvent<E extends GA4EventName>(
     params as unknown as Record<string, unknown>,
   );
   if (typeof window !== 'undefined' && typeof (window as any).ndTrack === 'function') {
-    (window as any).ndTrack(name, sanitized);
+    try {
+      (window as any).ndTrack(name, sanitized);
+    } catch {
+      // Analytics failures must never disrupt user interactions
+    }
   }
 }
 
@@ -207,6 +221,10 @@ export function setAnalyticsContext(context: AnalyticsContext): void {
     if (v) clean.tab_name = v;
   }
   if (typeof window !== 'undefined' && typeof (window as any).ndSetContext === 'function') {
-    (window as any).ndSetContext(clean);
+    try {
+      (window as any).ndSetContext(clean);
+    } catch {
+      // Analytics failures must never disrupt user interactions
+    }
   }
 }

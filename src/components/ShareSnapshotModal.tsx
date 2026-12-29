@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -31,6 +31,10 @@ export interface ShareSnapshotModalProps {
   selectedStationId?: string;
 }
 
+function safeFinite(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 function triggerBlobDownload(content: string, mimeType: string, filename: string): void {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -38,9 +42,12 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
   a.href = url;
   a.download = filename;
   document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  try {
+    a.click();
+  } finally {
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 function renderPulseCanvas(params: {
@@ -167,27 +174,54 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const { t, formatNumber, localizeCorridor } = useI18n();
   const [copied, setCopied] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
 
-  const score = weather ? Math.round(weather.rideabilityScore) : null;
-  const temp = weather?.temperature !== undefined ? `${weather.temperature}°C` : '—';
-  const topCorridor = corridorReport.corridors[0];
-  const eco = corridorReport.ecoImpact;
+  useEffect(() => {
+    if (!isOpen) {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopied(false);
+    }
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [isOpen]);
+
+  const score =
+    weather && Number.isFinite(weather.rideabilityScore)
+      ? Math.round(Math.min(100, Math.max(0, weather.rideabilityScore)))
+      : null;
+  const temp =
+    weather && Number.isFinite(weather.temperature) ? `${weather.temperature}°C` : '—';
+  const topCorridor = Array.isArray(corridorReport?.corridors)
+    ? corridorReport.corridors[0]
+    : undefined;
+  const eco = corridorReport?.ecoImpact;
+  const co2AvoidedKg = safeFinite(eco?.co2AvoidedKg);
+  const co2AvoidedTonnes = safeFinite(eco?.co2AvoidedTonnes);
+  const estimatedKmCycled = safeFinite(eco?.estimatedKmCycled);
+  const carCommutesAvoided = safeFinite(eco?.carCommutesAvoided);
 
   const co2Display =
-    eco.co2AvoidedKg >= 1000
-      ? `${formatNumber(eco.co2AvoidedTonnes, { maximumFractionDigits: 2 })} t`
-      : `${formatNumber(Math.round(eco.co2AvoidedKg))} kg`;
+    co2AvoidedKg >= 1000
+      ? `${formatNumber(co2AvoidedTonnes, { maximumFractionDigits: 2 })} t`
+      : `${formatNumber(Math.round(co2AvoidedKg))} kg`;
 
-  const ytdStr = formatNumber(ytdTotal);
-  const todayStr = `+${formatNumber(todayTotal)}`;
-  const kmStr = `${formatNumber(Math.round(eco.estimatedKmCycled))} km`;
-  const carsStr = formatNumber(eco.carCommutesAvoided);
+  const ytdStr = formatNumber(safeFinite(ytdTotal));
+  const todayStr = `+${formatNumber(safeFinite(todayTotal))}`;
+  const kmStr = `${formatNumber(Math.round(estimatedKmCycled))} km`;
+  const carsStr = formatNumber(carCommutesAvoided);
   const rideabilityStr = score !== null ? `${score}/100 · ${temp}` : '—';
   const dateStamp = new Date().toISOString().slice(0, 10);
   const topCorridorStr = topCorridor
-    ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(topCorridor.totalDayCount)})`
+    ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(safeFinite(topCorridor.totalDayCount))})`
     : localizeCorridor('eu-quarter');
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
@@ -195,7 +229,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const summaryText = [
     `🚴 ${t('appTitle')} (${dateStamp})`,
     `${t('snapshotYtd')}: ${ytdStr}`,
-    `${t('snapshotToday')}: ${todayStr} (+${formatNumber(hourTotal)}/h)`,
+    `${t('snapshotToday')}: ${todayStr} (+${formatNumber(safeFinite(hourTotal))}/h)`,
     `${t('snapshotRideability')}: ${rideabilityStr}`,
     `${t('snapshotCo2')}: ${co2Display} | ${kmStr} | ${carsStr} ${t('carTripsDisplacedLabel')}`,
     selectedStationId
@@ -210,31 +244,38 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       station_id: selectedStationId,
       tab_name: 'dashboard',
     });
-    const canvas = renderPulseCanvas({
-      title: t('appTitle'),
-      dateLabel: regionDateLabel,
-      ytdLabel: t('snapshotYtd'),
-      ytdValue: ytdStr,
-      todayLabel: t('snapshotToday'),
-      todayValue: todayStr,
-      rideabilityLabel: t('snapshotRideability'),
-      rideabilityValue: rideabilityStr,
-      co2Label: t('snapshotCo2'),
-      co2Value: co2Display,
-      kmLabel: t('snapshotKm'),
-      kmValue: kmStr,
-      carsLabel: t('snapshotCars'),
-      carsValue: carsStr,
-      topCorridorLabel: t('snapshotTopCorridor'),
-      topCorridorValue: topCorridorStr,
-    });
-    const dataUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `brussels-bike-pulse-${dateStamp}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    try {
+      const canvas = renderPulseCanvas({
+        title: t('appTitle'),
+        dateLabel: regionDateLabel,
+        ytdLabel: t('snapshotYtd'),
+        ytdValue: ytdStr,
+        todayLabel: t('snapshotToday'),
+        todayValue: todayStr,
+        rideabilityLabel: t('snapshotRideability'),
+        rideabilityValue: rideabilityStr,
+        co2Label: t('snapshotCo2'),
+        co2Value: co2Display,
+        kmLabel: t('snapshotKm'),
+        kmValue: kmStr,
+        carsLabel: t('snapshotCars'),
+        carsValue: carsStr,
+        topCorridorLabel: t('snapshotTopCorridor'),
+        topCorridorValue: topCorridorStr,
+      });
+      const dataUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `brussels-bike-pulse-${dateStamp}.png`;
+      document.body.appendChild(a);
+      try {
+        a.click();
+      } finally {
+        document.body.removeChild(a);
+      }
+    } catch {
+      // Canvas export unavailable in restricted context
+    }
   };
 
   const handleCopySummary = async () => {
@@ -247,7 +288,11 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(summaryText);
         setCopied(true);
-        setTimeout(() => setCopied(false), 2200);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 2200);
       }
     } catch {
       // Clipboard unavailable in restricted context

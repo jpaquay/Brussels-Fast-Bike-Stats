@@ -114,6 +114,12 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function toFiniteNumber(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || typeof value === "boolean") {
+    return fallback;
+  }
+  if (typeof value === "string" && value.trim() === "") {
+    return fallback;
+  }
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -137,12 +143,12 @@ export function computeRideabilityScore(input: RideabilityInput): {
 } {
   let score = 100;
 
-  const temp = input.temperature;
-  const precip = Math.max(0, input.precipitation);
-  const precipProb = clamp(input.precipitationProbability ?? 0, 0, 100);
-  const wind = Math.max(0, input.windSpeed);
-  const gusts = Math.max(wind, input.windGusts ?? wind);
-  const code = input.weatherCode ?? 0;
+  const temp = toFiniteNumber(input.temperature, 18);
+  const precip = Math.max(0, toFiniteNumber(input.precipitation, 0));
+  const precipProb = clamp(toFiniteNumber(input.precipitationProbability, 0), 0, 100);
+  const wind = Math.max(0, toFiniteNumber(input.windSpeed, 0));
+  const gusts = Math.max(wind, toFiniteNumber(input.windGusts, wind));
+  const code = Math.round(toFiniteNumber(input.weatherCode, 0));
   const isDay = input.isDay ?? true;
 
   // Temperature comfort curve (ideal: 12°C - 24°C)
@@ -255,18 +261,21 @@ export function computeBestRideWindow(
 
   if (pool.length === 1) {
     const h = pool[0];
-    const end = addHoursToIsoLabel(h.time, 2);
+    const hTime = typeof h.time === "string" ? h.time : "";
+    const hScore = Math.round(clamp(toFiniteNumber(h.rideabilityScore, 0), 0, 100));
+    const hTier = getRideabilityTier(hScore);
+    const end = addHoursToIsoLabel(hTime, 2);
     return {
-      startTime: h.time,
+      startTime: hTime,
       endTime: end.iso,
-      startLabel: extractHourLabel(h.time),
+      startLabel: extractHourLabel(hTime),
       endLabel: end.label,
-      score: h.rideabilityScore,
-      tier: h.rideabilityTier,
-      avgTemperature: round1(h.temperature),
-      maxPrecipitationProbability: Math.round(h.precipitationProbability),
-      maxWindGusts: round1(h.windGusts),
-      summary: `${extractHourLabel(h.time)}–${end.label} (${h.rideabilityTier}, ${h.rideabilityScore}/100)`,
+      score: hScore,
+      tier: hTier,
+      avgTemperature: round1(toFiniteNumber(h.temperature, 18)),
+      maxPrecipitationProbability: Math.round(clamp(toFiniteNumber(h.precipitationProbability, 0), 0, 100)),
+      maxWindGusts: round1(Math.max(0, toFiniteNumber(h.windGusts, 0))),
+      summary: `${extractHourLabel(hTime)}–${end.label} (${hTier}, ${hScore}/100)`,
     };
   }
 
@@ -276,10 +285,19 @@ export function computeBestRideWindow(
   for (let i = 0; i < pool.length - 1; i++) {
     const a = pool[i];
     const b = pool[i + 1];
-    const avgScore = (a.rideabilityScore + b.rideabilityScore) / 2;
-    const maxPrecipProb = Math.max(a.precipitationProbability, b.precipitationProbability);
-    const maxPrecip = Math.max(a.precipitation, b.precipitation);
-    const maxGusts = Math.max(a.windGusts, b.windGusts);
+    const avgScore = (toFiniteNumber(a.rideabilityScore, 0) + toFiniteNumber(b.rideabilityScore, 0)) / 2;
+    const maxPrecipProb = Math.max(
+      clamp(toFiniteNumber(a.precipitationProbability, 0), 0, 100),
+      clamp(toFiniteNumber(b.precipitationProbability, 0), 0, 100)
+    );
+    const maxPrecip = Math.max(
+      Math.max(0, toFiniteNumber(a.precipitation, 0)),
+      Math.max(0, toFiniteNumber(b.precipitation, 0))
+    );
+    const maxGusts = Math.max(
+      Math.max(0, toFiniteNumber(a.windGusts, 0)),
+      Math.max(0, toFiniteNumber(b.windGusts, 0))
+    );
     const daylightBonus = (a.isDay ? 2 : 0) + (b.isDay ? 2 : 0);
 
     // Composite objective favors highest rideability while explicitly penalizing rain & wind gusts
@@ -298,18 +316,30 @@ export function computeBestRideWindow(
 
   const first = pool[bestIndex];
   const second = pool[bestIndex + 1];
-  const avgScore = Math.round((first.rideabilityScore + second.rideabilityScore) / 2);
-  const tier = getRideabilityTier(avgScore);
-  const startLabel = extractHourLabel(first.time);
-  const end = addHoursToIsoLabel(second.time, 1);
-  const avgTemperature = round1((first.temperature + second.temperature) / 2);
-  const maxPrecipitationProbability = Math.round(
-    Math.max(first.precipitationProbability, second.precipitationProbability)
+  const avgScore = Math.round(
+    clamp((toFiniteNumber(first.rideabilityScore, 0) + toFiniteNumber(second.rideabilityScore, 0)) / 2, 0, 100)
   );
-  const maxWindGusts = round1(Math.max(first.windGusts, second.windGusts));
+  const tier = getRideabilityTier(avgScore);
+  const firstTime = typeof first.time === "string" ? first.time : "";
+  const secondTime = typeof second.time === "string" ? second.time : "";
+  const startLabel = extractHourLabel(firstTime);
+  const end = addHoursToIsoLabel(secondTime, 1);
+  const avgTemperature = round1((toFiniteNumber(first.temperature, 18) + toFiniteNumber(second.temperature, 18)) / 2);
+  const maxPrecipitationProbability = Math.round(
+    Math.max(
+      clamp(toFiniteNumber(first.precipitationProbability, 0), 0, 100),
+      clamp(toFiniteNumber(second.precipitationProbability, 0), 0, 100)
+    )
+  );
+  const maxWindGusts = round1(
+    Math.max(
+      Math.max(0, toFiniteNumber(first.windGusts, 0)),
+      Math.max(0, toFiniteNumber(second.windGusts, 0))
+    )
+  );
 
   return {
-    startTime: first.time,
+    startTime: firstTime,
     endTime: end.iso,
     startLabel,
     endLabel: end.label,
@@ -342,10 +372,13 @@ export function computeCyclistGearTips(
   const tips: string[] = [];
   const next6h = hourly.slice(0, 6);
   const maxNext6hPrecipProb = next6h.reduce(
-    (max, h) => Math.max(max, h.precipitationProbability),
+    (max, h) => Math.max(max, toFiniteNumber(h.precipitationProbability, 0)),
     0
   );
-  const maxNext6hGusts = next6h.reduce((max, h) => Math.max(max, h.windGusts), current.windGusts);
+  const maxNext6hGusts = next6h.reduce(
+    (max, h) => Math.max(max, toFiniteNumber(h.windGusts, 0)),
+    Math.max(0, toFiniteNumber(current.windGusts, 0))
+  );
 
   // 1. Rain shell & wet-surface protection
   if (
@@ -476,7 +509,9 @@ export function parseOpenMeteoResponse(
   const isDay = cur.is_day === undefined ? true : Boolean(cur.is_day === 1 || cur.is_day === true);
 
   const hourlyRaw = raw?.hourly || {};
-  const times: string[] = Array.isArray(hourlyRaw.time) ? hourlyRaw.time.slice(0, 24) : [];
+  const times: string[] = Array.isArray(hourlyRaw.time)
+    ? hourlyRaw.time.slice(0, 24).filter((t: unknown): t is string => typeof t === "string" && t.length > 0)
+    : [];
   const hourly: HourlyForecastPoint[] = times.map((time, idx) => {
     const hTemp = round1(toFiniteNumber(hourlyRaw.temperature_2m?.[idx], temp));
     const hPrecipProb = Math.round(
@@ -692,6 +727,9 @@ async function fetchAndCacheWeather(
     throw new Error(`Open-Meteo HTTP ${res.status}`);
   }
   const raw = await res.json();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid Open-Meteo payload");
+  }
   const report = parseOpenMeteoResponse(raw, "live", false);
   cachedReport = report;
   cachedAt = nowFn();

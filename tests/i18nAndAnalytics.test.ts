@@ -222,6 +222,21 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
   it('sanitizes values, strips non-allowlisted PII keys, and redacts raw search text', () => {
     assert.equal(sanitizeAnalyticsValue('User@Example.com! '), 'user-example.com-');
     assert.equal(sanitizeAnalyticsValue('a'.repeat(100)).length, 64);
+    assert.equal(sanitizeAnalyticsValue(NaN), '');
+    assert.equal(sanitizeAnalyticsValue(Infinity), '');
+    assert.equal(sanitizeAnalyticsValue(Object.create(null)), '');
+    assert.equal(sanitizeAnalyticsValue({ nested: true }), '');
+    assert.equal(sanitizeAnalyticsValue(Symbol('s')), '');
+    assert.equal(sanitizeAnalyticsValue(() => 'fn'), '');
+
+    const sanitizedNullProtoSearch = sanitizeAnalyticsParams('map_filter_change', {
+      filter_type: 'search',
+      filter_value: Object.create(null),
+    });
+    assert.deepEqual(sanitizedNullProtoSearch, {
+      filter_type: 'search',
+      filter_value: 'cleared',
+    });
 
     const sanitizedSearch = sanitizeAnalyticsParams('map_filter_change', {
       filter_type: 'search',
@@ -243,7 +258,7 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
       filter_value: 'cleared',
     });
 
-    // Verify trackEvent & setAnalyticsContext forward cleanly to global window hooks
+    // Verify trackEvent & setAnalyticsContext forward cleanly and swallow hook errors
     const tracked: Array<{ name: string; params: Record<string, string> }> = [];
     const ctxCalls: Array<Record<string, string>> = [];
     const prevWindow = (globalThis as any).window;
@@ -263,6 +278,17 @@ describe('GA4 zero-PII analytics.ts & nd-analytics.js v3.2 parity', () => {
       assert.deepEqual(tracked, [
         { name: 'map_filter_change', params: { filter_type: 'search', filter_value: 'active' } },
       ]);
+
+      (globalThis as any).window = {
+        ndTrack: () => {
+          throw new Error('blocked tracker');
+        },
+        ndSetContext: () => {
+          throw new Error('blocked context');
+        },
+      };
+      assert.doesNotThrow(() => setAnalyticsContext({ ui_lang: 'nl' }));
+      assert.doesNotThrow(() => trackEvent('tab_switch', { tab_name: 'dashboard' }));
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as any).window;

@@ -9,6 +9,7 @@ import {
   computeReconciledStats,
   getAggregatedStats,
   getHistoricalCounts,
+  persistDailySnapshotIfNeeded,
   resetAggregatedStatsCacheForTesting,
   sanitizeDateRange
 } from '../src/services/historyStorage';
@@ -174,5 +175,62 @@ describe('historyStorage freshness metadata & offline SWR behavior', () => {
     assert.equal(second.freshness.source, 'memory');
     assert.equal(second.freshness.stale, false);
     assert.equal(second.fetchedAt, first.fetchedAt);
+  });
+
+  it('guards numeric aggregation against NaN, Infinity, negative, and numeric string values', async () => {
+    const stats = computeReconciledStats({
+      CB1142: { day_cnt: '5000', hour_cnt: NaN, year_cnt: Infinity },
+      CB1101: { day_cnt: -100, hour_cnt: Infinity },
+      CB1143: { day_cnt: 1200, hour_cnt: 150 }
+    });
+    assert.equal(Number.isFinite(stats.ytdTotal), true);
+    assert.equal(Number.isFinite(stats.currentMonthMtd), true);
+    assert.ok(stats.topRecordDays.every((d) => Number.isFinite(d.count)));
+
+    // Empty/zero first snapshot call must not poison lastSnapshotDate for subsequent valid data
+    const todaySnap = path.join(process.cwd(), 'data', 'snapshots', `${new Date().toISOString().slice(0, 10)}.json`);
+    const hadPrevSnap = fs.existsSync(todaySnap);
+    const prevSnapContents = hadPrevSnap ? fs.readFileSync(todaySnap, 'utf-8') : null;
+    try {
+      if (hadPrevSnap) fs.unlinkSync(todaySnap);
+      await persistDailySnapshotIfNeeded({ CB1142: { year_cnt: 0, day_cnt: 0 } });
+      assert.equal(fs.existsSync(todaySnap), false);
+
+      await persistDailySnapshotIfNeeded({ CB1142: { year_cnt: 120000, day_cnt: 4200 } });
+      assert.equal(fs.existsSync(todaySnap), true);
+      const written = JSON.parse(fs.readFileSync(todaySnap, 'utf-8'));
+      assert.equal(written.totalYearCnt, 120000);
+      assert.equal(written.totalDayCnt, 4200);
+    } finally {
+      if (hadPrevSnap && prevSnapContents !== null) {
+        fs.writeFileSync(todaySnap, prevSnapContents, 'utf-8');
+      } else if (fs.existsSync(todaySnap)) {
+        fs.unlinkSync(todaySnap);
+      }
+    }
+  });
+
+  it('falls back safely when local disk cache contains corrupt JSON or array data', async () => {
+    const startDate = '20220401';
+    const endDate = '20220402';
+    const corruptFile = path.join(process.cwd(), 'data', 'history', `CB1101_${startDate}_${endDate}.json`);
+    const arrayFile = path.join(process.cwd(), 'data', 'history', `CB1142_${startDate}_${endDate}.json`);
+    tempCacheFiles.push(corruptFile, arrayFile);
+
+    fs.mkdirSync(path.dirname(corruptFile), { recursive: true });
+    fs.writeFileSync(corruptFile, '{corrupt json', 'utf-8');
+    fs.writeFileSync(arrayFile, JSON.stringify({ data: [1, 2, 3] }), 'utf-8');
+
+    globalThis.fetch = (async () => {
+      throw new Error('Offline test');
+    }) as typeof fetch;
+
+    const fromCorrupt = await getHistoricalCounts('CB1101', startDate, endDate);
+    assert.equal(fromCorrupt.source, 'synthetic');
+    assert.equal(fromCorrupt.meta.recordCount, 2);
+
+    const fromArray = await getHistoricalCounts('CB1142', startDate, endDate);
+    assert.equal(fromArray.source, 'synthetic');
+    assert.equal(fromArray.meta.recordCount, 2);
   });
 });

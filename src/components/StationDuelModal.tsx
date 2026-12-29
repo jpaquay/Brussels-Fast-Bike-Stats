@@ -222,7 +222,7 @@ function extractDailyMap(raw: unknown): Record<string, number> {
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     const rawDate = item.count_date ?? item.date ?? item.day ?? item.cnt_date;
-    if (!rawDate) continue;
+    if (typeof rawDate !== 'string' && typeof rawDate !== 'number') continue;
     const dateStr = String(rawDate).replace(/\//g, '-').slice(0, 10);
     if (dateStr.length < 8) continue;
     const cnt =
@@ -281,8 +281,10 @@ function buildFallbackSeries(
     const waveA = 0.88 + 0.16 * Math.sin(i * 0.45);
     const waveB = 0.88 + 0.16 * Math.cos(i * 0.42 + 0.6);
 
-    const countA = Math.round(stationA.peakDayBikes * 0.78 * weekendFactor * waveA);
-    const countB = Math.round(stationB.peakDayBikes * 0.78 * weekendFactor * waveB);
+    const baseA = Number.isFinite(stationA.peakDayBikes) ? Math.max(0, stationA.peakDayBikes) : 0;
+    const baseB = Number.isFinite(stationB.peakDayBikes) ? Math.max(0, stationB.peakDayBikes) : 0;
+    const countA = Math.round(baseA * 0.78 * weekendFactor * waveA);
+    const countB = Math.round(baseB * 0.78 * weekendFactor * waveB);
 
     points.push({
       date: fullDate.slice(5),
@@ -342,6 +344,23 @@ export function StationDuelModal({
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      setCopiedShare(false);
+    }
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   const formatSigned = (value: number, suffix = ''): string => {
     const sign = value > 0 ? '+' : '';
@@ -386,8 +405,10 @@ export function StationDuelModal({
     fetch('/api/bike-data', { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
-        if (payload && typeof payload === 'object') {
-          setFetchedLiveData(payload.data ?? payload);
+        if (controller.signal.aborted) return;
+        const candidate = payload && typeof payload === 'object' ? (payload.data ?? payload) : null;
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          setFetchedLiveData(candidate as LiveCounterMap);
         }
       })
       .catch(() => {
@@ -427,6 +448,7 @@ export function StationDuelModal({
       ).then((r) => (r.ok ? r.json() : null))
     ])
       .then(([rawA, rawB]) => {
+        if (controller.signal.aborted) return;
         const merged = mergeDualHistorySeries(rawA, rawB);
         if (merged.length > 0) {
           setHistorySeries(merged);
@@ -488,12 +510,15 @@ export function StationDuelModal({
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(shareUrl);
+        setCopiedShare(true);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedShare(false);
+        }, 2200);
       }
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 2200);
     } catch {
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 2200);
+      // Clipboard unavailable in restricted context
     }
   };
 
@@ -516,8 +541,8 @@ export function StationDuelModal({
     ? 'bg-white/5 border-white/10'
     : 'bg-slate-50 border-slate-200';
 
-  const dayTotalCombined = Math.max(1, summary.day.valueA + summary.day.valueB);
-  const sharePctA = Math.round((summary.day.valueA / dayTotalCombined) * 100);
+  const daySum = summary.day.valueA + summary.day.valueB;
+  const sharePctA = daySum > 0 ? Math.round((summary.day.valueA / daySum) * 100) : 50;
   const sharePctB = 100 - sharePctA;
 
   const corridorColorA =
@@ -914,10 +939,13 @@ export function StationDuelModal({
                             borderRadius: '10px',
                             fontSize: '12px'
                           }}
-                          formatter={(val: unknown, name: unknown) => [
-                            `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
-                            String(name)
-                          ]}
+                          formatter={(val: unknown, name: unknown) => {
+                            const n = Number(val);
+                            return [
+                              `${formatNumber(Number.isFinite(n) ? n : 0)} ${t('bikesUnit')}`,
+                              String(name)
+                            ];
+                          }}
                         />
                         <Legend wrapperStyle={{ fontSize: '12px' }} />
                         <Area

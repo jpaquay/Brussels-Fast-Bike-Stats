@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 
 import {
   applyTranscriptTurnChunk,
+  base64ToPcmFloat32,
+  computeNextPlayTime,
+  float32ToPcm16,
   mergeTranscriptChunk,
+  pcmToBase64,
+  resolveLiveVoiceWsUrl,
 } from '../src/hooks/useLiveVoice';
 
 describe('useLiveVoice transcription turn buffering (PR #6 regression)', () => {
@@ -115,5 +120,52 @@ describe('useLiveVoice transcription turn buffering (PR #6 regression)', () => {
     assert.equal(mergeTranscriptChunk('Hello', ', Brussels!'), 'Hello, Brussels!');
     assert.equal(mergeTranscriptChunk('Rue de', 'Rue de la Loi'), 'Rue de la Loi');
     assert.equal(mergeTranscriptChunk('Existing', '   '), 'Existing');
+  });
+
+  it('guards PCM conversion, base64 decoding, and playback scheduling against corrupt/NaN inputs', () => {
+    const pcm = float32ToPcm16(new Float32Array([NaN, Infinity, -Infinity, 0.5, -1, 1]));
+    assert.deepEqual(Array.from(pcm), [0, 0, 0, 16384, -32768, 32767]);
+
+    const b64 = pcmToBase64(new Float32Array([NaN, Infinity, 0]));
+    const decoded = base64ToPcmFloat32(b64);
+    assert.equal(decoded.length, 3);
+    assert.deepEqual(Array.from(decoded), [0, 0, 0]);
+
+    assert.equal(base64ToPcmFloat32('!!!not-base64!!!').length, 0);
+    assert.equal(base64ToPcmFloat32('').length, 0);
+    assert.equal(base64ToPcmFloat32(null as unknown as string).length, 0);
+
+    const t1 = computeNextPlayTime(NaN, NaN, NaN);
+    assert.equal(Number.isFinite(t1), true);
+    assert.ok(t1 >= 0);
+
+    const t2 = computeNextPlayTime(1.0, 2.5, 0.02);
+    assert.equal(t2, 2.5);
+  });
+
+  it('retries /api/voice-config after a transient failure instead of caching fallback permanently', async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      globalThis.fetch = (async () => {
+        calls++;
+        if (calls === 1) {
+          throw new Error('transient network error');
+        }
+        return new Response(JSON.stringify({ wsUrl: 'wss://voice.example.test/live' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const first = await resolveLiveVoiceWsUrl('fr');
+      assert.match(first, /^ws:\/\/localhost\/live\?lang=fr$/);
+
+      const second = await resolveLiveVoiceWsUrl('nl');
+      assert.equal(second, 'wss://voice.example.test/live?lang=nl');
+      assert.equal(calls, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

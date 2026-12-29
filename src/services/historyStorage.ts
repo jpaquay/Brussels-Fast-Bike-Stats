@@ -188,6 +188,14 @@ function generateSyntheticHistory(
   return withHistoryFreshness(data, 'synthetic', new Date().toISOString(), featureID, startDateStr, endDateStr);
 }
 
+function toNonNegFinite(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 /**
  * Retrieve historical count data with local disk + GCS persistent caching
  */
@@ -206,7 +214,7 @@ export async function getHistoricalCounts(
     try {
       const raw = fs.readFileSync(localPath, 'utf-8');
       const json = JSON.parse(raw);
-      if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
+      if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
         const fetchedAt = typeof json.fetchedAt === 'string'
           ? json.fetchedAt
           : fs.statSync(localPath).mtime.toISOString();
@@ -226,7 +234,7 @@ export async function getHistoricalCounts(
       if (exists) {
         const [contents] = await file.download();
         const json = JSON.parse(contents.toString('utf-8'));
-        if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
+        if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
           const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
           const enriched = withHistoryFreshness(json.data, 'gcs', fetchedAt, featureID, startDate, endDate);
           try {
@@ -243,22 +251,22 @@ export async function getHistoricalCounts(
   }
 
   // 3. Fallback: Try live Brussels Mobility API with timeout
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3000);
   try {
     const targetUrl = `https://data.mobility.brussels/bike/api/counts/?request=history&featureID=${featureID}&startDate=${startDate}&endDate=${endDate}&outputFormat=json`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-    
+
     const fetchRes = await fetch(targetUrl, {
       headers: { 'Accept-Encoding': 'identity' },
       signal: controller.signal
     });
-    clearTimeout(timeoutId);
 
     if (fetchRes.ok) {
       const text = await fetchRes.text();
-      if (text.startsWith('{') || text.startsWith('[')) {
-        const json = JSON.parse(text);
-        if (json && json.data && typeof json.data === 'object' && Object.keys(json.data).length > 0) {
+      const trimmed = text.trimStart();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        const json = JSON.parse(trimmed);
+        if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
           const enriched = withHistoryFreshness(
             json.data,
             'live',
@@ -274,6 +282,8 @@ export async function getHistoricalCounts(
     }
   } catch (err) {
     console.warn(`Live Mobility API history fetch failed or timed out for ${featureID}:`, err);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   // 4. Guaranteed High-Reliability Fallback: Synthesize daily count records in-memory without writing synthetic data to GCS/disk
@@ -281,22 +291,34 @@ export async function getHistoricalCounts(
 }
 
 /**
- * Persist cache file to local disk and upload to GCS bucket
+ * Persist cache file to local disk (atomically via temp file + rename) and upload to GCS bucket
  */
 async function persistCache(fileName: string, data: any) {
+  let tmpPath: string | null = null;
   try {
+    const serialized = JSON.stringify(data);
     const localPath = path.join(CACHE_DIR, fileName);
-    fs.writeFileSync(localPath, JSON.stringify(data), 'utf-8');
+    tmpPath = `${localPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, serialized, 'utf-8');
+    fs.renameSync(tmpPath, localPath);
+    tmpPath = null;
 
     if (storage) {
       const bucket = storage.bucket(BUCKET_NAME);
       const file = bucket.file(`cache/${fileName}`);
-      await file.save(JSON.stringify(data), {
+      await file.save(serialized, {
         contentType: 'application/json',
         resumable: false
       });
     }
   } catch (err) {
+    if (tmpPath) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
     console.error(`Failed to persist cache for ${fileName}:`, err);
   }
 }
@@ -322,18 +344,19 @@ export function resetAggregatedStatsCacheForTesting(): void {
  * Persist at most 1 daily snapshot per calendar day to GCS & local disk (FinOps: max 30 writes/month)
  */
 export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: string]: any }) {
-  if (!liveDataMap || typeof liveDataMap !== 'object') return;
+  if (!isPlainRecord(liveDataMap)) return;
   const todayIso = new Date().toISOString().slice(0, 10);
   if (lastSnapshotDate === todayIso) return;
-  lastSnapshotDate = todayIso;
 
   let yearSum = 0;
   let daySum = 0;
   for (const key of Object.keys(liveDataMap)) {
-    yearSum += liveDataMap[key]?.year_cnt || 0;
-    daySum += liveDataMap[key]?.day_cnt || 0;
+    yearSum += toNonNegFinite(liveDataMap[key]?.year_cnt);
+    daySum += toNonNegFinite(liveDataMap[key]?.day_cnt);
   }
   if (yearSum === 0) return;
+
+  lastSnapshotDate = todayIso;
 
   const snapshot = {
     date: todayIso,
@@ -375,10 +398,10 @@ export function computeReconciledStats(
   // Compute live today's aggregate count across all active sensors if available
   let liveTodaySum = 0;
   let liveHourSum = 0;
-  if (liveDataMap && typeof liveDataMap === 'object') {
+  if (isPlainRecord(liveDataMap)) {
     for (const k of Object.keys(liveDataMap)) {
-      liveTodaySum += liveDataMap[k]?.day_cnt || 0;
-      liveHourSum += liveDataMap[k]?.hour_cnt || 0;
+      liveTodaySum += toNonNegFinite(liveDataMap[k]?.day_cnt);
+      liveHourSum += toNonNegFinite(liveDataMap[k]?.hour_cnt);
     }
   }
 
@@ -431,8 +454,16 @@ export function computeReconciledStats(
       for (const file of files) {
         try {
           const snap = JSON.parse(fs.readFileSync(path.join(SNAPSHOT_DIR, file), 'utf-8'));
-          if (snap && snap.date && typeof snap.totalDayCnt === 'number' && snap.totalDayCnt > 0) {
-            snapshotDays.push({ date: snap.date, count: snap.totalDayCnt });
+          if (
+            isPlainRecord(snap) &&
+            typeof snap.date === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test(snap.date) &&
+            Number.isFinite(Date.parse(`${snap.date}T12:00:00Z`)) &&
+            typeof snap.totalDayCnt === 'number' &&
+            Number.isFinite(snap.totalDayCnt) &&
+            snap.totalDayCnt > 0
+          ) {
+            snapshotDays.push({ date: snap.date, count: Math.round(snap.totalDayCnt) });
           }
         } catch {
           // ignore malformed snapshot
@@ -444,14 +475,8 @@ export function computeReconciledStats(
   }
 
   // Also include today's live aggregate count if available
-  if (liveDataMap && typeof liveDataMap === 'object') {
-    let liveTodaySum = 0;
-    for (const k of Object.keys(liveDataMap)) {
-      liveTodaySum += liveDataMap[k]?.day_cnt || 0;
-    }
-    if (liveTodaySum > 0) {
-      snapshotDays.push({ date: now.toISOString().slice(0, 10), count: liveTodaySum });
-    }
+  if (liveTodaySum > 0) {
+    snapshotDays.push({ date: now.toISOString().slice(0, 10), count: liveTodaySum });
   }
 
   // Top Single-Day Record Volumes (verified official Brussels Mobility leaderboard + dynamic live/snapshot merge)
@@ -569,11 +594,12 @@ async function revalidateAggregatedStats(liveDataMap?: { [counterId: string]: an
     if (!activeLiveMap) {
       try {
         const res = await fetch('https://data.mobility.brussels/bike/api/counts/?request=live', {
-          headers: { 'Accept-Encoding': 'identity' }
+          headers: { 'Accept-Encoding': 'identity' },
+          signal: AbortSignal.timeout(5000)
         });
         if (res.ok) {
           const json = await res.json();
-          activeLiveMap = json?.data || null;
+          activeLiveMap = isPlainRecord(json?.data) ? json.data : null;
         }
       } catch (e) {
         // Fallback to reference curve if upstream is unreachable
