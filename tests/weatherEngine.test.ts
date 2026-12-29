@@ -371,4 +371,77 @@ describe("weatherEngine: Open-Meteo Parsing, 10-min SWR Cache & Deterministic Fa
     assert.equal(a.rideabilityScore, b.rideabilityScore);
     assert.ok(a.bestRideWindow);
   });
+
+  it("treats null, empty string, boolean, and NaN Open-Meteo fields as missing rather than 0", () => {
+    const report = parseOpenMeteoResponse(
+      {
+        current: {
+          time: "2026-07-28T14:00",
+          temperature_2m: null,
+          apparent_temperature: "",
+          relative_humidity_2m: "   ",
+          wind_speed_10m: false,
+          wind_gusts_10m: NaN,
+          rain: null,
+          precipitation: Infinity,
+          cloud_cover: null,
+          weather_code: null,
+        },
+        hourly: {
+          time: ["2026-07-28T14:00", null as unknown as string, "2026-07-28T15:00"],
+          temperature_2m: [null, 20, NaN],
+          precipitation_probability: [null, 0, ""],
+        },
+      },
+      "live",
+      false
+    );
+
+    assert.equal(report.temperature, 18.5);
+    assert.equal(report.apparentTemperature, 18.5);
+    assert.equal(report.humidity, 55);
+    assert.equal(report.windSpeed, 11.0);
+    assert.equal(report.cloudCover, 25);
+    assert.equal(report.weatherCode, 1);
+    assert.equal(report.rain, 0);
+    assert.equal(report.precipitation, 0);
+    assert.equal(Number.isFinite(report.rideabilityScore), true);
+    assert.equal(report.hourly.length, 2);
+  });
+
+  it("guards direct computeRideabilityScore and computeBestRideWindow against NaN/Infinity", () => {
+    const score = computeRideabilityScore({
+      temperature: NaN,
+      precipitation: Infinity,
+      precipitationProbability: NaN,
+      windSpeed: NaN,
+      windGusts: Infinity,
+      weatherCode: NaN,
+    });
+    assert.equal(Number.isFinite(score.score), true);
+    assert.ok(score.score >= 0 && score.score <= 100);
+
+    const best = computeBestRideWindow([
+      makeHourlyPoint(10, { rideabilityScore: NaN, temperature: NaN, precipitationProbability: NaN, windGusts: Infinity }),
+      makeHourlyPoint(11, { rideabilityScore: 88, temperature: 19, precipitationProbability: 5, windGusts: 12 }),
+      makeHourlyPoint(12, { rideabilityScore: 92, temperature: 20, precipitationProbability: 5, windGusts: 14 }),
+    ]);
+    assert.ok(best);
+    assert.equal(best.startLabel, "11:00");
+    assert.equal(best.endLabel, "13:00");
+    assert.equal(Number.isFinite(best.score), true);
+    assert.equal(Number.isFinite(best.avgTemperature), true);
+  });
+
+  it("does not cache non-object or array HTTP 200 Open-Meteo payloads as live data", async () => {
+    const arrayFetch = (async () =>
+      new Response(JSON.stringify(["bad", "payload"]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    const report = await getBrusselsWeather({ fetchFn: arrayFetch, forceRefresh: true });
+    assert.equal(report.source, "fallback");
+    assert.equal(getWeatherCacheStatus().warm, false);
+  });
 });

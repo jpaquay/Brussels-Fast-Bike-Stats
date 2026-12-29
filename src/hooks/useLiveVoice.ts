@@ -22,31 +22,28 @@ export interface UseLiveVoiceOptions {
   workletUrl?: string;
 }
 
-let cachedVoiceWsBaseUrl: string | null | undefined;
+let cachedVoiceWsBaseUrl: string | undefined;
 
 export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
-  if (cachedVoiceWsBaseUrl === undefined) {
-    let resolved: string | null = null;
-    if (typeof fetch === 'function') {
-      try {
-        const res = await fetch('/api/voice-config', {
-          signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(1500) : undefined,
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && typeof data.wsUrl === 'string' && (data.wsUrl.startsWith('wss://') || data.wsUrl.startsWith('ws://'))) {
-            resolved = data.wsUrl;
-          }
+  if (cachedVoiceWsBaseUrl === undefined && typeof fetch === 'function') {
+    try {
+      const res = await fetch('/api/voice-config', {
+        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(1500) : undefined,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.wsUrl === 'string' && (data.wsUrl.startsWith('wss://') || data.wsUrl.startsWith('ws://'))) {
+          cachedVoiceWsBaseUrl = data.wsUrl;
         }
-      } catch {
-        // Fall back to same-origin /live below (local Vite/Express dev or offline).
       }
+    } catch {
+      // Do not cache transient failures; fall back to same-origin /live for this attempt.
     }
-    cachedVoiceWsBaseUrl = resolved;
   }
 
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const baseUrl = cachedVoiceWsBaseUrl || `${protocol}//${window.location.host}/live`;
+  const protocol = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = typeof window !== 'undefined' && window.location?.host ? window.location.host : 'localhost';
+  const baseUrl = cachedVoiceWsBaseUrl || `${protocol}//${host}/live`;
   if (!lang) {
     return baseUrl;
   }
@@ -60,7 +57,8 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
 export function float32ToPcm16(pcmData: Float32Array): Int16Array {
   const out = new Int16Array(pcmData.length);
   for (let i = 0; i < pcmData.length; i++) {
-    const s = Math.max(-1, Math.min(1, pcmData[i]));
+    const raw = pcmData[i];
+    const s = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
     out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
   }
   return out;
@@ -87,7 +85,8 @@ export function pcmToBase64(pcmData: Float32Array): string {
   const buffer = new ArrayBuffer(pcmData.length * 2);
   const view = new DataView(buffer);
   for (let i = 0; i < pcmData.length; i++) {
-    const s = Math.max(-1, Math.min(1, pcmData[i]));
+    const raw = pcmData[i];
+    const s = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
     view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
   return pcm16BufferToBase64(buffer);
@@ -97,7 +96,15 @@ export function pcmToBase64(pcmData: Float32Array): string {
  * Decode a base64-encoded 16-bit little-endian PCM payload into Float32 samples [-1, 1].
  */
 export function base64ToPcmFloat32(base64Audio: string): Float32Array {
-  const binary = atob(base64Audio);
+  if (!base64Audio || typeof base64Audio !== 'string') {
+    return new Float32Array(0);
+  }
+  let binary: string;
+  try {
+    binary = atob(base64Audio);
+  } catch {
+    return new Float32Array(0);
+  }
   const sampleCount = Math.floor(binary.length / 2);
   const bytes = new Uint8Array(sampleCount * 2);
   for (let i = 0; i < bytes.length; i++) {
@@ -121,11 +128,15 @@ export function computeNextPlayTime(
   nextPlayTime: number,
   lookaheadSec: number = DEFAULT_PLAYBACK_LOOKAHEAD_SEC
 ): number {
-  const minStart = Math.max(0, currentTime) + Math.max(0, lookaheadSec);
-  if (!Number.isFinite(nextPlayTime) || nextPlayTime <= currentTime) {
+  const safeCurrent = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  const safeLookahead = Number.isFinite(lookaheadSec)
+    ? Math.max(0, lookaheadSec)
+    : DEFAULT_PLAYBACK_LOOKAHEAD_SEC;
+  const minStart = safeCurrent + safeLookahead;
+  if (!Number.isFinite(nextPlayTime) || nextPlayTime <= safeCurrent) {
     return minStart;
   }
-  return Math.max(nextPlayTime, currentTime);
+  return Math.max(nextPlayTime, safeCurrent);
 }
 
 /**
@@ -294,11 +305,30 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         }
         if (activeSourcesRef.current.length === 0) {
           nextPlayTimeRef.current = 0;
-          setIsSpeaking(false);
+          if (isMountedRef.current) {
+            setIsSpeaking(false);
+          }
         }
       };
 
-      source.start(startAt);
+      try {
+        source.start(startAt);
+      } catch {
+        const idx = activeSourcesRef.current.indexOf(source);
+        if (idx !== -1) {
+          activeSourcesRef.current.splice(idx, 1);
+        }
+        try {
+          source.onended = null;
+          source.disconnect();
+        } catch {}
+        if (activeSourcesRef.current.length === 0) {
+          nextPlayTimeRef.current = 0;
+          if (isMountedRef.current) {
+            setIsSpeaking(false);
+          }
+        }
+      }
     },
     [ensureOutputAudioContext]
   );
@@ -349,6 +379,15 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     if (isRecordingRef.current) return;
 
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setError('Microphone API unavailable in this browser or context.');
+      return;
+    }
+
     try {
       setError(null);
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -365,10 +404,31 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       }
       streamRef.current = stream;
 
-      const AudioCtxCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      const inputCtx = new AudioCtxCtor({ sampleRate: INPUT_SAMPLE_RATE });
+      const AudioCtxCtor =
+        typeof window !== 'undefined'
+          ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+          : undefined;
+      if (!AudioCtxCtor) {
+        setError('Web Audio API unavailable in this browser.');
+        stopRecording();
+        return;
+      }
+
+      let inputCtx: AudioContext;
+      try {
+        inputCtx = new AudioCtxCtor({ sampleRate: INPUT_SAMPLE_RATE });
+      } catch {
+        inputCtx = new AudioCtxCtor();
+      }
       if (inputCtx.state === 'suspended') {
         await inputCtx.resume();
+      }
+      if (!isMountedRef.current || manualDisconnectRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        try {
+          inputCtx.close().catch(() => {});
+        } catch {}
+        stopRecording();
+        return;
       }
       inputAudioCtxRef.current = inputCtx;
       ensureOutputAudioContext();
@@ -387,6 +447,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       if (typeof AudioWorkletNode !== 'undefined' && inputCtx.audioWorklet) {
         try {
           await inputCtx.audioWorklet.addModule(workletUrl);
+          if (!isMountedRef.current || manualDisconnectRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || inputAudioCtxRef.current !== inputCtx) {
+            return;
+          }
           const workletNode = new AudioWorkletNode(inputCtx, WORKLET_PROCESSOR_NAME, {
             numberOfInputs: 1,
             numberOfOutputs: 0,
@@ -409,6 +472,11 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
 
       // Fallback path: ScriptProcessorNode routed into a muted GainNode to prevent speaker echo
       if (!workletAttached) {
+        if (typeof inputCtx.createScriptProcessor !== 'function') {
+          setError('Audio capture is not supported in this browser.');
+          stopRecording();
+          return;
+        }
         const processor = inputCtx.createScriptProcessor(4096, 1, 1);
         const silentGain = inputCtx.createGain();
         silentGain.gain.value = 0;
@@ -470,11 +538,20 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       manualDisconnectRef.current = false;
       ensureOutputAudioContext();
 
+      if (typeof WebSocket === 'undefined') {
+        setError('WebSocket is unavailable in this browser.');
+        return;
+      }
+
       const wsUrl = await resolveLiveVoiceWsUrl(lang);
+      if (!isMountedRef.current || manualDisconnectRef.current) {
+        return;
+      }
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws || !isMountedRef.current) return;
         setIsConnected(true);
         setIsReconnecting(false);
         setGoAwayNotice(null);
@@ -487,6 +564,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       };
 
       ws.onerror = () => {
+        if (wsRef.current !== ws || !isMountedRef.current) return;
         setError('Live voice connection interrupted.');
       };
 
@@ -494,6 +572,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
+        if (!isMountedRef.current) return;
         setIsConnected(false);
         stopAllPlayback();
 
@@ -503,8 +582,10 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws || !isMountedRef.current) return;
         try {
           const msg = JSON.parse(event.data);
+          if (!msg || typeof msg !== 'object') return;
 
           if (msg.interrupted) {
             stopAllPlayback();
@@ -568,7 +649,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
               clearTimeout(reconnectTimerRef.current);
             }
             reconnectTimerRef.current = setTimeout(() => {
-              if (manualDisconnectRef.current) return;
+              if (!isMountedRef.current || manualDisconnectRef.current) return;
               if (wasRecording) {
                 stopRecording();
               }
