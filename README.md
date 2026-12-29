@@ -24,12 +24,12 @@
    - Lazy-loaded multi-year monthly and annual volume curves from **2019 (3.13M)** through **2025 (13.45M)** and the **2026 season trajectory (13.51M full-year run-rate)**.
    - Station Isolator, Corridor Share Breakdown, Daily/Hourly commuter signature toggle, one-click open-data CSV exports (`/api/export.csv`), and an interactive **Heatwave Sensitivity Simulator** modeling commuter elasticity between `27°C` and `37°C+`.
 4. **Interactive OpenAPI 3.0 Swagger Explorer & Operational Health (`/docs`, `/api-docs/openapi.json`, `/api/healthz`)**
-   - Embedded CSP-compliant **Swagger UI 5.11** allowing developers and researchers to test live endpoints, inspect `/api/healthz` cache warmth & FinOps quota status, and download the full OpenAPI 3.0 specification.
+   - Self-hosted, CSP-compliant **Swagger UI 5.36** (`public/vendor/swagger-ui/`, `validatorUrl: null`) with full **OpenAPI 3.0 parity** across all 16 `server.ts` API routes (verified by `tests/openapiParity.test.ts`), allowing developers and researchers to inspect `/api/healthz` cache warmth & FinOps quota status and download the complete OpenAPI 3.0 specification.
 5. **Gracq AI Cycling Assistant & Voice 2.0 (`/live`)**
-   - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), hardened `ReactMarkdown` links (`http:`/`https:`/`mailto:` only with `rel="noopener noreferrer"`), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
-   - **Gracq Voice 2.0**: Bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live?lang=...`) using off-main-thread **`AudioWorkletNode`** capture (`public/pcm-capture-worklet.js`), a gapless 24kHz PCM playback queue with barge-in interruption, and automatic `goAway` session rotation.
+   - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), `AbortController` timeout/cancellation & `isError` retry hygiene (`src/components/GracqChatDrawer.tsx`), hardened `ReactMarkdown` links/images (`http:`/`https:`/`mailto:` only with `rel="noopener noreferrer"`), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
+   - **Gracq Voice 2.0**: Bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live?lang=...`, discovered via `/api/voice-config`, default model `gemini-live-1`) using off-main-thread **`AudioWorkletNode`** capture (`public/pcm-capture-worklet.js`), a gapless 24kHz PCM playback queue with barge-in interruption, and automatic `goAway` session rotation.
 6. **PWA Offline Support, Privacy-First GA4 Consent Telemetry & `$0`-API-Cost Verification Flywheel**
-   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js` `v2` bypassing `/nd-analytics.js` and `/sw.js`), **Basic Consent Mode v2** default-deny analytics (`public/nd-analytics.js` v3.2 + typed zero-PII `src/services/analytics.ts`), `React.lazy` route/modal code-splitting, and deterministic offline unit, BFF, E2E (`tests/e2eIntegration.test.ts`), i18n/GA4 (`tests/i18nAndAnalytics.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`) test suites.
+   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js` `v4` with bounded API cache and `/nd-analytics.js` + `/sw.js` bypass), **Basic Consent Mode v2** default-deny analytics with LCP-safe deferred boot (`public/nd-analytics.js` v4.3 + typed zero-PII `src/services/analytics.ts`), `React.lazy` route/modal code-splitting, and **108 offline tests across 23 suites** covering security/CSP/PWA/ARIA (`tests/securityPwaA11y.test.ts`), WCAG 2.1 AA (`tests/accessibilityAudit.test.ts`), OpenAPI 3.0 parity (`tests/openapiParity.test.ts`), BFF/CSV/chat/modal/storage/weather/voice resilience (`tests/server.test.ts`, `tests/corridorIntelligence.test.ts`, `tests/gracqChatDrawer.test.ts`, `tests/historyStorage.test.ts`, `tests/weatherEngine.test.ts`, `tests/modalsAndFocusTrap.test.ts`, `tests/useLiveVoice.test.ts`), live-audit CLI (`tests/auditLiveSite.test.ts`), E2E (`tests/e2eIntegration.test.ts`), i18n/GA4 (`tests/i18nAndAnalytics.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`).
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/bike-data` | 10s SWR cache (`stale-cache` fallback) + 1 daily GCS snapshot | Live counter telemetry (`hour_cnt`, `day_cnt`, `year_cnt`) across all active stations. |
 | `GET` | `/api/bike-devices` | 1-hour SWR cache (`stale-cache` fallback) | GeoJSON FeatureCollection of all Brussels Mobility bicycle counting devices. |
-| `GET` | `/api/bike-history` | 1-hour in-memory cache | Raw historical summary proxy from `data.mobility.brussels`. |
+| `GET` | `/api/bike-history` | 1-hour in-memory cache + stale-cache `200` fallback (`504` on cold timeout) | Raw historical summary proxy from `data.mobility.brussels`. |
 | `GET` | `/api/aggregated-stats` | 6-hour SWR + CDN `s-maxage=3600` | Reconciled multi-year (2019–2026) monthly & annual series + live YTD totals. |
 | `GET` | `/api/bike-history-query` | Disk + GCS + CDN `s-maxage=1800` | Station-specific daily history (`?featureID=CB1101&startDate=YYYYMMDD&endDate=YYYYMMDD`). |
 | `GET` | `/api/weather` | 10-min SWR cache + deterministic fallback | Real-time + 24h Brussels weather (Open-Meteo), `0–100` Rideability Score, Best 2-Hour Ride Window & gear tips. |
@@ -104,9 +104,10 @@ flowchart LR
 | `POST` | `/api/chat` | 6 req/min + 30/day/IP + 30m dedup cache | Live-grounded Gracq AI cycling assistant (Gemini Flash, `ThinkingLevel.LOW`, `en`/`fr`/`nl`). |
 | `POST` | `/api/maps-chat` | 6 req/min + 30/day/IP + 30m dedup cache | Gemini Flash grounded with Google Maps tools. |
 | `POST` | `/api/stats-analysis` | 6 req/min + 30/day/IP + 30m dedup cache | Automated live-grounded AI commentary on station or seasonal counter datasets. |
-| `POST` | `/api/image` | 6 req/min + 30/day/IP | Cycling visual synthesis via Gemini image generation. |
-| `POST` | `/api/admin/backfill` | Protected via timing-safe `X-Admin-Token` header | Triggers background historical GCS backfill across all 18 counters (2018–2026) with concurrency mutex. |
-| `GET` | `/docs` & `/api-docs/openapi.json` | Public (CSP-compliant external init script) | Interactive Swagger UI & raw OpenAPI 3.0 JSON specification. |
+| `POST` | `/api/image` | 6 req/min + 5/day/IP + 30m cache | Cycling visual synthesis via Gemini image generation (MIME allow-list: PNG/JPEG/WebP). |
+| `GET` | `/api/voice-config` | Public | Returns configured WebSocket URL (`wsUrl`) for Live Voice 2.0 sessions. |
+| `GET` / `POST` | `/api/admin/backfill` | `GET` → `405` (`Allow: POST`); `POST` brute-force limited + timing-safe `X-Admin-Token` | Triggers background historical GCS backfill across all 18 counters (2018–2026) with concurrency mutex. |
+| `GET` | `/docs` & `/api-docs/openapi.json` | Public (self-hosted Swagger UI, `validatorUrl: null`) | Interactive Swagger UI & raw OpenAPI 3.0 JSON specification (16 documented API paths). |
 | `WS` | `wss://fb.netdev.be/live` | WebSocket (`?lang=en\|fr\|nl`, 180s max session) | Bidirectional Voice 2.0 streaming via Gemini Multimodal Live API (`Zephyr` voice, `AudioWorkletNode` capture). |
 
 ---
@@ -124,11 +125,11 @@ cp .env.example .env.local
 # Run TypeScript type check
 npm run lint
 
-# Run offline ($0 API cost) unit, BFF, eval flywheel & E2E integration tests
+# Run all offline ($0 API cost) unit, BFF, CSP/PWA/a11y, WCAG 2.1 AA, OpenAPI parity, E2E & eval tests (108/108)
 npm test
 npm run test:eval
 
-# Build production SPA + Node 22 CJS server bundle
+# Build production SPA (dist/) + Node 22 CJS server bundle (dist-server/server.cjs)
 npm run build
 
 # Launch Express API + Vite HMR + WebSocket server on http://127.0.0.1:3000
@@ -137,7 +138,7 @@ npm run dev
 
 ### 2. Production Deployment (`${FIREBASE_PROJECT_ID}` / `europe-west1`)
 Production deployments are automated via [`deploy.sh`](./deploy.sh), which:
-1. Runs `npm run lint` and builds both the Vite SPA bundle (`dist/`) and the esbuild Node 22 CJS server bundle (`dist/server.cjs`).
+1. Runs `npm run lint` and builds both the Vite SPA bundle (`dist/`) and the esbuild Node 22 CJS server bundle (`dist-server/server.cjs`, isolated from Firebase Hosting).
 2. Builds and deploys the container image to **Google Cloud Run** (`bbbc-backend` in `europe-west1`) with secrets mounted from **Google Cloud Secret Manager** (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
 3. Deploys static assets and CDN rewrites to **Firebase Hosting** target `bbbc` (`https://bigbbc.web.app` / custom domain **`https://fb.netdev.be`**).
 

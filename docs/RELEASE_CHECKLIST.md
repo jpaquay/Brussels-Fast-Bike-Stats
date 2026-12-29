@@ -5,8 +5,8 @@
 | **Portal Domain** | `https://fb.netdev.be` (`bigbbc.web.app`) |
 | **Cloud Run Service** | `bbbc-backend` (`europe-west1`) |
 | **Firebase Hosting Target** | `hosting:bbbc` -> site resource `bigbbc` |
-| **Artifact Registry** | `europe-west1-docker.pkg.dev/${FIREBASE_PROJECT_ID}/bbbc/bbbc-backend` |
-| **Last Updated** | `2026-12-22` |
+| **Artifact Registry** | `europe-west1-docker.pkg.dev/${FIREBASE_PROJECT_ID}/cloud-run-source-deploy/bbbc-backend` |
+| **Last Updated** | `2026-12-29` |
 
 ---
 
@@ -21,7 +21,7 @@ npm ci
 # 2. TypeScript type-check (zero errors)
 npm run lint
 
-# 3. Offline ($0 API cost) unit, BFF, E2E & eval flywheel suites
+# 3. Offline ($0 API cost) unit, BFF, security/CSP, WCAG 2.1 AA, OpenAPI parity, E2E & eval suites (108 tests / 23 suites)
 npm test
 npm run test:eval
 
@@ -36,7 +36,12 @@ git status -sb
 ```
 
 ### Pre-Deploy Configuration Audit
-- [ ] `server.ts` disables Express fingerprinting (`app.disable("x-powered-by")` + `res.removeHeader("X-Powered-By")`) and serves JSON `200` on `/api/healthz` (`Cache-Control: no-store`).
+- [ ] `server.ts` disables Express fingerprinting (`app.disable("x-powered-by")` + `res.removeHeader("X-Powered-By")`), serves JSON `200` on `/api/healthz` (`Cache-Control: no-store`), and returns safe JSON error payloads (`400`/`413`/`500`/`502`/`504`, never HTML or stack traces).
+- [ ] Security, CSP & PWA regressions pass in `tests/securityPwaA11y.test.ts` (`CSP` without `unsafe-eval`, `HSTS`, `COOP`, `CORP`, `nosniff`, `DENY`, Swagger `validatorUrl: null`, `public/manifest.webmanifest` icon/shortcut integrity, ARIA/keyboard hooks).
+- [ ] WCAG 2.1 AA accessibility & keyboard navigation suite passes in `tests/accessibilityAudit.test.ts` (`#main-content` skip link, landmarks, ARIA live regions, `:focus-visible`, `prefers-reduced-motion`, labeled icon buttons).
+- [ ] OpenAPI 3.0 parity suite passes in `tests/openapiParity.test.ts` covering all 16 documented routes in `src/data/swaggerDocs.ts` (including `/api/bike-history`, `/api/image`, `/api/voice-config`, and `GET /api/admin/backfill` returning `405 Method Not Allowed` with `Allow: POST`).
+- [ ] Resilience suites pass for `server.ts`, `src/services/corridorIntelligence.ts` (CSV formula neutralization), `src/components/GracqChatDrawer.tsx`, `src/services/historyStorage.ts`, `src/services/weatherEngine.ts`, `src/services/analytics.ts`, `src/hooks/useFocusTrap.ts`, `src/hooks/useLiveVoice.ts`, `src/components/ShareSnapshotModal.tsx`, and `src/components/StationDuelModal.tsx`.
+- [ ] Backend bundle builds to `dist-server/server.cjs` (isolated from Firebase Hosting's `dist/` public directory); `firebase.json` ignores `server.cjs`, `server.cjs.map`, and `**/*.map` and serves self-hosted `public/vendor/swagger-ui/`.
 - [ ] `firebase.json` rewrites `/api/healthz` and `/api/**` to Cloud Run service `bbbc-backend` (`europe-west1`) **before** the `** -> /index.html` SPA catch-all.
 - [ ] `firebase.json` serves `/sw.js` (`no-cache, must-revalidate`) and `/nd-analytics.js` (`public, max-age=300, s-maxage=600, stale-while-revalidate=86400`) without `immutable`.
 - [ ] Required secrets exist in Google Cloud Secret Manager (`GEMINI_API_KEY`, `ADMIN_API_TOKEN`, `GOOGLE_MAPS_API_KEY`) and are never hardcoded in `.env` or source files.
@@ -77,7 +82,7 @@ FIREBASE_PROJECT_ID="<project-id>" ./deploy.sh
    gcloud builds submit \
      --project="${FIREBASE_PROJECT_ID}" \
      --region="${GCP_REGION}" \
-     --tag="${GCP_REGION}-docker.pkg.dev/${FIREBASE_PROJECT_ID}/bbbc/bbbc-backend:latest" \
+     --tag="${GCP_REGION}-docker.pkg.dev/${FIREBASE_PROJECT_ID}/cloud-run-source-deploy/bbbc-backend:latest" \
      --quiet \
      .
    ```
@@ -86,14 +91,21 @@ FIREBASE_PROJECT_ID="<project-id>" ./deploy.sh
    ```bash
    gcloud run deploy bbbc-backend \
      --project="${FIREBASE_PROJECT_ID}" \
-     --image="${GCP_REGION}-docker.pkg.dev/${FIREBASE_PROJECT_ID}/bbbc/bbbc-backend:latest" \
+     --image="${GCP_REGION}-docker.pkg.dev/${FIREBASE_PROJECT_ID}/cloud-run-source-deploy/bbbc-backend:latest" \
      --region="${GCP_REGION}" \
      --platform=managed \
+     --service-account="sa-bbbc-backend@${FIREBASE_PROJECT_ID}.iam.gserviceaccount.com" \
+     --cpu-boost \
+     --max-instances=20 \
+     --concurrency=80 \
+     --cpu=1 \
+     --memory=512Mi \
      --allow-unauthenticated \
      --quiet \
-     --set-env-vars="NODE_ENV=production,GCP_PROJECT_ID=${FIREBASE_PROJECT_ID},GCS_HISTORY_BUCKET=${FIREBASE_PROJECT_ID}-bike-history,GEMINI_MODEL=gemini-2.5-flash,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
+     --set-env-vars="NODE_ENV=production,GCP_PROJECT_ID=${FIREBASE_PROJECT_ID},GCS_HISTORY_BUCKET=${FIREBASE_PROJECT_ID}-bike-history,GEMINI_MODEL=gemini-flash-latest,GEMINI_LIVE_MODEL=gemini-live-1,LIVE_WS_URL=wss://bbbc-backend-t6yqhzudmq-ew.a.run.app/live,MAX_DAILY_LLM_CALLS=350,APP_URL=https://fb.netdev.be/" \
      --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,ADMIN_API_TOKEN=ADMIN_API_TOKEN:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest"
    ```
+   > Note: `deploy.sh` also attaches Direct VPC Egress (`--network`, `--subnet`, `--vpc-egress`) and tags images with the short Git SHA.
 
 4. **Deploy static SPA & rewrites to Firebase Hosting target `bbbc` ONLY**:
    ```bash
@@ -115,10 +127,13 @@ npx tsx scripts/audit_live_site.ts --base-url https://fb.netdev.be --json
 ```
 
 ### Required Post-Deploy Assertions (Exit Code `0`)
-- [ ] `GET /` returns `HTTP 200` with `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`, `Referrer-Policy`, and `Permissions-Policy`.
+- [ ] `GET /` returns `HTTP 200` with `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy` (without `unpkg.com` or `unsafe-eval`), `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, and `Cross-Origin-Resource-Policy: same-origin`.
 - [ ] `GET /api/healthz` returns `HTTP 200` with `Content-Type: application/json` and valid JSON containing `"status": "ok"` (confirms no SPA `index.html` fallback).
+- [ ] `GET /api-docs/swagger-init.js` returns `HTTP 200` and sets `validatorUrl: null` (no external `validator.swagger.io` calls).
+- [ ] `GET /server.cjs` and `GET /server.cjs.map` are NOT exposed publicly.
 - [ ] No response leaks `x-powered-by: Express`.
 - [ ] `GET /nd-analytics.js` and `GET /sw.js` return `HTTP 200` with sane `Cache-Control` headers (not `immutable`).
+- [ ] `GET /api/voice-config` returns `HTTP 200` JSON with `wsUrl` pointing to the Cloud Run Live Voice WebSocket endpoint when configured.
 
 ### Troubleshooting Common Failures
 | Failure Signal | Likely Cause | Fix |
