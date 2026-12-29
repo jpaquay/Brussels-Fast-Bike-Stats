@@ -443,7 +443,102 @@ export const openApiSpec = {
         }
       }
     },
+    "/api/bike-history": {
+      get: {
+        summary: "Platform Proxy: Historical Bike Summary",
+        description: "Returns cached historical summary overview of Brussels bicycle counts.",
+        responses: {
+          "200": {
+            description: "Cached historical summary object",
+            content: {
+              "application/json": {
+                schema: { type: "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/image": {
+      post: {
+        summary: "Platform AI Image Generator (Gemini Flash)",
+        description: "Generates bicycle and mobility illustrations using Gemini AI with strict per-IP daily caps and FinOps budgeting.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  prompt: { type: "string", example: "Bicycle counter totem on Petite Ceinture" },
+                  aspectRatio: { type: "string", enum: ["1:1", "3:4", "4:3", "9:16", "16:9"], example: "1:1" }
+                }
+              }
+            }
+          }
+        },
+        responses: {
+          "200": {
+            description: "Generated image or text response",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    text: { type: "string" },
+                    url: { type: "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Bad request - prompt is required" },
+          "429": { description: "Rate limit or daily compute quota reached" }
+        }
+      }
+    },
+    "/api/voice-config": {
+      get: {
+        summary: "Live Voice WebRTC/WebSocket Configuration",
+        description: "Returns the configured WebSocket URL for real-time live voice sessions.",
+        responses: {
+          "200": {
+            description: "WebSocket connection configuration",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    wsUrl: { type: "string", example: "wss://live.netdev.be/live" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/backfill": {
+      get: {
+        summary: "Admin Backfill Method Check (Method Not Allowed)",
+        description: "Returns 405 Method Not Allowed instructing clients to use POST /api/admin/backfill with X-Admin-Token.",
+        responses: {
+          "405": {
+            description: "Method Not Allowed - directs to POST /api/admin/backfill",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    error: { type: "string", example: "Method Not Allowed" },
+                    message: { type: "string", example: "Use POST /api/admin/backfill with a valid X-Admin-Token header." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       post: {
         summary: "Admin Trigger: 8-Year Historical Backfill to GCS",
         description: "Triggers background download and sync of 2018-2026 15-minute interval datasets to the configured GCS history bucket (GCS_HISTORY_BUCKET). Requires X-Admin-Token header.",
