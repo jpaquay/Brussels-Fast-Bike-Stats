@@ -490,4 +490,105 @@ describe("server.ts: Offline BFF API, Security Guardrails & Resilience Tests", (
     assert.equal(isAuthorizedLiveWsRequest(directRunReq), true);
     assert.equal(isAuthorizedLiveWsRequest(rogueRunReq), false);
   });
+
+  it("returns 504 on cold upstream timeouts without leaking internal details", async () => {
+    installUpstreamFetchMock(() => {
+      const err = new Error("Simulated internal upstream timeout stack secret-path");
+      err.name = "TimeoutError";
+      throw err;
+    });
+
+    for (const endpoint of [
+      "/api/bike-data",
+      "/api/bike-devices",
+      "/api/bike-history",
+      "/bike/api/counts?request=live",
+    ]) {
+      const res = await originalFetch(`${baseUrl}${endpoint}`);
+      assert.equal(res.status, 504, `Expected 504 for timed out ${endpoint}`);
+      const text = await res.text();
+      assert.ok(!text.includes("secret-path"), "Must not leak internal error message");
+      assert.ok(!text.includes("Simulated internal"), "Must not leak raw error text");
+      const json = JSON.parse(text);
+      assert.match(json.error, /timed out/i);
+    }
+  });
+
+  it("serves stale-cache (200) on /api/bike-history when warm and upstream fails", async () => {
+    let healthy = true;
+    installUpstreamFetchMock((url) => {
+      if (!healthy) {
+        return new Response("Upstream Down", { status: 503 });
+      }
+      if (url.includes("request=history")) {
+        return new Response(JSON.stringify({ data: { CB1101: [10, 20] } }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const warmRes = await originalFetch(`${baseUrl}/api/bike-history`);
+    assert.equal(warmRes.status, 200);
+    assert.equal(warmRes.headers.get("x-data-source"), "live");
+
+    const realDateNow = Date.now;
+    healthy = false;
+    Date.now = () => realDateNow() + 3_700_000;
+    try {
+      const staleRes = await originalFetch(`${baseUrl}/api/bike-history`);
+      assert.equal(staleRes.status, 200);
+      assert.equal(staleRes.headers.get("x-data-source"), "stale-cache");
+      const staleJson = await staleRes.json();
+      assert.equal(staleJson.stale, true);
+      assert.deepEqual(staleJson.data.CB1101, [10, 20]);
+    } finally {
+      Date.now = realDateNow;
+    }
+  });
+
+  it("rejects malformed date/request query params and non-string/empty LLM body params with 400", async () => {
+    const browserHeaders = {
+      "Content-Type": "application/json",
+      "User-Agent": "Mozilla/5.0 TestBrowser",
+    };
+
+    const badStart = await originalFetch(`${baseUrl}/bike/api/counts?request=live&startDate=not-a-date`);
+    assert.equal(badStart.status, 400);
+
+    const badEnd = await originalFetch(`${baseUrl}/bike/api/counts?request=live&endDate=2026-01-01`);
+    assert.equal(badEnd.status, 400);
+
+    const arrayReq = await originalFetch(`${baseUrl}/bike/api/counts?request=live&request=devices`);
+    assert.equal(arrayReq.status, 400);
+
+    const objChatText = await originalFetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: browserHeaders,
+      body: JSON.stringify({ messages: [{ role: "user", text: { nested: true } }] }),
+    });
+    assert.equal(objChatText.status, 400);
+
+    const objMapsPrompt = await originalFetch(`${baseUrl}/api/maps-chat`, {
+      method: "POST",
+      headers: browserHeaders,
+      body: JSON.stringify({ prompt: { bad: "object" } }),
+    });
+    assert.equal(objMapsPrompt.status, 400);
+
+    const numImagePrompt = await originalFetch(`${baseUrl}/api/image`, {
+      method: "POST",
+      headers: browserHeaders,
+      body: JSON.stringify({ prompt: 12345 }),
+    });
+    assert.equal(numImagePrompt.status, 400);
+
+    for (const payload of [{}, { dataContext: null }, { dataContext: "" }, { dataContext: {} }, { dataContext: [] }]) {
+      resetServerStateForTesting();
+      const res = await originalFetch(`${baseUrl}/api/stats-analysis`, {
+        method: "POST",
+        headers: browserHeaders,
+        body: JSON.stringify(payload),
+      });
+      assert.equal(res.status, 400, `Expected 400 for /api/stats-analysis payload ${JSON.stringify(payload)}`);
+    }
+  });
 });

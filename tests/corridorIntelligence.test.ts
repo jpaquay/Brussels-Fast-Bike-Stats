@@ -195,6 +195,13 @@ describe('Corridor Rollups & Top Movers', () => {
     const top5 = getTopMovers(report.stations, 5);
     assert.equal(top5.length, 5);
     assert.equal(top5[0].stationId, 'CB1142');
+
+    // Defensive handling for non-finite limits and invalid liveData input
+    assert.equal(getTopMovers(report.stations, Number.NaN).length, 5);
+    assert.equal(getTopMovers(report.stations, Number.POSITIVE_INFINITY).length, 5);
+    const badReport = computeCorridorIntelligence('invalid' as unknown as LiveCounterMap);
+    assert.equal(badReport.networkTotals.activeStations, 0);
+    assert.equal(badReport.stations.length, 18);
   });
 });
 
@@ -210,6 +217,12 @@ describe('RFC-4180 CSV & JSON Open-Data Exporters with Formula-Injection Neutral
     assert.equal(escapeCsvField('Brussels, 1000'), '"Brussels, 1000"');
     assert.equal(escapeCsvField('He said "bike"'), '"He said ""bike"""');
     assert.equal(escapeCsvField('=1+1,2'), `"'=1+1,2"`);
+    // Leading whitespace / NBSP / BOM formula bypasses must also be neutralized
+    assert.equal(neutralizeCsvFormula(' =CMD()'), "' =CMD()");
+    assert.equal(neutralizeCsvFormula('\u00a0+1+1'), "'\u00a0+1+1");
+    assert.equal(neutralizeCsvFormula('\ufeff=1+1'), "'\ufeff=1+1");
+    assert.equal(neutralizeCsvFormula(null as unknown as string), '');
+    assert.equal(neutralizeCsvFormula(undefined as unknown as string), '');
     // Numeric values stay numeric (not formula-prefixed)
     assert.equal(escapeCsvField(-12.5), '-12.5');
     assert.equal(escapeCsvField(null), '');

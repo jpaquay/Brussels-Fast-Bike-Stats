@@ -22,7 +22,12 @@ export interface GracqChatDrawerProps {
   isDark: boolean;
 }
 
-function isSafeMarkdownHref(href?: string): boolean {
+const CHAT_REQUEST_TIMEOUT_MS = 30_000;
+const IMAGE_REQUEST_TIMEOUT_MS = 45_000;
+const MAX_CLIENT_HISTORY_TURNS = 6;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+export function isSafeMarkdownHref(href?: string): boolean {
   if (!href) return false;
   const trimmed = href.trim();
   if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
@@ -38,10 +43,48 @@ function isSafeMarkdownHref(href?: string): boolean {
   }
 }
 
-function isSafeMarkdownImageSrc(src?: string): boolean {
+export function isSafeMarkdownImageSrc(src?: string): boolean {
   if (!src) return false;
   const trimmed = src.trim();
   return trimmed.startsWith('/images/') && !trimmed.startsWith('//');
+}
+
+export function isSafeGeneratedImageUrl(src?: unknown): src is string {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  return isSafeMarkdownImageSrc(trimmed) || SAFE_DATA_IMAGE_RE.test(trimmed);
+}
+
+export async function safeParseJson(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const text = await res.text();
+    if (!text.trim()) return null;
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildChatPayloadMessages(
+  messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map'; isError?: boolean }>,
+  nextUserText: string
+): Array<{ role: 'user' | 'model'; text: string }> {
+  const textHistory = messages
+    .filter((m) => m.type !== 'image' && !m.isError && typeof m.text === 'string' && m.text.trim().length > 0)
+    .map((m) => ({ role: m.role, text: m.text }));
+  return [...textHistory, { role: 'user' as const, text: nextUserText }].slice(-MAX_CLIENT_HISTORY_TURNS);
+}
+
+export function formatSafeMapUrlsSection(urls: unknown, heading: string): string {
+  if (!Array.isArray(urls)) return '';
+  const safeUrls = urls
+    .filter((u): u is string => typeof u === 'string' && isSafeMarkdownHref(u))
+    .map((u) => u.trim());
+  if (safeUrls.length === 0) return '';
+  return `\n\n**${heading}**\n${safeUrls.map((u) => `- ${u}`).join('\n')}`;
 }
 
 function sanitizeMarkdownUrl(url: string): string {
@@ -95,7 +138,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const [chatMessages, setChatMessages] = useState<
-    { role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map' }[]
+    { role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map'; isError?: boolean }[]
   >([]);
   const [chatInput, setChatInput] = useState('');
   const [chatMode, setChatMode] = useState<'chat' | 'image' | 'map'>('chat');
@@ -104,6 +147,17 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
+    };
+  }, []);
 
   useFocusTrap({
     isOpen,
@@ -135,14 +189,37 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     }
   }, [chatMessages, isOpen]);
 
+  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
+    activeRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+      if (activeRequestRef.current === controller) {
+        activeRequestRef.current = null;
+      }
+    }
+  };
+
+  const getSafeApiMessage = (data: Record<string, unknown> | null, fallback: string): string => {
+    if (!data) return fallback;
+    if (typeof data.text === 'string' && data.text.trim()) return data.text;
+    if (typeof data.message === 'string' && data.message.trim()) return data.message;
+    if (typeof data.error === 'string' && data.error.trim()) return data.error;
+    return fallback;
+  };
+
   const handleSendMessage = async (
     e?: React.FormEvent,
     forceInput?: string,
     type: 'text' | 'high-think' | 'low-latency' = 'text',
   ) => {
     if (e) e.preventDefault();
-    const text = forceInput || chatInput;
-    if (!text.trim()) return;
+    const text = (forceInput ?? chatInput).trim();
+    if (!text || isLoading) return;
 
     trackEvent('ai_ask', {
       chat_mode: chatMode,
@@ -160,30 +237,35 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
       ]);
       try {
-        const res = await fetch('/api/image', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: text, aspectRatio: '16:9', lang }),
-        });
-        const data = await res.json();
-        if (data.imageUrl) {
-          setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl, type: 'image' }]);
-        } else if (data.throttled || data.text) {
+        const res = await fetchWithTimeout(
+          '/api/image',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: text, aspectRatio: '16:9', lang }),
+          },
+          IMAGE_REQUEST_TIMEOUT_MS,
+        );
+        const data = await safeParseJson(res);
+        if (!isMountedRef.current) return;
+        if (res.ok && isSafeGeneratedImageUrl(data?.imageUrl)) {
+          setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl as string, type: 'image' }]);
+        } else if (data?.throttled || (typeof data?.text === 'string' && data.text.trim())) {
           setChatMessages((prev) => [
             ...prev,
-            { role: 'model', text: data.text || data.message || t('gracqImageFailed') },
+            { role: 'model', text: getSafeApiMessage(data, t('gracqImageFailed')), isError: !res.ok },
           ]);
         } else {
           setChatMessages((prev) => [
             ...prev,
-            { role: 'model', text: data.message || data.error || t('gracqImageFailed') },
+            { role: 'model', text: getSafeApiMessage(data, t('gracqImageFailed')), isError: true },
           ]);
         }
-      } catch (err) {
-        console.error(err);
-        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+      } catch {
+        if (!isMountedRef.current) return;
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        setIsLoading(false);
+        if (isMountedRef.current) setIsLoading(false);
       }
       return;
     }
@@ -195,25 +277,34 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
       ]);
       try {
-        const res = await fetch('/api/maps-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: text, lang }),
-        });
-        const data = await res.json();
-        const urlsText =
-          data.urls && data.urls.length > 0
-            ? `\n\n**${t('gracqMapSourcesHeading')}**\n${data.urls.map((u: string) => `- ${u}`).join('\n')}`
-            : '';
+        const res = await fetchWithTimeout(
+          '/api/maps-chat',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt: text, lang }),
+          },
+          CHAT_REQUEST_TIMEOUT_MS,
+        );
+        const data = await safeParseJson(res);
+        if (!isMountedRef.current) return;
+        const urlsText = res.ok ? formatSafeMapUrlsSection(data?.urls, t('gracqMapSourcesHeading')) : '';
+        const bodyText = getSafeApiMessage(data, urlsText ? '' : t('gracqError'));
+        const combined = bodyText + urlsText;
         setChatMessages((prev) => [
           ...prev,
-          { role: 'model', text: (data.text || data.message || data.error || '') + urlsText, type: 'map' },
+          {
+            role: 'model',
+            text: combined || t('gracqError'),
+            type: 'map',
+            isError: !res.ok || !combined,
+          },
         ]);
-      } catch (err) {
-        console.error(err);
-        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+      } catch {
+        if (!isMountedRef.current) return;
+        setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        setIsLoading(false);
+        if (isMountedRef.current) setIsLoading(false);
       }
       return;
     }
@@ -223,7 +314,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     try {
       let endpoint = '/api/chat';
       let body: Record<string, unknown> = {
-        messages: [...chatMessages, { role: 'user', text }],
+        messages: buildChatPayloadMessages(chatMessages, text),
         lang,
       };
 
@@ -234,21 +325,31 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         body = { dataContext: text, lang };
       }
 
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        CHAT_REQUEST_TIMEOUT_MS,
+      );
+      const data = await safeParseJson(res);
+      if (!isMountedRef.current) return;
 
       setChatMessages((prev) => [
         ...prev,
-        { role: 'model', text: data.text || data.message || data.error || t('gracqError') },
+        {
+          role: 'model',
+          text: getSafeApiMessage(data, t('gracqError')),
+          isError: !res.ok && !data?.throttled,
+        },
       ]);
     } catch {
-      setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError') }]);
+      if (!isMountedRef.current) return;
+      setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) setIsLoading(false);
     }
   };
 
@@ -465,12 +566,16 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                   className={`p-3 rounded-2xl text-sm leading-relaxed max-w-[90%] ${
                     msg.role === 'user'
                       ? 'bg-blue-700 text-white rounded-tr-sm'
-                      : isDark
-                        ? 'bg-black/40 text-slate-200 rounded-tl-sm'
-                        : 'bg-slate-100 text-slate-800 rounded-tl-sm'
+                      : msg.isError
+                        ? isDark
+                          ? 'bg-red-950/50 border border-red-500/30 text-red-200 rounded-tl-sm'
+                          : 'bg-red-50 border border-red-200 text-red-800 rounded-tl-sm'
+                        : isDark
+                          ? 'bg-black/40 text-slate-200 rounded-tl-sm'
+                          : 'bg-slate-100 text-slate-800 rounded-tl-sm'
                   }`}
                 >
-                  {msg.type === 'image' ? (
+                  {msg.type === 'image' && isSafeGeneratedImageUrl(msg.text) ? (
                     <img
                       src={msg.text}
                       alt={t('gracqGeneratedImageAlt')}
