@@ -42,7 +42,7 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
   0.76  // Dec
 ] as const;
 
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const FORMULA_TRIGGER_RE = /^(?:[\t\r]|[\s\u00a0\ufeff]*[=+\-@])/;
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -229,7 +229,7 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
     };
   }).sort((a, b) => {
     if (b.totalDayCount !== a.totalDayCount) return b.totalDayCount - a.totalDayCount;
-    return CORRIDOR_MAP[a.corridor].name.localeCompare(CORRIDOR_MAP[b.corridor].name);
+    return (CORRIDOR_MAP[a.corridor]?.name ?? a.corridor).localeCompare(CORRIDOR_MAP[b.corridor]?.name ?? b.corridor);
   });
 }
 
@@ -237,7 +237,7 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
  * Return top-moving stations ranked by composite `%` delta descending (tie-broken by live daily volume).
  */
 export function getTopMovers(stations: readonly StationMomentum[], limit = 5): StationMomentum[] {
-  const safeLimit = Math.max(0, Math.floor(limit));
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 5;
   return stations
     .slice()
     .sort((a, b) => {
@@ -273,8 +273,16 @@ export function computeCorridorIntelligence(
     seasonalFactor: options?.seasonalFactor
   });
 
+  const safeLiveData =
+    liveData && typeof liveData === 'object' && !Array.isArray(liveData) ? liveData : undefined;
   const stations = STATIONS.map((station) =>
-    computeStationMomentum(station, liveData?.[station.id], { seasonalFactor })
+    computeStationMomentum(
+      station,
+      safeLiveData && Object.prototype.hasOwnProperty.call(safeLiveData, station.id)
+        ? safeLiveData[station.id]
+        : undefined,
+      { seasonalFactor }
+    )
   );
 
   const corridors = computeCorridorRollups(stations);
@@ -311,11 +319,13 @@ export function computeCorridorIntelligence(
  * Prefixes spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'`.
  */
 export function neutralizeCsvFormula(raw: string): string {
-  if (raw.length === 0) return '';
-  if (FORMULA_TRIGGER_RE.test(raw)) {
-    return `'${raw}`;
+  if (raw === null || raw === undefined) return '';
+  const str = typeof raw === 'string' ? raw : String(raw);
+  if (str.length === 0) return '';
+  if (FORMULA_TRIGGER_RE.test(str)) {
+    return `'${str}`;
   }
-  return raw;
+  return str;
 }
 
 /**

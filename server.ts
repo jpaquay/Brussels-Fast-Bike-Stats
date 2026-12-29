@@ -28,6 +28,9 @@ app.use(express.json({ limit: "32kb" }));
 
 // Catch malformed JSON / oversized payload errors early and return safe JSON (never HTML or stack traces)
 app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
   if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
     return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
   }
@@ -36,6 +39,12 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
   }
   next(err);
 });
+
+function isUpstreamTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
 
 const SERVER_CSP_DIRECTIVES = [
   "default-src 'self'",
@@ -427,13 +436,14 @@ app.use((req, res, next) => {
 });
 
 // Proxy route for official Brussels Mobility API with strict query allow-listing & short TTL cache
+const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const ALLOWED_MOBILITY_REQUESTS = new Set(["live", "devices", "history", "time_gaps"]);
 const mobilityProxyCache = new Map<string, { contentType: string; body: string; expiresAt: number }>();
 app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
   try {
     const targetUrl = new URL("https://data.mobility.brussels/bike/api/counts/");
-    const reqType = String(req.query.request || "live");
-    if (!ALLOWED_MOBILITY_REQUESTS.has(reqType)) {
+    const reqType = req.query.request === undefined ? "live" : req.query.request;
+    if (typeof reqType !== "string" || !ALLOWED_MOBILITY_REQUESTS.has(reqType)) {
       return res.status(400).json({ error: "Invalid request parameter" });
     }
     targetUrl.searchParams.set("request", reqType);
@@ -448,10 +458,17 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       return res.status(400).json({ error: "featureID is required when request=history" });
     }
 
+    if (req.query.startDate !== undefined && (typeof req.query.startDate !== "string" || !/^\d{8}$/.test(req.query.startDate))) {
+      return res.status(400).json({ error: "Invalid startDate format; expected YYYYMMDD" });
+    }
+    if (req.query.endDate !== undefined && (typeof req.query.endDate !== "string" || !/^\d{8}$/.test(req.query.endDate))) {
+      return res.status(400).json({ error: "Invalid endDate format; expected YYYYMMDD" });
+    }
+
     if (req.query.startDate || req.query.endDate) {
       const { startDate, endDate } = sanitizeDateRange(
-        typeof req.query.startDate === "string" ? req.query.startDate : undefined,
-        typeof req.query.endDate === "string" ? req.query.endDate : undefined
+        req.query.startDate as string | undefined,
+        req.query.endDate as string | undefined
       );
       targetUrl.searchParams.set("startDate", startDate);
       targetUrl.searchParams.set("endDate", endDate);
@@ -505,6 +522,9 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     res.send(serialized);
   } catch (e: any) {
     console.error("Brussels Mobility proxy error:", e);
+    if (isUpstreamTimeoutError(e)) {
+      return res.status(504).json({ error: "Upstream telemetry service timed out" });
+    }
     res.status(502).json({ error: "Upstream telemetry service unavailable" });
   }
 });
@@ -712,7 +732,7 @@ app.post("/api/chat", async (req, res) => {
     // Untrusted client-supplied systemInstruction is strictly ignored to prevent prompt injection & cache poisoning.
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-MAX_HISTORY_TURNS) : [];
     const history = rawMessages
-      .filter((m: any) => m && typeof m === "object")
+      .filter((m: any) => m && typeof m === "object" && typeof m.text === "string")
       .map((m: any) => ({
         role: m.role === "model" ? "model" : "user",
         parts: [{ text: sanitizeUserText(m.text, MAX_PROMPT_CHARS) }]
@@ -759,7 +779,10 @@ app.post("/api/chat", async (req, res) => {
 // API Route: Maps Grounding (Powered by Gemini Flash - Low Thinking & Token Cap)
 app.post("/api/maps-chat", async (req, res) => {
   try {
-    const prompt = sanitizeUserText(req.body?.prompt, MAX_PROMPT_CHARS);
+    if (typeof req.body?.prompt !== "string") {
+      return res.status(400).json({ error: "Prompt is required" });
+    }
+    const prompt = sanitizeUserText(req.body.prompt, MAX_PROMPT_CHARS);
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required" });
     }
@@ -802,7 +825,10 @@ app.post("/api/maps-chat", async (req, res) => {
 // API Route: Image Generation (Cached & Stricter Per-IP Daily Cap)
 app.post("/api/image", async (req, res) => {
   try {
-    const prompt = sanitizeUserText(req.body?.prompt, MAX_PROMPT_CHARS);
+    if (typeof req.body?.prompt !== "string") {
+      return res.status(400).json({ error: "Prompt is required" });
+    }
+    const prompt = sanitizeUserText(req.body.prompt, MAX_PROMPT_CHARS);
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required" });
     }
@@ -835,22 +861,28 @@ app.post("/api/image", async (req, res) => {
     let imageUrl = "";
     if (response.candidates?.[0]?.content?.parts) {
       for (const part of response.candidates[0].content.parts) {
-        if (part.inlineData) {
-          imageUrl = `data:image/png;base64,${part.inlineData.data}`;
+        const inlineData = part?.inlineData;
+        if (inlineData && typeof inlineData.data === "string" && inlineData.data.length > 0) {
+          const mimeType = typeof inlineData.mimeType === "string" && ALLOWED_IMAGE_MIME_TYPES.has(inlineData.mimeType)
+            ? inlineData.mimeType
+            : "image/png";
+          imageUrl = `data:${mimeType};base64,${inlineData.data}`;
           break;
         }
       }
     }
 
-    if (imageUrl) {
-      setBoundedMap(
-        promptResponseCache,
-        cacheKey,
-        { text: "", imageUrl, expiresAt: now + 30 * 60_000 },
-        MAX_CACHE_ENTRIES,
-        now
-      );
+    if (!imageUrl) {
+      return res.status(502).json({ error: "Image generation service did not return an image" });
     }
+
+    setBoundedMap(
+      promptResponseCache,
+      cacheKey,
+      { text: "", imageUrl, expiresAt: now + 30 * 60_000 },
+      MAX_CACHE_ENTRIES,
+      now
+    );
 
     res.json({ imageUrl });
   } catch (e: any) {
@@ -863,10 +895,21 @@ app.post("/api/image", async (req, res) => {
 app.post("/api/stats-analysis", async (req, res) => {
   try {
     const rawContext = req.body?.dataContext;
-    const serializedContext = sanitizeUserText(
-      typeof rawContext === "string" ? rawContext : JSON.stringify(rawContext ?? ""),
-      MAX_PROMPT_CHARS
-    );
+    let serializedContext = "";
+    if (typeof rawContext === "string") {
+      serializedContext = sanitizeUserText(rawContext, MAX_PROMPT_CHARS);
+    } else if (rawContext && typeof rawContext === "object") {
+      const hasEntries = Array.isArray(rawContext)
+        ? rawContext.length > 0
+        : Object.keys(rawContext).length > 0;
+      if (hasEntries) {
+        try {
+          serializedContext = sanitizeUserText(JSON.stringify(rawContext), MAX_PROMPT_CHARS);
+        } catch {
+          return res.status(400).json({ error: "Invalid dataContext payload" });
+        }
+      }
+    }
     if (!serializedContext) {
       return res.status(400).json({ error: "dataContext is required" });
     }
@@ -956,6 +999,9 @@ app.get("/api/bike-data", async (req, res) => {
     return res.status(200).json(result.payload);
   } catch (e: any) {
     console.error("Bike live data fetch error:", e);
+    if (isUpstreamTimeoutError(e)) {
+      return res.status(504).json({ error: "Live bike counter service timed out", fallback: null });
+    }
     res.status(502).json({ error: "Live bike counter service temporarily unavailable", fallback: null });
   }
 });
@@ -991,17 +1037,21 @@ app.get("/api/bike-devices", async (req, res) => {
       res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedDevices, stale: true });
     }
+    if (isUpstreamTimeoutError(e)) {
+      return res.status(504).json({ error: "Bike device registry timed out", fallback: null });
+    }
     res.status(502).json({ error: "Bike device registry temporarily unavailable", fallback: null });
   }
 });
 
-// Cached API request for Bike API History (General summary)
+// Cached API request for Bike API History (General summary, with Stale-Cache Fallback)
 let cachedHistory: any = null;
 let lastHistoryTime = 0;
 app.get("/api/bike-history", async (req, res) => {
   try {
     const now = Date.now();
     if (cachedHistory && now - lastHistoryTime < 3600000) {
+      res.setHeader("X-Data-Source", "cache");
       return res.json(cachedHistory);
     }
     const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=history", {
@@ -1014,9 +1064,17 @@ app.get("/api/bike-history", async (req, res) => {
     const data = await fetchRes.json();
     cachedHistory = data;
     lastHistoryTime = now;
+    res.setHeader("X-Data-Source", "live");
     res.json(data);
   } catch (e: any) {
     console.error("Bike history fetch error:", e);
+    if (cachedHistory && typeof cachedHistory === "object" && !Array.isArray(cachedHistory)) {
+      res.setHeader("X-Data-Source", "stale-cache");
+      return res.status(200).json({ ...cachedHistory, stale: true });
+    }
+    if (isUpstreamTimeoutError(e)) {
+      return res.status(504).json({ error: "Historical telemetry service timed out", fallback: cachedHistory });
+    }
     res.status(502).json({ error: "Historical telemetry service temporarily unavailable", fallback: cachedHistory });
   }
 });
@@ -1069,10 +1127,15 @@ app.get("/api/bike-history-query", async (req, res) => {
 
 // Live Brussels Weather API (Smart Rideability Weather Engine: Open-Meteo + 24h Forecast + 10m SWR Cache)
 app.get("/api/weather", async (_req, res) => {
-  const report = await getBrusselsWeather();
-  res.setHeader("X-Data-Source", report.source);
-  res.setHeader("Cache-Control", "public, max-age=120, stale-while-revalidate=600");
-  res.json(report);
+  try {
+    const report = await getBrusselsWeather();
+    res.setHeader("X-Data-Source", report.source);
+    res.setHeader("Cache-Control", "public, max-age=120, stale-while-revalidate=600");
+    res.json(report);
+  } catch (e: any) {
+    console.error("Weather API error:", e);
+    res.status(502).json({ error: "Weather service temporarily unavailable" });
+  }
 });
 
 // Health & Operational Observability Endpoint (Zero Secrets)
@@ -1303,7 +1366,7 @@ app.get("/api/admin/backfill", (_req, res) => {
 
 app.post("/api/admin/backfill", adminBackfillRateLimiter, async (req, res) => {
   const expectedToken = process.env.ADMIN_API_TOKEN || "";
-  const providedToken = String(req.headers["x-admin-token"] || "");
+  const providedToken = typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"] : "";
   const isValid =
     expectedToken.length > 0 &&
     providedToken.length > 0 &&
@@ -1344,6 +1407,15 @@ app.get(['/dashboard', '/map', '/hotspots', '/stats', '/analytics', '/help'], (r
   } else {
     res.redirect('/');
   }
+});
+
+// Final catch-all error handler returning safe JSON (never HTML or stack traces)
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  console.error("Unhandled Express error:", err);
+  res.status(500).json({ error: "Internal Server Error" });
 });
 
 // Firebase Cloud Functions v2 (Powered by Cloud Run) HTTPS Handler
@@ -1622,6 +1694,14 @@ async function startStandaloneServer() {
 
         try {
           const parsed = JSON.parse(data.toString());
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            invalidFrames++;
+            if (invalidFrames >= WS_MAX_INVALID_FRAMES) {
+              cleanup();
+              try { clientWs.close(1008, "Too many invalid frames"); } catch {}
+            }
+            return;
+          }
           let handled = false;
           if (
             typeof parsed.audio === "string" &&
