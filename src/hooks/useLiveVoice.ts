@@ -569,9 +569,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       };
 
       ws.onclose = () => {
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
         if (!isMountedRef.current) return;
         setIsConnected(false);
         stopAllPlayback();

@@ -9,8 +9,10 @@ import {
   computeReconciledStats,
   getAggregatedStats,
   getHistoricalCounts,
+  isBackfillRunning,
   persistDailySnapshotIfNeeded,
   resetAggregatedStatsCacheForTesting,
+  runFullBackfill,
   sanitizeDateRange
 } from '../src/services/historyStorage';
 
@@ -56,6 +58,26 @@ describe('historyStorage canonical registry & date sanitization', () => {
 
     const valid = sanitizeDateRange('20250501', '20250510');
     assert.deepEqual(valid, { startDate: '20250501', endDate: '20250510' });
+
+    // Malformed, non-existent calendar dates, pre-2018, and far-future values fall back safely
+    const defaults = sanitizeDateRange(undefined, undefined);
+    assert.match(defaults.startDate, /^\d{8}$/);
+    assert.match(defaults.endDate, /^\d{8}$/);
+    assert.ok(defaults.startDate < defaults.endDate);
+
+    const feb30 = sanitizeDateRange('20250230', '20251301');
+    assert.equal(feb30.endDate, defaults.endDate);
+    assert.equal(feb30.startDate, defaults.startDate);
+
+    const hyphenated = sanitizeDateRange('2025-05-01', '2025-05-10');
+    assert.equal(hyphenated.endDate, defaults.endDate);
+
+    const pre2018 = sanitizeDateRange('20171231', '20180115');
+    assert.equal(pre2018.endDate, '20180115');
+    assert.equal(pre2018.startDate, '20171216');
+
+    const farFuture = sanitizeDateRange('20990101', '20991231');
+    assert.equal(farFuture.endDate, defaults.endDate);
   });
 });
 
@@ -232,5 +254,155 @@ describe('historyStorage freshness metadata & offline SWR behavior', () => {
     const fromArray = await getHistoricalCounts('CB1142', startDate, endDate);
     assert.equal(fromArray.source, 'synthetic');
     assert.equal(fromArray.meta.recordCount, 2);
+  });
+
+  it('falls back to synthetic on HTTP 500, non-JSON 200, or empty data payload', async () => {
+    const startDate = '20210701';
+    const endDate = '20210702';
+
+    globalThis.fetch = (async () =>
+      new Response('Server Error', { status: 500 })) as typeof fetch;
+    const errRes = await getHistoricalCounts('CB1101', startDate, endDate);
+    assert.equal(errRes.source, 'synthetic');
+    assert.equal(errRes.meta.recordCount, 2);
+
+    globalThis.fetch = (async () =>
+      new Response('<html><body>Maintenance</body></html>', { status: 200 })) as typeof fetch;
+    const htmlRes = await getHistoricalCounts('CB1101', startDate, endDate);
+    assert.equal(htmlRes.source, 'synthetic');
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })) as typeof fetch;
+    const emptyRes = await getHistoricalCounts('CB1101', startDate, endDate);
+    assert.equal(emptyRes.source, 'synthetic');
+  });
+
+  it('uses file mtime when disk cache omits fetchedAt and ignores empty data disk cache', async () => {
+    const startDate = '20210801';
+    const endDate = '20210802';
+    const validFile = path.join(process.cwd(), 'data', 'history', `CB1101_${startDate}_${endDate}.json`);
+    const emptyFile = path.join(process.cwd(), 'data', 'history', `CB1142_${startDate}_${endDate}.json`);
+    tempCacheFiles.push(validFile, emptyFile);
+
+    fs.mkdirSync(path.dirname(validFile), { recursive: true });
+    fs.writeFileSync(
+      validFile,
+      JSON.stringify({
+        data: { 'CB1101_2021-08-01': { featureID: 'CB1101', count_date: '2021-08-01', count: 2222 } }
+      }),
+      'utf-8'
+    );
+    fs.writeFileSync(emptyFile, JSON.stringify({ data: {} }), 'utf-8');
+
+    globalThis.fetch = (async () => {
+      throw new Error('Offline test');
+    }) as typeof fetch;
+
+    const fromDisk = await getHistoricalCounts('CB1101', startDate, endDate);
+    assert.equal(fromDisk.source, 'disk');
+    assert.ok(Date.parse(fromDisk.fetchedAt) > 0);
+    assert.equal(fromDisk.data['CB1101_2021-08-01'].count, 2222);
+
+    const fromEmpty = await getHistoricalCounts('CB1142', startDate, endDate);
+    assert.equal(fromEmpty.source, 'synthetic');
+  });
+
+  it('loads matching aggregated stats from disk cache and ignores corrupt or stale-month disk cache', async () => {
+    const aggCacheFile = path.join(process.cwd(), 'data', 'history', 'aggregated-stats-v2.json');
+    tempCacheFiles.push(aggCacheFile);
+    fs.mkdirSync(path.dirname(aggCacheFile), { recursive: true });
+
+    globalThis.fetch = (async () => {
+      throw new Error('Offline test');
+    }) as typeof fetch;
+
+    // 1. Corrupt JSON -> falls back to freshly computed reconciled stats
+    fs.writeFileSync(aggCacheFile, '{not valid json', 'utf-8');
+    const afterCorrupt = await getAggregatedStats(null);
+    assert.equal(afterCorrupt.source, 'reconciled');
+    assert.ok(afterCorrupt.ytdTotal > 0);
+
+    // 2. Mismatched month -> ignored and recomputed
+    resetAggregatedStatsCacheForTesting();
+    fs.writeFileSync(
+      aggCacheFile,
+      JSON.stringify({ ...afterCorrupt, currentMonthName: 'InvalidMonth' }),
+      'utf-8'
+    );
+    const afterStaleMonth = await getAggregatedStats(null);
+    assert.equal(afterStaleMonth.source, 'reconciled');
+
+    // 3. Matching schema & month -> served as stale disk cache
+    resetAggregatedStatsCacheForTesting();
+    const { fetchedAt: _omit, ...withoutFetchedAt } = afterCorrupt;
+    fs.writeFileSync(aggCacheFile, JSON.stringify(withoutFetchedAt), 'utf-8');
+    const fromDisk = await getAggregatedStats(null);
+    assert.equal(fromDisk.source, 'disk');
+    assert.equal(fromDisk.freshness.stale, true);
+    assert.ok(Date.parse(fromDisk.fetchedAt) > 0);
+    // Allow background revalidation triggered by disk read to settle before afterEach cleanup
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+
+  it('ignores non-object snapshot input and deduplicates daily snapshots per calendar day', async () => {
+    const todaySnap = path.join(process.cwd(), 'data', 'snapshots', `${new Date().toISOString().slice(0, 10)}.json`);
+    const hadPrevSnap = fs.existsSync(todaySnap);
+    const prevSnapContents = hadPrevSnap ? fs.readFileSync(todaySnap, 'utf-8') : null;
+    try {
+      if (hadPrevSnap) fs.unlinkSync(todaySnap);
+      await persistDailySnapshotIfNeeded(null as unknown as Record<string, unknown>);
+      await persistDailySnapshotIfNeeded([] as unknown as Record<string, unknown>);
+      assert.equal(fs.existsSync(todaySnap), false);
+
+      await persistDailySnapshotIfNeeded({ CB1142: { year_cnt: 100000, day_cnt: 3500 } });
+      assert.equal(fs.existsSync(todaySnap), true);
+
+      // Second call on same calendar day must NOT overwrite the first snapshot (FinOps cap)
+      await persistDailySnapshotIfNeeded({ CB1142: { year_cnt: 999999, day_cnt: 9999 } });
+      const written = JSON.parse(fs.readFileSync(todaySnap, 'utf-8'));
+      assert.equal(written.totalYearCnt, 100000);
+      assert.equal(written.totalDayCnt, 3500);
+    } finally {
+      if (hadPrevSnap && prevSnapContents !== null) {
+        fs.writeFileSync(todaySnap, prevSnapContents, 'utf-8');
+      } else if (fs.existsSync(todaySnap)) {
+        fs.unlinkSync(todaySnap);
+      }
+    }
+  });
+
+  it('blends valid high-volume disk snapshots into topRecordDays and dayOfWeekAverage while ignoring malformed ones', () => {
+    const snapDir = path.join(process.cwd(), 'data', 'snapshots');
+    fs.mkdirSync(snapDir, { recursive: true });
+    const recordSnap = path.join(snapDir, '2026-07-07-test.json');
+    const lowSnap = path.join(snapDir, '2026-07-08-test.json');
+    const badSnap = path.join(snapDir, '2026-07-09-bad-test.json');
+    const badDateSnap = path.join(snapDir, '2026-99-99-test.json');
+    tempCacheFiles.push(recordSnap, lowSnap, badSnap, badDateSnap);
+
+    // Tuesday 2026-07-07 record volume
+    fs.writeFileSync(recordSnap, JSON.stringify({ date: '2026-07-07', totalDayCnt: 88888 }), 'utf-8');
+    // Low count (< 15000) excluded from DOW average
+    fs.writeFileSync(lowSnap, JSON.stringify({ date: '2026-07-08', totalDayCnt: 1200 }), 'utf-8');
+    fs.writeFileSync(badSnap, '{broken', 'utf-8');
+    fs.writeFileSync(badDateSnap, JSON.stringify({ date: '2026-99-99', totalDayCnt: 99999 }), 'utf-8');
+
+    const stats = computeReconciledStats(undefined);
+    assert.equal(stats.topRecordDays.length, 10);
+    assert.equal(stats.topRecordDays[0].date, '2026-07-07');
+    assert.equal(stats.topRecordDays[0].count, 88888);
+    assert.ok(stats.topRecordDays.every((d) => d.date !== '2026-99-99'));
+    // Tuesday baseline (45210) blended upward with 88888
+    const tue = stats.dayOfWeekAverage.find((d) => d.day === 'Tue');
+    assert.ok(tue && tue.count > 45210);
+  });
+
+  it('tracks runFullBackfill running state and completes cleanly on empty list', async () => {
+    assert.equal(isBackfillRunning(), false);
+    await runFullBackfill([]);
+    assert.equal(isBackfillRunning(), false);
   });
 });

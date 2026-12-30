@@ -7,6 +7,8 @@ import {
   parseOpenMeteoResponse,
   buildDeterministicFallbackWeather,
   getBrusselsWeather,
+  getCachedWeatherSnapshot,
+  getRideabilityTier,
   getWeatherCacheStatus,
   resetWeatherCache,
   WEATHER_CACHE_TTL_MS,
@@ -101,6 +103,49 @@ describe("weatherEngine: Rideability Score & Rating Tiers", () => {
     assert.ok(result.score >= 0 && result.score < 40, `Expected 0-39, got ${result.score}`);
     assert.equal(result.tier, "Challenging");
   });
+
+  it("maps exact tier boundaries and applies heat, black-ice, fog, snow, and night penalties", () => {
+    assert.equal(getRideabilityTier(100), "Optimal");
+    assert.equal(getRideabilityTier(80), "Optimal");
+    assert.equal(getRideabilityTier(79), "Good");
+    assert.equal(getRideabilityTier(60), "Good");
+    assert.equal(getRideabilityTier(59), "Breezy/Damp");
+    assert.equal(getRideabilityTier(40), "Breezy/Damp");
+    assert.equal(getRideabilityTier(39), "Challenging");
+    assert.equal(getRideabilityTier(0), "Challenging");
+
+    const dayClear = computeRideabilityScore({ temperature: 20, precipitation: 0, windSpeed: 5, isDay: true });
+    const nightClear = computeRideabilityScore({ temperature: 20, precipitation: 0, windSpeed: 5, isDay: false });
+    assert.equal(dayClear.score - nightClear.score, 5);
+
+    const fog = computeRideabilityScore({ temperature: 20, precipitation: 0, windSpeed: 5, weatherCode: 45, isDay: true });
+    assert.equal(fog.score, 88);
+
+    const snow = computeRideabilityScore({ temperature: 1, precipitation: 0, windSpeed: 5, weatherCode: 71, isDay: true });
+    // Cold (11 * 2.2 = 24.2 + 8 black ice -> capped at 30? no, 24.2+8=32.2) + snow 30
+    assert.ok(snow.score < 45);
+
+    const extremeHeat = computeRideabilityScore({ temperature: 38, precipitation: 0, windSpeed: 5, isDay: true });
+    assert.equal(extremeHeat.score, 65); // capped heat penalty 35
+
+    const precipProbDry = computeRideabilityScore({
+      temperature: 20,
+      precipitation: 0,
+      precipitationProbability: 100,
+      windSpeed: 5,
+      isDay: true,
+    });
+    assert.equal(precipProbDry.score, 82); // -18 penalty
+
+    const precipProbWet = computeRideabilityScore({
+      temperature: 20,
+      precipitation: 0.4,
+      precipitationProbability: 100,
+      windSpeed: 5,
+      isDay: true,
+    });
+    assert.equal(precipProbWet.score, 88); // active rain >0.2 skips extra prob penalty, -12 only
+  });
 });
 
 describe("weatherEngine: Best 2-Hour Ride Window Today", () => {
@@ -127,10 +172,32 @@ describe("weatherEngine: Best 2-Hour Ride Window Today", () => {
 
   it("returns null for empty hourly array and handles single-hour array", () => {
     assert.equal(computeBestRideWindow([]), null);
+    assert.equal(computeBestRideWindow(null as unknown as HourlyForecastPoint[]), null);
     const single = computeBestRideWindow([makeHourlyPoint(15)]);
     assert.ok(single);
     assert.equal(single.startLabel, "15:00");
     assert.equal(single.endLabel, "17:00");
+  });
+
+  it("filters past hours relative to currentTimeIso and rolls over midnight cleanly", () => {
+    const hourly: HourlyForecastPoint[] = [
+      // Past morning window is optimal, but before currentTimeIso
+      makeHourlyPoint(8, { temperature: 20, precipitation: 0, precipitationProbability: 0, windGusts: 10 }),
+      makeHourlyPoint(9, { temperature: 20, precipitation: 0, precipitationProbability: 0, windGusts: 10 }),
+      makeHourlyPoint(22, { temperature: 16, precipitation: 0, precipitationProbability: 10, windGusts: 14, isDay: false }),
+      makeHourlyPoint(23, { temperature: 15, precipitation: 0, precipitationProbability: 10, windGusts: 14, isDay: false }),
+    ];
+    const best = computeBestRideWindow(hourly, "2026-07-28T22:15");
+    assert.ok(best);
+    assert.equal(best.startLabel, "22:00");
+    assert.equal(best.endLabel, "00:00");
+    assert.equal(best.endTime, "2026-07-29T00:00");
+
+    // Non-ISO time falls back gracefully without throwing
+    const nonIso = computeBestRideWindow([{ ...makeHourlyPoint(10), time: "noon" }]);
+    assert.ok(nonIso);
+    assert.equal(nonIso.startLabel, "noon");
+    assert.equal(nonIso.endLabel, "noon");
   });
 });
 
@@ -190,6 +257,42 @@ describe("weatherEngine: Actionable Cyclist Gear Tips", () => {
     );
     assert.equal(tips.length, 1);
     assert.match(tips[0], /Optimal Brussels cycling kit/i);
+  });
+
+  it("advises thermal gloves below 10C and inspects only the next 6 forecast hours", () => {
+    const baseCurrent = {
+      temperature: 6,
+      apparentTemperature: 4,
+      rain: 0,
+      precipitation: 0,
+      windSpeed: 8,
+      windGusts: 12,
+      cloudCover: 20,
+      weatherCode: 1,
+      isDay: true,
+    };
+    const farStormHourly = Array.from({ length: 8 }, (_, idx) =>
+      makeHourlyPoint(10 + idx, {
+        precipitationProbability: idx >= 6 ? 95 : 5,
+        windGusts: idx >= 6 ? 60 : 12,
+      })
+    );
+    const coldTips = computeCyclistGearTips(baseCurrent, farStormHourly);
+    assert.ok(coldTips.some((t) => /windproof gloves/i.test(t)));
+    assert.equal(coldTips.some((t) => /rain shell/i.test(t)), false);
+    assert.equal(coldTips.some((t) => /Canal crosswind/i.test(t)), false);
+
+    // Near-term (index 3) storm triggers rain shell & crosswind even when dry right now
+    const nearStormHourly = [
+      makeHourlyPoint(10),
+      makeHourlyPoint(11),
+      makeHourlyPoint(12),
+      makeHourlyPoint(13, { precipitationProbability: 50, windGusts: 45 }),
+    ];
+    const warmTips = computeCyclistGearTips({ ...baseCurrent, temperature: 16, cloudCover: 80 }, nearStormHourly);
+    assert.ok(warmTips.some((t) => /rain shell/i.test(t)));
+    assert.ok(warmTips.some((t) => /Canal crosswind/i.test(t)));
+    assert.ok(warmTips.some((t) => /bike lights/i.test(t)));
   });
 });
 
@@ -443,5 +546,90 @@ describe("weatherEngine: Open-Meteo Parsing, 10-min SWR Cache & Deterministic Fa
     const report = await getBrusselsWeather({ fetchFn: arrayFetch, forceRefresh: true });
     assert.equal(report.source, "fallback");
     assert.equal(getWeatherCacheStatus().warm, false);
+    assert.equal(getCachedWeatherSnapshot(), null);
+  });
+
+  it("covers all weather condition labels and handles missing raw payloads safely", () => {
+    const empty = parseOpenMeteoResponse(null);
+    assert.equal(empty.city, "Brussels, Belgium");
+    assert.equal(empty.hourly.length, 0);
+    assert.equal(empty.bestRideWindow, null);
+
+    const cases: Array<{ cur: Record<string, unknown>; expected: string }> = [
+      { cur: { weather_code: 95, temperature_2m: 20, rain: 2 }, expected: "Thunderstorm Warning" },
+      { cur: { weather_code: 71, temperature_2m: 0, rain: 0 }, expected: "Snow / Icy Tracks" },
+      { cur: { weather_code: 61, temperature_2m: 15, rain: 1.5 }, expected: "Rainy / Wet Tracks" },
+      { cur: { weather_code: 2, temperature_2m: 15, rain: 0, wind_gusts_10m: 50 }, expected: "Strong Crosswinds" },
+      { cur: { weather_code: 45, temperature_2m: 15, rain: 0, wind_gusts_10m: 10 }, expected: "Foggy / Low Visibility" },
+      { cur: { weather_code: 51, temperature_2m: 15, rain: 0.2, wind_gusts_10m: 10 }, expected: "Light Rain / Drizzle" },
+      { cur: { weather_code: 0, temperature_2m: 39, rain: 0, wind_gusts_10m: 10 }, expected: "Extreme Heatwave (>37°C)" },
+      { cur: { weather_code: 0, temperature_2m: 30, rain: 0, wind_gusts_10m: 10 }, expected: "Hot & Clear Sky" },
+      { cur: { weather_code: 3, temperature_2m: 5, rain: 0, wind_gusts_10m: 10, cloud_cover: 90 }, expected: "Chilly & Overcast" },
+      { cur: { weather_code: 1, temperature_2m: 5, rain: 0, wind_gusts_10m: 10, cloud_cover: 10 }, expected: "Chilly & Dry" },
+      { cur: { weather_code: 1, temperature_2m: 18, rain: 0, wind_gusts_10m: 36, cloud_cover: 20 }, expected: "Breezy" },
+      { cur: { weather_code: 2, temperature_2m: 18, rain: 0, wind_gusts_10m: 10, cloud_cover: 50 }, expected: "Partly Cloudy" },
+      { cur: { weather_code: 0, temperature_2m: 18, rain: 0, wind_gusts_10m: 10, cloud_cover: 10, is_day: 0 }, expected: "Clear Night" },
+      { cur: { weather_code: 0, temperature_2m: 18, rain: 0, wind_gusts_10m: 10, cloud_cover: 10, is_day: 1 }, expected: "Sunny & Clear" },
+    ];
+    for (const { cur, expected } of cases) {
+      assert.equal(parseOpenMeteoResponse({ current: cur }).condition, expected);
+    }
+
+    // Hourly forecast capped at 24 points
+    const times = Array.from({ length: 30 }, (_, i) => `2026-07-28T${String(i % 24).padStart(2, "0")}:00`);
+    const capped = parseOpenMeteoResponse({ current: { temperature_2m: 18 }, hourly: { time: times } });
+    assert.equal(capped.hourly.length, 24);
+  });
+
+  it("falls back to stale-cache on forceRefresh HTTP 500 and deduplicates concurrent SWR refreshes", async () => {
+    let clock = 1_700_000_000_000;
+    let fetchCalls = 0;
+    const okFetch = (async () => {
+      fetchCalls++;
+      return new Response(
+        JSON.stringify({ current: { temperature_2m: 19, weather_code: 1, is_day: 1 } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const first = await getBrusselsWeather({ fetchFn: okFetch, nowFn: () => clock });
+    assert.equal(first.source, "live");
+    assert.equal(getCachedWeatherSnapshot()?.temperature, 19);
+
+    // HTTP 500 on forceRefresh preserves warm cache as stale-cache rather than offline fallback
+    const http500Fetch = (async () => new Response("err", { status: 500 })) as typeof fetch;
+    const forced = await getBrusselsWeather({ fetchFn: http500Fetch, nowFn: () => clock, forceRefresh: true });
+    assert.equal(forced.source, "stale-cache");
+    assert.equal(forced.stale, true);
+    assert.equal(forced.temperature, 19);
+
+    // Cold-cache HTTP 500 returns fallback
+    resetWeatherCache();
+    const cold500 = await getBrusselsWeather({ fetchFn: http500Fetch, nowFn: () => clock });
+    assert.equal(cold500.source, "fallback");
+
+    // Populate cache, advance past TTL, fire two concurrent calls -> single background fetch
+    fetchCalls = 0;
+    let resolveDelayed!: (value: Response) => void;
+    const delayedFetch = (async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return new Response(JSON.stringify({ current: { temperature_2m: 21 } }), { status: 200 });
+      }
+      return await new Promise<Response>((resolve) => {
+        resolveDelayed = resolve;
+      });
+    }) as typeof fetch;
+
+    await getBrusselsWeather({ fetchFn: delayedFetch, nowFn: () => clock });
+    clock += WEATHER_CACHE_TTL_MS + 500;
+    const swr1 = await getBrusselsWeather({ fetchFn: delayedFetch, nowFn: () => clock });
+    const swr2 = await getBrusselsWeather({ fetchFn: delayedFetch, nowFn: () => clock });
+    assert.equal(swr1.source, "stale-cache");
+    assert.equal(swr2.source, "stale-cache");
+    assert.equal(fetchCalls, 2); // Deduplicated!
+    resolveDelayed(new Response(JSON.stringify({ current: { temperature_2m: 22 } }), { status: 200 }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(getCachedWeatherSnapshot()?.temperature, 22);
   });
 });
