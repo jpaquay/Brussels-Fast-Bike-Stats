@@ -24,27 +24,6 @@ const ai = new GoogleGenAI({
 export const app = express();
 app.disable("x-powered-by");
 app.use(compression({ threshold: 512 }));
-app.use(express.json({ limit: "32kb" }));
-
-// Catch malformed JSON / oversized payload errors early and return safe JSON (never HTML or stack traces)
-app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
-  if (res.headersSent) {
-    return next(err);
-  }
-  if (err && (err.type === "entity.parse.failed" || err instanceof SyntaxError)) {
-    return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
-  }
-  if (err && err.type === "entity.too.large") {
-    return res.status(413).json({ error: "Payload Too Large", message: "Request body exceeds 32KB limit." });
-  }
-  next(err);
-});
-
-function isUpstreamTimeoutError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = (err as { name?: unknown }).name;
-  return name === "TimeoutError" || name === "AbortError";
-}
 
 const SERVER_CSP_DIRECTIVES = [
   "default-src 'self'",
@@ -64,7 +43,8 @@ const SERVER_CSP_DIRECTIVES = [
   "upgrade-insecure-requests",
 ].join("; ");
 
-// Enforce strict HTTP method allow-list & BFF security headers (mandatory-secure-web-skills)
+// Enforce strict HTTP method allow-list & BFF security headers before body parsing
+// so 400/405/413/415 error responses always carry full security headers.
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "POST", "OPTIONS"]);
 app.use((req, res, next) => {
   res.removeHeader("X-Powered-By");
@@ -75,7 +55,10 @@ app.use((req, res, next) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
   res.setHeader("Content-Security-Policy", SERVER_CSP_DIRECTIVES);
-  if (process.env.NODE_ENV === "production" || req.secure || req.headers["x-forwarded-proto"] === "https") {
+  const forwardedProtoRaw = typeof req.headers["x-forwarded-proto"] === "string"
+    ? req.headers["x-forwarded-proto"].split(",")[0].trim().toLowerCase()
+    : "";
+  if (process.env.NODE_ENV === "production" || req.secure || forwardedProtoRaw === "https") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
   }
   if (!ALLOWED_HTTP_METHODS.has(req.method.toUpperCase())) {
@@ -84,6 +67,41 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+app.use(express.json({ limit: "32kb" }));
+
+// Catch malformed JSON / oversized / unsupported-encoding payload errors early and return safe JSON (never HTML or stack traces)
+app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  if (err && (err.type === "charset.unsupported" || err.type === "encoding.unsupported")) {
+    return res.status(415).json({ error: "Unsupported Media Type", message: "Unsupported request encoding or charset." });
+  }
+  if (err && (err.type === "entity.parse.failed" || err.type === "request.aborted" || err.type === "entity.verify.failed" || err instanceof SyntaxError)) {
+    return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
+  }
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Payload Too Large", message: "Request body exceeds 32KB limit." });
+  }
+  next(err);
+});
+
+function isUpstreamTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+
+function toSafeNonNegativeCount(value: unknown): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
 
 export const GEMINI_FLASH_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 export const GEMINI_LIVE_MODEL = process.env.GEMINI_LIVE_MODEL || "gemini-live-1";
@@ -98,7 +116,7 @@ const SUPPORTED_LANGS = new Set(["en", "fr", "nl"]);
 // 3. Untrusted Client Model Override Lock + Strict Prompt/Token Clamping
 // 4. 30-Minute In-Memory Prompt Deduplication Cache ($0 cost on repeated queries)
 // ============================================================================
-const MAX_DAILY_LLM_CALLS = Number(process.env.MAX_DAILY_LLM_CALLS) || 350;
+const MAX_DAILY_LLM_CALLS = parsePositiveIntEnv(process.env.MAX_DAILY_LLM_CALLS, 350);
 const MAX_IP_DAILY_LLM_CALLS = 30;
 const MAX_IP_DAILY_IMAGE_CALLS = 5;
 const MAX_IP_BURST_PER_MIN = 6;
@@ -186,7 +204,7 @@ const FASTLY_IPV4_CIDRS: Array<[number, number]> = [
 
 export function isTrustedFastlyProxyIp(rawIp: string): boolean {
   const normalized = rawIp.trim().toLowerCase().replace(/^::ffff:/, "");
-  if (normalized.startsWith("2a04:4e40:") || normalized.startsWith("2a04:4e42:")) {
+  if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(normalized)) {
     return true;
   }
   const parts = normalized.split(".");
@@ -212,7 +230,7 @@ export function getClientIp(req: express.Request | http.IncomingMessage): string
       return rightmost;
     }
   }
-  return req.socket.remoteAddress || "unknown";
+  return req.socket?.remoteAddress || "unknown";
 }
 
 const rateLimiterResetters: Array<() => void> = [];
@@ -229,13 +247,15 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
       setBoundedMap(hits, ip, { count: 1, resetAt: now + windowMs }, MAX_TRACKED_IPS, now);
       return next();
     }
-    entry.count++;
-    if (entry.count > maxRequests) {
+    if (entry.count >= maxRequests) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader("Retry-After", String(retryAfterSeconds));
       return res.status(429).json({
         error: "Too Many Requests",
         message: "Rate limit exceeded. Please wait a moment before sending another query."
       });
     }
+    entry.count++;
     next();
   };
 }
@@ -257,7 +277,7 @@ function getOrResetQuota(
 // Multi-tier Public Agent Pre-Guard (Bot UA filter + read-only quota check; quota is charged ONLY on cache miss)
 function publicAgentGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
   const now = Date.now();
-  const ua = ((req.headers["user-agent"] as string) || "").toLowerCase();
+  const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].toLowerCase() : "";
 
   if (!ua || BOT_UA_PATTERN.test(ua)) {
     return res.status(403).json({
@@ -271,7 +291,11 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
     globalDailyResetAt = now + 86_400_000;
   }
 
-  const isImageEndpoint = req.path === "/api/image" || req.originalUrl.startsWith("/api/image");
+  const normalizedOriginalPath = (req.originalUrl || "").split("?")[0].toLowerCase();
+  const isImageEndpoint =
+    (req.baseUrl || "").toLowerCase() === "/api/image" ||
+    normalizedOriginalPath === "/api/image" ||
+    normalizedOriginalPath.startsWith("/api/image/");
 
   if (globalDailyLlmCount >= MAX_DAILY_LLM_CALLS) {
     const msg =
@@ -378,10 +402,14 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   if (process.env.NODE_ENV !== "production" || process.env.DISABLE_HOST_CHECK) {
     return true;
   }
-  const forwardedHost = (req.headers["x-forwarded-host"] as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
-  const fhHost = (req.headers["x-fh-requested-host"] as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
-  const hostHeader = (req.headers.host as string || "").split(":")[0].toLowerCase();
-  const viaHeader = (req.headers.via as string || "").toLowerCase();
+  const forwardedHostRaw = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : "";
+  const fhHostRaw = typeof req.headers["x-fh-requested-host"] === "string" ? req.headers["x-fh-requested-host"] : "";
+  const hostRaw = typeof req.headers.host === "string" ? req.headers.host : "";
+  const viaRaw = typeof req.headers.via === "string" ? req.headers.via : "";
+  const forwardedHost = forwardedHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
+  const fhHost = fhHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
+  const hostHeader = hostRaw.split(":")[0].toLowerCase();
+  const viaHeader = viaRaw.toLowerCase();
   const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
 
   const requestHost = forwardedHost || fhHost || hostHeader;
@@ -687,9 +715,9 @@ export async function buildGracqSystemInstruction(rawLang?: unknown): Promise<st
     const entries = Object.entries(cachedBikeData.data as Record<string, any>)
       .map(([id, v]) => ({
         id,
-        day: Number(v?.day_cnt) || 0,
-        hour: Number(v?.hour_cnt) || 0,
-        year: Number(v?.year_cnt) || 0,
+        day: toSafeNonNegativeCount(v?.day_cnt),
+        hour: toSafeNonNegativeCount(v?.hour_cnt),
+        year: toSafeNonNegativeCount(v?.year_cnt),
       }))
       .sort((a, b) => b.day - a.day);
 
@@ -1210,16 +1238,16 @@ app.get("/api/healthz", (_req, res) => {
     caches: {
       bikeData: {
         warm: Boolean(cachedBikeData),
-        ageSeconds: cachedBikeData ? Math.round((now - lastFetchTime) / 1000) : null,
+        ageSeconds: cachedBikeData ? Math.max(0, Math.round((now - lastFetchTime) / 1000)) : null,
         stations: bikeStationsCount,
       },
       bikeDevices: {
         warm: Boolean(cachedDevices),
-        ageSeconds: cachedDevices ? Math.round((now - lastDevicesFetchTime) / 1000) : null,
+        ageSeconds: cachedDevices ? Math.max(0, Math.round((now - lastDevicesFetchTime) / 1000)) : null,
       },
       bikeHistory: {
         warm: Boolean(cachedHistory),
-        ageSeconds: cachedHistory ? Math.round((now - lastHistoryTime) / 1000) : null,
+        ageSeconds: cachedHistory ? Math.max(0, Math.round((now - lastHistoryTime) / 1000)) : null,
       },
       weather: getWeatherCacheStatus(now),
       promptDedupEntries: promptResponseCache.size,
@@ -1260,12 +1288,12 @@ app.get("/api/corridors", async (_req, res) => {
 
   const corridorRollups = BRUSSELS_CORRIDORS.map((corridor) => {
     const stations = corridor.counters.map((featureID) => {
-      const entry = effectiveData[featureID] || {};
+      const entry = isPlainObject(effectiveData[featureID]) ? effectiveData[featureID] : {};
       return {
         featureID,
-        dayCount: Number(entry.day_cnt) || 0,
-        hourCount: Number(entry.hour_cnt) || 0,
-        yearCount: Number(entry.year_cnt) || 0,
+        dayCount: toSafeNonNegativeCount(entry.day_cnt),
+        hourCount: toSafeNonNegativeCount(entry.hour_cnt),
+        yearCount: toSafeNonNegativeCount(entry.year_cnt),
         cntTime: typeof entry.cnt_time === "string" ? entry.cnt_time : null,
       };
     });
@@ -1352,11 +1380,6 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   const header = ["feature_id", "corridor", "road_name", "day_cnt", "hour_cnt", "year_cnt", "cnt_time", "source"];
   const rows: string[] = [header.join(",")];
 
-  const toSafeExportCount = (value: unknown): number => {
-    const num = Number(value);
-    return Number.isFinite(num) && num > 0 ? num : 0;
-  };
-
   const sortedIds = Object.keys(effectiveData).sort();
   for (const featureID of sortedIds) {
     const rawEntry = effectiveData[featureID];
@@ -1367,9 +1390,9 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
       sanitizeCsvCell(featureID),
       sanitizeCsvCell(corridor),
       sanitizeCsvCell(roadName),
-      sanitizeCsvCell(toSafeExportCount(entry.day_cnt)),
-      sanitizeCsvCell(toSafeExportCount(entry.hour_cnt)),
-      sanitizeCsvCell(toSafeExportCount(entry.year_cnt)),
+      sanitizeCsvCell(toSafeNonNegativeCount(entry.day_cnt)),
+      sanitizeCsvCell(toSafeNonNegativeCount(entry.hour_cnt)),
+      sanitizeCsvCell(toSafeNonNegativeCount(entry.year_cnt)),
       sanitizeCsvCell(typeof entry.cnt_time === "string" ? entry.cnt_time : ""),
       sanitizeCsvCell(source),
     ];
@@ -1503,6 +1526,8 @@ async function startStandaloneServer() {
       setHeaders: (res, filePath) => {
         const base = path.basename(filePath);
         if (base === "sw.js") {
+          res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        } else if (base === "index.html") {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
         } else if (base === "manifest.webmanifest") {
           res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");

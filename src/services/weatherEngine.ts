@@ -88,6 +88,12 @@ export const BRUSSELS_LAT = 50.8503;
 export const BRUSSELS_LNG = 4.3517;
 export const WEATHER_CACHE_TTL_MS = 10 * 60_000; // 10-minute SWR cache
 export const WEATHER_FETCH_TIMEOUT_MS = 8_000;
+const TEMP_MIN_C = -45;
+const TEMP_MAX_C = 55;
+const WIND_MAX_KMH = 250;
+const PRECIP_MAX_MM = 250;
+const WMO_CODE_MIN = 0;
+const WMO_CODE_MAX = 99;
 
 export const OPEN_METEO_BRUSSELS_URL =
   `https://api.open-meteo.com/v1/forecast?latitude=${BRUSSELS_LAT}&longitude=${BRUSSELS_LNG}` +
@@ -128,6 +134,18 @@ function toFiniteNumber(value: unknown, fallback: number): number {
   return fallback;
 }
 
+function normalizeWeatherCode(value: unknown, fallback: number): number {
+  const n = Math.round(toFiniteNumber(value, fallback));
+  if (!Number.isFinite(n) || n < WMO_CODE_MIN || n > WMO_CODE_MAX) {
+    return fallback;
+  }
+  return n;
+}
+
+function arrayAt(value: unknown, index: number): unknown {
+  return Array.isArray(value) ? value[index] : undefined;
+}
+
 /**
  * Map a 0-100 Rideability Score to its rating tier.
  */
@@ -150,12 +168,12 @@ export function computeRideabilityScore(input: RideabilityInput): {
   const safeInput: Partial<RideabilityInput> =
     input && typeof input === "object" ? input : {};
 
-  const temp = toFiniteNumber(safeInput.temperature, 18);
-  const precip = Math.max(0, toFiniteNumber(safeInput.precipitation, 0));
+  const temp = clamp(toFiniteNumber(safeInput.temperature, 18), TEMP_MIN_C, TEMP_MAX_C);
+  const precip = clamp(toFiniteNumber(safeInput.precipitation, 0), 0, PRECIP_MAX_MM);
   const precipProb = clamp(toFiniteNumber(safeInput.precipitationProbability, 0), 0, 100);
-  const wind = Math.max(0, toFiniteNumber(safeInput.windSpeed, 0));
-  const gusts = Math.max(wind, toFiniteNumber(safeInput.windGusts, wind));
-  const code = Math.round(toFiniteNumber(safeInput.weatherCode, 0));
+  const wind = clamp(toFiniteNumber(safeInput.windSpeed, 0), 0, WIND_MAX_KMH);
+  const gusts = clamp(Math.max(wind, toFiniteNumber(safeInput.windGusts, wind)), wind, WIND_MAX_KMH);
+  const code = normalizeWeatherCode(safeInput.weatherCode, 0);
   const isDay = typeof safeInput.isDay === "boolean" ? safeInput.isDay : true;
 
   // Temperature comfort curve (ideal: 12°C - 24°C)
@@ -319,10 +337,11 @@ export function computeBestRideWindow(
   }
 
   let pool = sanitizedHourly;
-  if (typeof currentTimeIso === "string" && currentTimeIso.length >= 13) {
-    const cutoffHour = toBrusselsHourKey(currentTimeIso);
+  const trimmedCurrentTime = typeof currentTimeIso === "string" ? currentTimeIso.trim() : "";
+  if (trimmedCurrentTime.length >= 13) {
+    const cutoffHour = toBrusselsHourKey(trimmedCurrentTime);
     const upcoming = sanitizedHourly.filter(
-      (h) => typeof h.time === "string" && h.time.length >= 13 && toBrusselsHourKey(h.time) >= cutoffHour
+      (h) => typeof h.time === "string" && h.time.trim().length >= 13 && toBrusselsHourKey(h.time.trim()) >= cutoffHour
     );
     if (upcoming.length >= 2) {
       pool = upcoming;
@@ -333,7 +352,7 @@ export function computeBestRideWindow(
 
   if (pool.length === 1) {
     const h = pool[0];
-    const hTime = typeof h.time === "string" ? h.time : "";
+    const hTime = typeof h.time === "string" ? h.time.trim() : "";
     const hScore = Math.round(clamp(toFiniteNumber(h.rideabilityScore, 0), 0, 100));
     const hTier = getRideabilityTier(hScore);
     const end = addHoursToIsoLabel(hTime, 2);
@@ -344,9 +363,9 @@ export function computeBestRideWindow(
       endLabel: end.label,
       score: hScore,
       tier: hTier,
-      avgTemperature: round1(toFiniteNumber(h.temperature, 18)),
+      avgTemperature: round1(clamp(toFiniteNumber(h.temperature, 18), TEMP_MIN_C, TEMP_MAX_C)),
       maxPrecipitationProbability: Math.round(clamp(toFiniteNumber(h.precipitationProbability, 0), 0, 100)),
-      maxWindGusts: round1(Math.max(0, toFiniteNumber(h.windGusts, 0))),
+      maxWindGusts: round1(clamp(toFiniteNumber(h.windGusts, 0), 0, WIND_MAX_KMH)),
       summary: `${extractHourLabel(hTime)}–${end.label} (${hTier}, ${hScore}/100)`,
     };
   }
@@ -365,12 +384,12 @@ export function computeBestRideWindow(
       clamp(toFiniteNumber(b.precipitationProbability, 0), 0, 100)
     );
     const maxPrecip = Math.max(
-      Math.max(0, toFiniteNumber(a.precipitation, 0)),
-      Math.max(0, toFiniteNumber(b.precipitation, 0))
+      clamp(toFiniteNumber(a.precipitation, 0), 0, PRECIP_MAX_MM),
+      clamp(toFiniteNumber(b.precipitation, 0), 0, PRECIP_MAX_MM)
     );
     const maxGusts = Math.max(
-      Math.max(0, toFiniteNumber(a.windGusts, 0)),
-      Math.max(0, toFiniteNumber(b.windGusts, 0))
+      clamp(toFiniteNumber(a.windGusts, 0), 0, WIND_MAX_KMH),
+      clamp(toFiniteNumber(b.windGusts, 0), 0, WIND_MAX_KMH)
     );
     const daylightBonus = (a.isDay ? 2 : 0) + (b.isDay ? 2 : 0);
 
@@ -400,11 +419,15 @@ export function computeBestRideWindow(
     )
   );
   const tier = getRideabilityTier(avgScore);
-  const firstTime = typeof first.time === "string" ? first.time : "";
-  const secondTime = typeof second.time === "string" ? second.time : "";
+  const firstTime = typeof first.time === "string" ? first.time.trim() : "";
+  const secondTime = typeof second.time === "string" ? second.time.trim() : "";
   const startLabel = extractHourLabel(firstTime);
   const end = addHoursToIsoLabel(secondTime, 1);
-  const avgTemperature = round1((toFiniteNumber(first.temperature, 18) + toFiniteNumber(second.temperature, 18)) / 2);
+  const avgTemperature = round1(
+    (clamp(toFiniteNumber(first.temperature, 18), TEMP_MIN_C, TEMP_MAX_C) +
+      clamp(toFiniteNumber(second.temperature, 18), TEMP_MIN_C, TEMP_MAX_C)) /
+      2
+  );
   const maxPrecipitationProbability = Math.round(
     Math.max(
       clamp(toFiniteNumber(first.precipitationProbability, 0), 0, 100),
@@ -413,8 +436,8 @@ export function computeBestRideWindow(
   );
   const maxWindGusts = round1(
     Math.max(
-      Math.max(0, toFiniteNumber(first.windGusts, 0)),
-      Math.max(0, toFiniteNumber(second.windGusts, 0))
+      clamp(toFiniteNumber(first.windGusts, 0), 0, WIND_MAX_KMH),
+      clamp(toFiniteNumber(second.windGusts, 0), 0, WIND_MAX_KMH)
     )
   );
 
@@ -451,14 +474,14 @@ export function computeCyclistGearTips(
 ): string[] {
   const tips: string[] = [];
   const safeCur = current && typeof current === "object" ? current : ({} as Partial<typeof current>);
-  const curTemp = toFiniteNumber(safeCur.temperature, 18);
-  const curApparentTemp = toFiniteNumber(safeCur.apparentTemperature, curTemp);
-  const curRain = Math.max(0, toFiniteNumber(safeCur.rain, 0));
-  const curPrecip = Math.max(curRain, toFiniteNumber(safeCur.precipitation, 0));
-  const curWindSpeed = Math.max(0, toFiniteNumber(safeCur.windSpeed, 0));
-  const curWindGusts = Math.max(curWindSpeed, toFiniteNumber(safeCur.windGusts, curWindSpeed));
+  const curTemp = clamp(toFiniteNumber(safeCur.temperature, 18), TEMP_MIN_C, TEMP_MAX_C);
+  const curApparentTemp = clamp(toFiniteNumber(safeCur.apparentTemperature, curTemp), TEMP_MIN_C, TEMP_MAX_C);
+  const curRain = clamp(toFiniteNumber(safeCur.rain, 0), 0, PRECIP_MAX_MM);
+  const curPrecip = clamp(Math.max(curRain, toFiniteNumber(safeCur.precipitation, 0)), curRain, PRECIP_MAX_MM);
+  const curWindSpeed = clamp(toFiniteNumber(safeCur.windSpeed, 0), 0, WIND_MAX_KMH);
+  const curWindGusts = clamp(Math.max(curWindSpeed, toFiniteNumber(safeCur.windGusts, curWindSpeed)), curWindSpeed, WIND_MAX_KMH);
   const curCloudCover = clamp(toFiniteNumber(safeCur.cloudCover, 0), 0, 100);
-  const curWeatherCode = Math.round(toFiniteNumber(safeCur.weatherCode, 0));
+  const curWeatherCode = normalizeWeatherCode(safeCur.weatherCode, 0);
   const curIsDay = typeof safeCur.isDay === "boolean" ? safeCur.isDay : true;
 
   const next6h = Array.isArray(hourly)
@@ -469,7 +492,7 @@ export function computeCyclistGearTips(
     0
   );
   const maxNext6hGusts = next6h.reduce(
-    (max, h) => Math.max(max, Math.max(0, toFiniteNumber(h.windGusts, 0))),
+    (max, h) => Math.max(max, clamp(toFiniteNumber(h.windGusts, 0), 0, WIND_MAX_KMH)),
     curWindGusts
   );
 
@@ -593,15 +616,19 @@ export function parseOpenMeteoResponse(
     raw?.current && typeof raw.current === "object" && !Array.isArray(raw.current)
       ? raw.current
       : {};
-  const temp = round1(toFiniteNumber(cur.temperature_2m, 18.5));
-  const apparentTemperature = round1(toFiniteNumber(cur.apparent_temperature, temp));
+  const temp = round1(clamp(toFiniteNumber(cur.temperature_2m, 18.5), TEMP_MIN_C, TEMP_MAX_C));
+  const apparentTemperature = round1(clamp(toFiniteNumber(cur.apparent_temperature, temp), TEMP_MIN_C, TEMP_MAX_C));
   const humidity = Math.round(clamp(toFiniteNumber(cur.relative_humidity_2m, 55), 0, 100));
-  const windSpeed = round1(Math.max(0, toFiniteNumber(cur.wind_speed_10m, 11.0)));
-  const windGusts = round1(Math.max(windSpeed, toFiniteNumber(cur.wind_gusts_10m, windSpeed * 1.35)));
-  const rain = round1(Math.max(0, toFiniteNumber(cur.rain, 0.0)));
-  const precipitation = round1(Math.max(rain, toFiniteNumber(cur.precipitation, rain)));
+  const windSpeed = round1(clamp(toFiniteNumber(cur.wind_speed_10m, 11.0), 0, WIND_MAX_KMH));
+  const windGusts = round1(
+    clamp(Math.max(windSpeed, toFiniteNumber(cur.wind_gusts_10m, windSpeed * 1.35)), windSpeed, WIND_MAX_KMH)
+  );
+  const rain = round1(clamp(toFiniteNumber(cur.rain, 0.0), 0, PRECIP_MAX_MM));
+  const precipitation = round1(
+    clamp(Math.max(rain, toFiniteNumber(cur.precipitation, rain)), rain, PRECIP_MAX_MM)
+  );
   const cloudCover = Math.round(clamp(toFiniteNumber(cur.cloud_cover, 25), 0, 100));
-  const weatherCode = Math.round(toFiniteNumber(cur.weather_code, 1));
+  const weatherCode = normalizeWeatherCode(cur.weather_code, 1);
   const isDay =
     cur.is_day === undefined || cur.is_day === null
       ? true
@@ -611,21 +638,25 @@ export function parseOpenMeteoResponse(
     raw?.hourly && typeof raw.hourly === "object" && !Array.isArray(raw.hourly)
       ? raw.hourly
       : {};
-  const times: string[] = Array.isArray(hourlyRaw.time)
-    ? hourlyRaw.time.slice(0, 24).filter((t: unknown): t is string => typeof t === "string" && t.length > 0)
-    : [];
-  const hourly: HourlyForecastPoint[] = times.map((time, idx) => {
-    const hTemp = round1(toFiniteNumber(hourlyRaw.temperature_2m?.[idx], temp));
+  const rawTimes: unknown[] = Array.isArray(hourlyRaw.time) ? hourlyRaw.time.slice(0, 24) : [];
+  const hourly: HourlyForecastPoint[] = [];
+  for (let idx = 0; idx < rawTimes.length; idx++) {
+    const rawTime = rawTimes[idx];
+    if (typeof rawTime !== "string") continue;
+    const time = rawTime.trim();
+    if (!time) continue;
+
+    const hTemp = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.temperature_2m, idx), temp), TEMP_MIN_C, TEMP_MAX_C));
     const hPrecipProb = Math.round(
-      clamp(toFiniteNumber(hourlyRaw.precipitation_probability?.[idx], 10), 0, 100)
+      clamp(toFiniteNumber(arrayAt(hourlyRaw.precipitation_probability, idx), 10), 0, 100)
     );
-    const hPrecip = round1(Math.max(0, toFiniteNumber(hourlyRaw.precipitation?.[idx], 0)));
-    const hWind = round1(Math.max(0, toFiniteNumber(hourlyRaw.wind_speed_10m?.[idx], windSpeed)));
+    const hPrecip = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.precipitation, idx), 0), 0, PRECIP_MAX_MM));
+    const hWind = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.wind_speed_10m, idx), windSpeed), 0, WIND_MAX_KMH));
     const hGusts = round1(
-      Math.max(hWind, toFiniteNumber(hourlyRaw.wind_gusts_10m?.[idx], hWind * 1.35))
+      clamp(Math.max(hWind, toFiniteNumber(arrayAt(hourlyRaw.wind_gusts_10m, idx), hWind * 1.35)), hWind, WIND_MAX_KMH)
     );
-    const hCode = Math.round(toFiniteNumber(hourlyRaw.weather_code?.[idx], weatherCode));
-    const hIsDayRaw = hourlyRaw.is_day?.[idx];
+    const hCode = normalizeWeatherCode(arrayAt(hourlyRaw.weather_code, idx), weatherCode);
+    const hIsDayRaw = arrayAt(hourlyRaw.is_day, idx);
     const hIsDay =
       hIsDayRaw === undefined || hIsDayRaw === null
         ? isDay
@@ -641,7 +672,7 @@ export function parseOpenMeteoResponse(
       isDay: hIsDay,
     });
 
-    return {
+    hourly.push({
       time,
       temperature: hTemp,
       precipitationProbability: hPrecipProb,
@@ -652,8 +683,8 @@ export function parseOpenMeteoResponse(
       isDay: hIsDay,
       rideabilityScore: score,
       rideabilityTier: tier,
-    };
-  });
+    });
+  }
 
   const currentPrecipProb = hourly[0]?.precipitationProbability ?? (precipitation > 0 ? 80 : 10);
   const { score: rideabilityScore, tier: rideabilityTier } = computeRideabilityScore({
@@ -674,7 +705,8 @@ export function parseOpenMeteoResponse(
     cloudCover,
     isDay
   );
-  const updatedAt = typeof cur.time === "string" && cur.time ? cur.time : new Date().toISOString();
+  const trimmedTime = typeof cur.time === "string" ? cur.time.trim() : "";
+  const updatedAt = trimmedTime ? trimmedTime : new Date().toISOString();
   const bestRideWindow = computeBestRideWindow(hourly, updatedAt);
   const gearTips = computeCyclistGearTips(
     {

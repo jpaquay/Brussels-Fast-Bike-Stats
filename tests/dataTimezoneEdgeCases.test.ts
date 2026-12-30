@@ -707,10 +707,10 @@ describe('Empty & malformed station payloads and aggregation edge cases', () => 
       hourly: {
         time: ['', null, '2026-09-15T10:00', 42, '2026-09-15T11:00'],
         temperature_2m: [null, 'warm', Number.NaN], // shorter & malformed
-        precipitation_probability: [150, -20],
-        wind_speed_10m: [20, 5],
-        wind_gusts_10m: [10], // below sustained wind -> clamped
-        is_day: [0],
+        precipitation_probability: [null, null, 150, null, -20],
+        wind_speed_10m: [null, null, 20, null, 5],
+        wind_gusts_10m: [null, null, 10], // below sustained wind -> clamped
+        is_day: [null, null, 0],
       },
     });
     assert.equal(sparse.isDay, false);
