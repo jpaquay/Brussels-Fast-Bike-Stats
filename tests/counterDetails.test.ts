@@ -997,6 +997,7 @@ describe('CounterDetails — interactive states, fetch parsing, keyboard nav & a
           const drawerEl = makeDrawerDom(mockDoc);
           const props = makeProps();
           harness.mount(props, drawerEl);
+          await new Promise((r) => setTimeout(r, 300));
           await flushMicrotasks();
           const tree = harness.mount(props, drawerEl);
           assert.equal(logged.length, 1);

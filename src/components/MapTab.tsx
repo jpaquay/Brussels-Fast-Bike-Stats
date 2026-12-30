@@ -20,6 +20,7 @@ import {
   CORRIDOR_MAP
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
+import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import {
   StationDuelModal,
   parseCompareQueryParam,
@@ -277,6 +278,7 @@ export function MapTab({
   const tileErrorCountRef = useRef<number>(0);
   const hasAutoSwitchedRef = useRef<boolean>(false);
   const prevSearchActiveRef = useRef<boolean>(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live telemetry state (when parent does not pass liveData)
   const [fetchedLiveData, setFetchedLiveData] = useState<LiveCounterMap>({});
@@ -301,14 +303,15 @@ export function MapTab({
   useEffect(() => {
     if (liveDataProp && Object.keys(liveDataProp).length > 0) return;
     const controller = new AbortController();
-    fetch('/api/bike-data', { signal: controller.signal })
+    fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
-        if (payload && typeof payload === 'object') {
+        if (!controller.signal.aborted && payload && typeof payload === 'object') {
           setFetchedLiveData(payload.data ?? payload);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isAbortError(err)) return;
         // Canonical station baselines used automatically as offline fallback
       });
     return () => controller.abort();
@@ -418,6 +421,18 @@ export function MapTab({
         filter_value: isActive ? 'active' : 'cleared'
       });
     }
+  };
+
+  const handleResetFilters = () => {
+    setSelectedCorridor('all');
+    setSelectedCommune('all');
+    setSearchQuery('');
+    prevSearchActiveRef.current = false;
+    trackEvent('map_filter_change', {
+      filter_type: 'reset',
+      filter_value: 'cleared'
+    });
+    searchInputRef.current?.focus();
   };
 
   const getTileUrl = () => {
@@ -695,6 +710,7 @@ export function MapTab({
               className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 pointer-events-none"
             />
             <input
+              ref={searchInputRef}
               type="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
@@ -709,7 +725,10 @@ export function MapTab({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => handleSearchChange('')}
+                onClick={() => {
+                  handleSearchChange('');
+                  searchInputRef.current?.focus();
+                }}
                 aria-label={t('mapClearSearchAria')}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
@@ -739,16 +758,7 @@ export function MapTab({
           {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => {
-                setSelectedCorridor('all');
-                setSelectedCommune('all');
-                setSearchQuery('');
-                prevSearchActiveRef.current = false;
-                trackEvent('map_filter_change', {
-                  filter_type: 'reset',
-                  filter_value: 'cleared'
-                });
-              }}
+              onClick={handleResetFilters}
               className="px-2.5 py-1.5 min-h-[32px] rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
               {t('mapResetFilters')}
@@ -914,7 +924,7 @@ export function MapTab({
               className="px-2 py-0.5 rounded-lg text-[11px] font-bold hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 flex items-center gap-1"
             >
               {t('mapDismissNotice')}
-              <X size={12} />
+              <X size={12} aria-hidden="true" />
             </button>
           </motion.div>
         )}
@@ -1121,6 +1131,26 @@ export function MapTab({
             );
           })}
         </MapContainer>
+        {filteredStations.length === 0 && (
+          <div
+            data-testid="map-empty-overlay"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center p-4"
+          >
+            <div
+              className={`max-w-sm rounded-2xl border px-4 py-3 text-center shadow-lg backdrop-blur-sm ${
+                isDark
+                  ? 'bg-slate-900/90 border-white/15 text-slate-100'
+                  : 'bg-white/95 border-slate-200 text-slate-900'
+              }`}
+            >
+              <p className="text-sm font-black">{t('mapEmptyTitle')}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                {t('mapEmptyDesc')}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Flow Intensity & Surge Halo Legend */}
@@ -1153,39 +1183,68 @@ export function MapTab({
         aria-label={t('mapAccessibleStationsAria')}
         className="mt-3 pt-3 border-t border-slate-500/15 outline-none"
       >
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {filteredStations.map((station) => {
-            const telemetry = stationTelemetry.byId[station.id];
-            const isSelected = selectedCounterId === station.id;
-            return (
-              <button
-                key={station.id}
-                type="button"
-                onClick={() => {
-                  trackEvent('station_open', {
-                    station_id: station.id,
-                    corridor_id: station.corridor,
-                    source_surface: 'map_quick_list'
-                  });
-                  onSelectCounter?.(station.id, station);
-                }}
-                className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums ${
-                  isSelected
-                    ? 'bg-emerald-700 text-white border-emerald-700'
-                    : isDark
-                      ? 'bg-white/5 border-white/10 text-slate-200 hover:border-emerald-400'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-600'
-                }`}
-              >
-                <span className="font-mono">{station.id}</span> · {formatCompactCount(telemetry.metricValue)}
-                <span className="sr-only">
-                  {' '}
-                  — {station.street}, {localizeCommune(station.commune)} ({formatNumber(telemetry.metricValue)} {t('bikesUnit')}) — {t('mapStationQuickJump')}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {filteredStations.length === 0 ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+              isDark
+                ? 'bg-white/[0.03] border-white/10 text-slate-200'
+                : 'bg-slate-50 border-slate-200 text-slate-800'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Search size={16} className="text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="text-xs font-bold">{t('mapEmptyTitle')}</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {t('mapEmptyDesc')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-3 py-1.5 min-h-[28px] rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer"
+            >
+              {t('mapResetFilters')}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {filteredStations.map((station) => {
+              const telemetry = stationTelemetry.byId[station.id];
+              const isSelected = selectedCounterId === station.id;
+              return (
+                <button
+                  key={station.id}
+                  type="button"
+                  onClick={() => {
+                    trackEvent('station_open', {
+                      station_id: station.id,
+                      corridor_id: station.corridor,
+                      source_surface: 'map_quick_list'
+                    });
+                    onSelectCounter?.(station.id, station);
+                  }}
+                  className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums ${
+                    isSelected
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : isDark
+                        ? 'bg-white/5 border-white/10 text-slate-200 hover:border-emerald-400'
+                        : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-600'
+                  }`}
+                >
+                  <span className="font-mono">{station.id}</span> · {formatCompactCount(telemetry.metricValue)}
+                  <span className="sr-only">
+                    {' '}
+                    — {station.street}, {localizeCommune(station.commune)} ({formatNumber(telemetry.metricValue)} {t('bikesUnit')}) — {t('mapStationQuickJump')}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Head-to-Head Station Duel Modal */}

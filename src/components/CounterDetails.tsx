@@ -26,6 +26,7 @@ import {
   getStationById
 } from '../data/stations';
 import { escapeCsvField } from '../services/corridorIntelligence';
+import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { StationDuelModal } from './StationDuelModal';
 import { useI18n } from '../i18n/useI18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -161,10 +162,12 @@ export function CounterDetails({
     const fetchHistoryData = async () => {
       setIsLoading(true);
       try {
-        const res = await fetch(
+        const res = await fetchWithRetry(
           `/api/bike-history-query?featureID=${encodeURIComponent(counterId)}&startDate=${startDate}&endDate=${endDate}`,
-          { signal: controller.signal }
+          { signal: controller.signal },
+          { retries: 1 }
         );
+        if (res.ok === false) return;
         const raw = await res.json();
 
         const rawDataObj = raw?.data || raw?.history || raw;
@@ -240,7 +243,7 @@ export function CounterDetails({
           });
         }
       } catch (err: unknown) {
-        if ((err as { name?: string })?.name !== 'AbortError') {
+        if (!isAbortError(err)) {
           console.error('Failed to load counter history', err);
         }
       } finally {
