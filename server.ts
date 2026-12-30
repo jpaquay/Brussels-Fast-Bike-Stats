@@ -486,9 +486,15 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
 
     const cacheKey = targetUrl.toString();
     const now = Date.now();
+    const cacheControlHeader =
+      reqType === "live"
+        ? "public, max-age=5, s-maxage=10, stale-while-revalidate=30"
+        : "public, max-age=60, s-maxage=300, stale-while-revalidate=600";
     const cached = mobilityProxyCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
       res.setHeader("Content-Type", cached.contentType);
+      res.setHeader("X-Data-Source", "cache");
+      res.setHeader("Cache-Control", cacheControlHeader);
       if (outputFormat === "csv") {
         res.setHeader("Content-Disposition", 'attachment; filename="brussels-counts.csv"');
       }
@@ -511,14 +517,21 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       const contentType = "text/csv; charset=utf-8";
       setBoundedMap(mobilityProxyCache, cacheKey, { contentType, body: safeCsv, expiresAt: now + (reqType === "live" ? 10_000 : 300_000) }, MAX_CACHE_ENTRIES, now);
       res.setHeader("Content-Type", contentType);
+      res.setHeader("X-Data-Source", "live");
+      res.setHeader("Cache-Control", cacheControlHeader);
       res.setHeader("Content-Disposition", 'attachment; filename="brussels-counts.csv"');
       return res.send(safeCsv);
     }
     const data = await fetchRes.json();
+    if (!isPlainObject(data)) {
+      return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
+    }
     const serialized = JSON.stringify(data);
     const contentType = "application/json; charset=utf-8";
     setBoundedMap(mobilityProxyCache, cacheKey, { contentType, body: serialized, expiresAt: now + (reqType === "live" ? 10_000 : 300_000) }, MAX_CACHE_ENTRIES, now);
     res.setHeader("Content-Type", contentType);
+    res.setHeader("X-Data-Source", "live");
+    res.setHeader("Cache-Control", cacheControlHeader);
     res.send(serialized);
   } catch (e: any) {
     console.error("Brussels Mobility proxy error:", e);
@@ -549,6 +562,7 @@ app.get("/api-docs/swagger-init.js", (_req, res) => {
 
 app.get("/api-docs/openapi.json", (_req, res) => {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
   res.json(openApiSpec);
 });
 
@@ -944,11 +958,17 @@ app.post("/api/stats-analysis", async (req, res) => {
   }
 });
 
-// Cached API request for Bike API Live Data (with Stale-Cache Fallback on upstream failure)
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+// Cached API request for Bike API Live Data (with Single-Flight Coalescing & Stale-Cache Fallback)
 let cachedBikeData: any = null;
 let lastFetchTime = 0;
+let inFlightBikeDataFetch: Promise<Record<string, any>> | null = null;
 const BIKE_DATA_TTL_MS = 10_000;
 const BIKE_DEVICES_TTL_MS = 3_600_000;
+const BIKE_HISTORY_TTL_MS = 3_600_000;
 
 async function fetchOrServeBikeData(): Promise<{
   payload: any;
@@ -961,23 +981,33 @@ async function fetchOrServeBikeData(): Promise<{
   }
 
   try {
-    const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=live", {
-      headers: { "Accept-Encoding": "identity" },
-      signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
-    });
-    if (!fetchRes.ok) {
-      throw new Error(`Upstream HTTP ${fetchRes.status}`);
+    if (!inFlightBikeDataFetch) {
+      inFlightBikeDataFetch = (async () => {
+        const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=live", {
+          headers: { "Accept-Encoding": "identity" },
+          signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
+        });
+        if (!fetchRes.ok) {
+          throw new Error(`Upstream HTTP ${fetchRes.status}`);
+        }
+        const data = await fetchRes.json();
+        if (!isPlainObject(data)) {
+          throw new Error("Upstream returned non-object bike data payload");
+        }
+        cachedBikeData = data;
+        lastFetchTime = Date.now();
+
+        // Persist daily snapshot at most once per calendar day (FinOps: max 30 GCS writes/month)
+        if (isPlainObject(data.data)) {
+          persistDailySnapshotIfNeeded(data.data).catch(() => {});
+        }
+        return data;
+      })().finally(() => {
+        inFlightBikeDataFetch = null;
+      });
     }
-    const data = await fetchRes.json();
 
-    cachedBikeData = data;
-    lastFetchTime = now;
-
-    // Persist daily snapshot at most once per calendar day (FinOps: max 30 GCS writes/month)
-    if (data?.data) {
-      persistDailySnapshotIfNeeded(data.data).catch(() => {});
-    }
-
+    const data = await inFlightBikeDataFetch;
     return { payload: data, source: "live", stale: false };
   } catch (err) {
     if (cachedBikeData) {
@@ -1025,6 +1055,9 @@ app.get("/api/bike-devices", async (req, res) => {
       throw new Error(`Upstream HTTP ${fetchRes.status}`);
     }
     const data = await fetchRes.json();
+    if (!isPlainObject(data)) {
+      throw new Error("Upstream returned non-object devices payload");
+    }
     cachedDevices = data;
     lastDevicesFetchTime = now;
     res.setHeader("X-Data-Source", "live");
@@ -1050,8 +1083,9 @@ let lastHistoryTime = 0;
 app.get("/api/bike-history", async (req, res) => {
   try {
     const now = Date.now();
-    if (cachedHistory && now - lastHistoryTime < 3600000) {
+    if (cachedHistory && now - lastHistoryTime < BIKE_HISTORY_TTL_MS) {
       res.setHeader("X-Data-Source", "cache");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
       return res.json(cachedHistory);
     }
     const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=history", {
@@ -1062,14 +1096,19 @@ app.get("/api/bike-history", async (req, res) => {
       throw new Error(`Upstream HTTP ${fetchRes.status}`);
     }
     const data = await fetchRes.json();
+    if (!isPlainObject(data)) {
+      throw new Error("Upstream returned non-object history payload");
+    }
     cachedHistory = data;
     lastHistoryTime = now;
     res.setHeader("X-Data-Source", "live");
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
     res.json(data);
   } catch (e: any) {
     console.error("Bike history fetch error:", e);
-    if (cachedHistory && typeof cachedHistory === "object" && !Array.isArray(cachedHistory)) {
+    if (isPlainObject(cachedHistory)) {
       res.setHeader("X-Data-Source", "stale-cache");
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedHistory, stale: true });
     }
     if (isUpstreamTimeoutError(e)) {
@@ -1083,8 +1122,9 @@ app.get("/api/bike-history", async (req, res) => {
 // Anchored strictly to live sensor year_cnt + daily GCS snapshots with CDN Edge Caching
 app.get("/api/aggregated-stats", async (req, res) => {
   try {
-    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
     const stats = await getAggregatedStats(cachedBikeData?.data || null);
+    res.setHeader("X-Data-Source", stats.source);
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
     res.json(stats);
   } catch (e: any) {
     console.error("Aggregated stats error:", e);
@@ -1116,8 +1156,9 @@ app.get("/api/bike-history-query", async (req, res) => {
       req.query.endDate as string | undefined
     );
 
-    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=1800, stale-while-revalidate=43200");
     const data = await getHistoricalCounts(featureID, startDate, endDate);
+    res.setHeader("X-Data-Source", data.source);
+    res.setHeader("Cache-Control", "public, max-age=300, s-maxage=1800, stale-while-revalidate=43200");
     res.json(data);
   } catch (e: any) {
     console.error("Bike history query error:", e);
@@ -1339,6 +1380,7 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
 export function resetServerStateForTesting(): void {
   cachedBikeData = null;
   lastFetchTime = 0;
+  inFlightBikeDataFetch = null;
   cachedDevices = null;
   lastDevicesFetchTime = 0;
   cachedHistory = null;
