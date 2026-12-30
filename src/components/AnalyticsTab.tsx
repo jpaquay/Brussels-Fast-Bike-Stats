@@ -661,13 +661,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     bestDayDate: string;
     total30d: number;
     loading: boolean;
+    error: boolean;
   }>({
     avg30d: 4860,
     bestDayCount: 6410,
     bestDayDate: '2026-09-08',
     total30d: 145800,
-    loading: false
+    loading: false,
+    error: false
   });
+  const [backfillRetrySeq, setBackfillRetrySeq] = useState<number>(0);
 
   const lastTrackedTempRef = useRef<number>(21);
   const csvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -783,16 +786,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
     const stationMeta = getStationById(selectedIsolatedCounter);
     const baselineDay = toNonNegativeFinite(stationMeta?.peakDayBikes, 0);
-    const resetBackfillToBaseline = () => {
+    const resetBackfillToBaseline = (isError = false) => {
       setStationBackfillStats({
         avg30d: baselineDay > 0 ? Math.round(baselineDay * 0.85) : 0,
         bestDayCount: baselineDay,
         bestDayDate: end.toISOString().slice(0, 10),
         total30d: baselineDay > 0 ? Math.round(baselineDay * 0.85 * 30) : 0,
         loading: false,
+        error: isError,
       });
     };
-    setStationBackfillStats(prev => ({ ...prev, loading: true }));
+    setStationBackfillStats(prev => ({ ...prev, loading: true, error: false }));
 
     fetchWithRetry(
       `/api/bike-history-query?featureID=${encodeURIComponent(selectedIsolatedCounter)}&startDate=${fmt(start)}&endDate=${fmt(end)}`,
@@ -803,7 +807,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       .then(raw => {
         if (controller.signal.aborted) return;
         if (!raw || typeof raw !== 'object') {
-          resetBackfillToBaseline();
+          resetBackfillToBaseline(true);
           return;
         }
         const dataObj = raw?.data ?? raw;
@@ -840,7 +844,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             bestDayCount: bestCnt,
             bestDayDate: bestDate,
             total30d: sum,
-            loading: false
+            loading: false,
+            error: false
           });
         } else {
           resetBackfillToBaseline();
@@ -848,10 +853,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       })
       .catch((err) => {
         if (isAbortError(err)) return;
-        if (!controller.signal.aborted) resetBackfillToBaseline();
+        if (!controller.signal.aborted) resetBackfillToBaseline(true);
       });
     return () => { controller.abort(); };
-  }, [selectedIsolatedCounter]);
+  }, [selectedIsolatedCounter, backfillRetrySeq]);
 
   const corridorShareData = useMemo(() => {
     if (apiCorridors && apiCorridors.corridors.length > 0) {
@@ -1131,7 +1136,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
         {/* Interactive Year Selector Chips & CSV Export Actions */}
         <div className="flex items-center justify-between gap-3 mt-6 pt-4 border-t border-slate-500/20 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div role="group" aria-label={t('analyticsCompareYears')} className="flex items-center gap-2 flex-wrap">
             <span className={`text-xs font-bold mr-1 flex items-center gap-1 ${labelTextClass}`}>
               <Filter size={14} aria-hidden="true" /> {t('analyticsCompareYears')}
             </span>
@@ -1525,6 +1530,27 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             ))}
           </div>
           )}
+          {corridorShareData.corridors.length > 0 && (
+          <table className="sr-only">
+            <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel4Title')}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t('a11yCorridorColumn')}</th>
+                <th scope="col">{t('a11yShareColumn')}</th>
+                <th scope="col">{t('a11yCountColumn')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {corridorShareData.corridors.map((corridor) => (
+                <tr key={corridor.id}>
+                  <td>{corridor.localizedName}</td>
+                  <td>{toNonNegativeFinite(corridor.shareOfRegionPct, 0).toFixed(1)}%</td>
+                  <td>{formatNumber(corridor.totalDayCount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          )}
         </div>
 
         {/* Weekday vs Weekend Commuter Signature View */}
@@ -1566,9 +1592,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   return (
                     <button
                       key={mode}
+                      id={`commuter-tab-${mode}`}
                       type="button"
                       role="tab"
                       aria-selected={selected}
+                      aria-controls="commuter-signature-panel"
                       tabIndex={selected ? 0 : -1}
                       onKeyDown={(e) => {
                         if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -1599,6 +1627,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="h-[240px] w-full overflow-hidden" role="region" aria-label={t('analyticsPanel5Title')}>
               <AnimatePresence mode="wait">
                 <motion.div
+                  id="commuter-signature-panel"
+                  role="tabpanel"
+                  aria-labelledby={`commuter-tab-${commuterViewMode}`}
                   key={commuterViewMode}
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -1711,6 +1742,46 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               </p>
             </div>
           </div>
+          {commuterViewMode === 'daily' && localizedDayOfWeekData.length > 0 && (
+          <table className="sr-only">
+            <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel5Title')} ({t('analyticsDailyProfileBtn')})</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t('a11yDateColumn')}</th>
+                <th scope="col">{t('a11yCountColumn')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {localizedDayOfWeekData.map((entry: { day: string; dayLabel: string; count: number }) => (
+                <tr key={entry.day}>
+                  <td>{entry.dayLabel}</td>
+                  <td>{formatNumber(toNonNegativeFinite(entry.count, 0))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          )}
+          {commuterViewMode === 'hourly' && hourlySignatureData.length > 0 && (
+          <table className="sr-only">
+            <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel5Title')} ({t('analyticsHourlyCurveBtn')})</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t('a11yDateColumn')}</th>
+                <th scope="col">{t('a11yWeekdayColumn')}</th>
+                <th scope="col">{t('a11yWeekendColumn')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {hourlySignatureData.map((pt) => (
+                <tr key={pt.hour}>
+                  <td>{pt.hour}</td>
+                  <td>{formatNumber(toNonNegativeFinite(pt.weekday, 0))}</td>
+                  <td>{formatNumber(toNonNegativeFinite(pt.weekend, 0))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          )}
         </div>
 
       </div>
@@ -1762,6 +1833,25 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           </ResponsiveContainer>
           )}
         </div>
+        {aggStats.topRecordDays.length > 0 && (
+        <table className="sr-only">
+          <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel6Title')}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{t('a11yDateColumn')}</th>
+              <th scope="col">{t('a11yCountColumn')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {aggStats.topRecordDays.map((row: { date: string; count: number }, idx: number) => (
+              <tr key={`${row.date}-${idx}`}>
+                <td>{row.date}</td>
+                <td>{formatNumber(toNonNegativeFinite(row.count, 0))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        )}
       </div>
 
       {/* Station Trajectory Isolator & Temperature Simulator */}
@@ -1824,7 +1914,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center tabular-nums">
+            <div
+              data-testid="station-isolator-metrics"
+              aria-busy={stationBackfillStats.loading}
+              className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center tabular-nums"
+            >
               <div className="p-3 rounded-xl border bg-blue-500/10 border-blue-500/20">
                 <p className={`text-[10px] uppercase font-bold ${labelTextClass}`}>
                   {t('analyticsLiveTodayCount')}
@@ -1872,6 +1966,27 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 </p>
               </div>
             </div>
+            {stationBackfillStats.error && (
+              <div
+                role="alert"
+                aria-live="assertive"
+                data-testid="station-isolator-error"
+                className="mt-3 px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2 flex-wrap"
+              >
+                <span>{t('ecoUnavailable')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterAnnouncement(`${t('analyticsPanel7Title')}: ${t('counterLoadingHistory')}`);
+                    setBackfillRetrySeq((seq) => seq + 1);
+                  }}
+                  className="px-2.5 py-1 min-h-[28px] rounded-lg text-xs font-bold bg-rose-700 hover:bg-rose-800 text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  {t('errorBoundaryRetry')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1908,6 +2023,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   max="55"
                   value={simulatedTemp}
                   aria-label={t('analyticsTempSimTitle')}
+                  aria-valuemin={-15}
+                  aria-valuemax={55}
+                  aria-valuenow={simulatedTemp}
+                  aria-valuetext={`${simulatedTemp > 0 ? '+' : ''}${simulatedTemp}°C, ${t('analyticsTempShift', { pct: tempImpact.pct })}`}
                   onChange={(e) => setSimulatedTemp(Number(e.target.value))}
                   onPointerUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
                   onKeyUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}

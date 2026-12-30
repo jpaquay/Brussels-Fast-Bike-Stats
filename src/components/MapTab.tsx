@@ -12,7 +12,8 @@ import {
   Swords,
   Flame,
   Filter,
-  AlertCircle
+  AlertCircle,
+  RefreshCw
 } from 'lucide-react';
 import {
   STATIONS,
@@ -416,6 +417,8 @@ export function MapTab({
 
   // Live telemetry state (when parent does not pass liveData)
   const [fetchedLiveData, setFetchedLiveData] = useState<LiveCounterMap>({});
+  const [liveDataError, setLiveDataError] = useState<boolean>(false);
+  const [liveDataRetrySeq, setLiveDataRetrySeq] = useState<number>(0);
 
   // Head-to-Head Station Duel modal state
   const [duelOpen, setDuelOpen] = useState<boolean>(false);
@@ -437,8 +440,15 @@ export function MapTab({
   useEffect(() => {
     if (liveDataProp && Object.keys(liveDataProp).length > 0) return;
     const controller = new AbortController();
+    setLiveDataError(false);
     fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (!res.ok) {
+          if (!controller.signal.aborted) setLiveDataError(true);
+          return null;
+        }
+        return res.json();
+      })
       .then((payload) => {
         if (!controller.signal.aborted && payload && typeof payload === 'object') {
           const inner = (payload as Record<string, unknown>).data;
@@ -450,15 +460,19 @@ export function MapTab({
                 : null;
           if (candidate) {
             setFetchedLiveData(candidate);
+            setLiveDataError(false);
           }
         }
       })
       .catch((err) => {
         if (isAbortError(err)) return;
+        if (!controller.signal.aborted) {
+          setLiveDataError(true);
+        }
         // Canonical station baselines used automatically as offline fallback
       });
     return () => controller.abort();
-  }, [liveDataProp]);
+  }, [liveDataProp, liveDataRetrySeq]);
 
   const effectiveLiveData = useMemo(
     () => (liveDataProp && Object.keys(liveDataProp).length > 0 ? liveDataProp : fetchedLiveData),
@@ -585,8 +599,10 @@ export function MapTab({
       const nextStyle: MapStyle = mapStyle === 'osm' ? 'google-streets' : 'osm';
       const nextProvider =
         nextStyle === 'osm' ? t('mapLayerOsm') : t('mapLayerGoogleStreets');
+      const notice = t('mapTileFallbackNotice', { provider: nextProvider });
       setMapStyle(nextStyle);
-      setTileFallbackNotice(t('mapTileFallbackNotice', { provider: nextProvider }));
+      setTileFallbackNotice(notice);
+      setFilterAnnouncement(notice);
       trackEvent('map_layer_change', {
         map_layer: `${nextStyle}-fallback`,
         ui_theme: isDark ? 'dark' : 'light',
@@ -723,8 +739,10 @@ export function MapTab({
             {metricOptions.map((opt, idx) => {
               const isSelected = !isCompareMode && intensityMetric === opt.id;
               const selectMetric = (id: IntensityMetric) => {
+                const nextLabel = metricOptions.find((m) => m.id === id)?.label ?? id;
                 setIsCompareMode(false);
                 setIntensityMetric(id);
+                setFilterAnnouncement(`${t('mapFlowMetricAria')}: ${nextLabel}`);
                 trackEvent('map_filter_change', {
                   filter_type: 'metric',
                   filter_value: id
@@ -733,9 +751,11 @@ export function MapTab({
               return (
                 <button
                   key={opt.id}
+                  id={`map-metric-tab-${opt.id}`}
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
+                  aria-controls="interactive-map-region"
                   tabIndex={isSelected || (isCompareMode && idx === 0) ? 0 : -1}
                   onKeyDown={(e) => handleRovingTabKeyDown(e, metricOptions, idx, selectMetric)}
                   onClick={() => selectMetric(opt.id)}
@@ -863,9 +883,11 @@ export function MapTab({
               return (
                 <button
                   key={opt.id}
+                  id={`map-layer-tab-${opt.id}`}
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  aria-controls="interactive-map-region"
                   tabIndex={active ? 0 : -1}
                   onKeyDown={(e) => handleRovingTabKeyDown(e, layerOptions, idx, handleMapStyleChange)}
                   onClick={() => handleMapStyleChange(opt.id)}
@@ -907,6 +929,14 @@ export function MapTab({
               type="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent?.isComposing) return;
+                if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleSearchChange('');
+                }
+              }}
               placeholder={t('mapSearchPlaceholder')}
               aria-label={t('mapSearchAria')}
               aria-keyshortcuts="/"
@@ -1151,6 +1181,53 @@ export function MapTab({
         )}
       </AnimatePresence>
 
+      {/* Subtle Dismissible Live Feed Fallback Notice */}
+      <AnimatePresence>
+        {liveDataError && !(liveDataProp && Object.keys(liveDataProp).length > 0) && (
+          <motion.div
+            key="live-data-fallback-notice"
+            role="status"
+            data-testid="map-live-data-error"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18 }}
+            className={`mb-3 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-3 flex-wrap ${
+              isDark
+                ? 'bg-amber-500/15 border-amber-500/30 text-amber-200'
+                : 'bg-amber-50 border-amber-300 text-amber-900'
+            }`}
+          >
+            <span className="flex items-center gap-2 font-medium">
+              <AlertCircle size={14} className="text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              {t('staleBikeBanner')}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterAnnouncement(t('staleDataRetry'));
+                  setLiveDataRetrySeq((seq) => seq + 1);
+                }}
+                className="px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-bold bg-amber-700 hover:bg-amber-800 text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                {t('staleDataRetry')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLiveDataError(false)}
+                aria-label={t('mapDismissNotice')}
+                className="px-2 py-1 min-h-[28px] rounded-lg text-[11px] font-bold hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer inline-flex items-center gap-1"
+              >
+                {t('mapDismissNotice')}
+                <X size={12} aria-hidden="true" />
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Keyboard Skip-Past-Map Link for Screen Readers & Keyboard Navigation */}
       <a
         href="#map-station-list"
@@ -1161,6 +1238,7 @@ export function MapTab({
 
       {/* Interactive Map View with Explicit Height & Dark-Tile CSS Support */}
       <div
+        id="interactive-map-region"
         role="region"
         aria-label={t('mapTitle')}
         className={`w-full h-[500px] min-h-[480px] rounded-2xl overflow-hidden relative z-0 border border-black/10 shadow-inner ${
@@ -1426,6 +1504,7 @@ export function MapTab({
           <div
             role="status"
             aria-live="polite"
+            data-testid="map-empty-state"
             className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
               isDark
                 ? 'bg-white/[0.03] border-white/10 text-slate-200'
@@ -1459,6 +1538,7 @@ export function MapTab({
                 <button
                   key={station.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => {
                     trackEvent('station_open', {
                       station_id: station.id,
