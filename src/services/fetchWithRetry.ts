@@ -4,12 +4,18 @@
  * AbortController cancellation semantics.
  */
 
+export const MAX_RETRIES = 5;
+export const MAX_RETRY_DELAY_MS = 30_000;
+export const MAX_TIMEOUT_MS = 120_000;
+
 export interface FetchWithRetryOptions {
-  /** Number of retry attempts after the initial try (default: 1). */
+  /** Number of retry attempts after the initial try (default: 1, clamped 0..5). */
   retries?: number;
   /** Base delay in ms before the first retry; doubles per attempt (default: 250). */
   retryDelayMs?: number;
-  /** Optional per-attempt timeout in ms. Timed-out attempts may be retried. */
+  /** Upper bound for exponential backoff delay in ms (default: 30000). */
+  maxDelayMs?: number;
+  /** Optional per-attempt timeout in ms. Timed-out attempts may be retried (clamped 0..120000). */
   timeoutMs?: number;
 }
 
@@ -25,7 +31,28 @@ export function isAbortError(err: unknown): boolean {
  * Returns true for transient HTTP status codes worth retrying.
  */
 export function isRetryableStatus(status: number): boolean {
+  if (typeof status !== 'number' || !Number.isFinite(status)) return false;
   return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function clampFinite(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function cancelResponseBody(response: unknown): void {
+  if (!response || typeof response !== 'object') return;
+  const body = (response as { body?: { cancel?: () => unknown } }).body;
+  if (body && typeof body.cancel === 'function') {
+    try {
+      const result = body.cancel();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Best-effort stream cleanup
+    }
+  }
 }
 
 function createAbortError(signal?: AbortSignal | null): Error {
@@ -39,21 +66,27 @@ function createAbortError(signal?: AbortSignal | null): Error {
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
-  if (ms <= 0) {
-    return signal?.aborted ? Promise.reject(createAbortError(signal)) : Promise.resolve();
-  }
   if (signal?.aborted) {
     return Promise.reject(createAbortError(signal));
   }
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return Promise.resolve();
+  }
+  const boundedMs = Math.min(MAX_RETRY_DELAY_MS, ms);
   return new Promise<void>((resolve, reject) => {
+    let settled = false;
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(createAbortError(signal));
     };
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, boundedMs);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -65,20 +98,26 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
  * - If `init.signal` aborts mid-request or during retry backoff, cancels immediately
  *   and never retries.
  * - Retries only on transient HTTP statuses (408, 429, 5xx), per-attempt timeouts,
- *   or non-abort network errors.
+ *   malformed response objects, or non-abort network errors.
+ * - Clears per-attempt timeouts and abort listeners as soon as `fetch` settles
+ *   (before backoff sleep) so no timers or listeners leak.
  */
 export async function fetchWithRetry(
   url: string | URL,
   init: RequestInit = {},
   options: FetchWithRetryOptions = {},
 ): Promise<Response> {
-  const maxRetries = Math.max(0, Math.floor(options.retries ?? 1));
-  const baseDelayMs = Math.max(0, options.retryDelayMs ?? 250);
+  const safeInit = init && typeof init === 'object' ? init : {};
+  const safeOptions = options && typeof options === 'object' ? options : {};
+
+  const maxRetries = Math.floor(clampFinite(safeOptions.retries, 1, 0, MAX_RETRIES));
+  const maxDelayMs = clampFinite(safeOptions.maxDelayMs, MAX_RETRY_DELAY_MS, 0, MAX_RETRY_DELAY_MS);
+  const baseDelayMs = clampFinite(safeOptions.retryDelayMs, 250, 0, maxDelayMs);
   const timeoutMs =
-    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? options.timeoutMs
+    typeof safeOptions.timeoutMs === 'number' && Number.isFinite(safeOptions.timeoutMs) && safeOptions.timeoutMs > 0
+      ? Math.min(MAX_TIMEOUT_MS, safeOptions.timeoutMs)
       : 0;
-  const callerSignal = init.signal;
+  const callerSignal = safeInit.signal;
 
   if (callerSignal?.aborted) {
     throw createAbortError(callerSignal);
@@ -90,7 +129,19 @@ export async function fetchWithRetry(
     let onCallerAbort: (() => void) | null = null;
     let timedOut = false;
 
-    const requestInit: RequestInit = { ...init };
+    const cleanupAttempt = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (onCallerAbort && callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+        onCallerAbort = null;
+      }
+      attemptController = null;
+    };
+
+    const requestInit: RequestInit = { ...safeInit };
 
     if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
       attemptController = new AbortController();
@@ -107,9 +158,15 @@ export async function fetchWithRetry(
 
     try {
       const response = await fetch(url, requestInit);
+      cleanupAttempt();
 
       if (callerSignal?.aborted) {
+        cancelResponseBody(response);
         throw createAbortError(callerSignal);
+      }
+
+      if (!response || typeof response !== 'object') {
+        throw new TypeError('Invalid fetch response object');
       }
 
       if (
@@ -117,12 +174,16 @@ export async function fetchWithRetry(
         typeof response.status === 'number' &&
         isRetryableStatus(response.status)
       ) {
-        await sleepWithAbort(baseDelayMs * 2 ** attempt, callerSignal);
+        cancelResponseBody(response);
+        const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        await sleepWithAbort(delayMs, callerSignal);
         continue;
       }
 
       return response;
     } catch (err) {
+      cleanupAttempt();
+
       // Caller cancellation always wins — never retry.
       if (callerSignal?.aborted || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
@@ -132,14 +193,10 @@ export async function fetchWithRetry(
         throw err;
       }
 
-      await sleepWithAbort(baseDelayMs * 2 ** attempt, callerSignal);
+      const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+      await sleepWithAbort(delayMs, callerSignal);
     } finally {
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-      }
-      if (onCallerAbort && callerSignal) {
-        callerSignal.removeEventListener('abort', onCallerAbort);
-      }
+      cleanupAttempt();
     }
   }
 

@@ -139,6 +139,15 @@ export interface AnalyticsContext {
   tab_name?: AnalyticsTabName | string;
 }
 
+const EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
+const JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
+const IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+
+export function isLikelyPii(val: string): boolean {
+  if (!val) return false;
+  return EMAIL_PII_RE.test(val) || JWT_PII_RE.test(val) || IPV4_PII_RE.test(val);
+}
+
 export function sanitizeAnalyticsValue(val: unknown): string {
   if (val === undefined || val === null) return '';
   if (typeof val === 'number' && !Number.isFinite(val)) return '';
@@ -150,25 +159,43 @@ export function sanitizeAnalyticsValue(val: unknown): string {
     .slice(0, 64);
 }
 
+function sanitizeSafeScalarForParam(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'number' && !Number.isFinite(val)) return '';
+  if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
+  if (typeof val === 'string' && isLikelyPii(val)) return '';
+  return sanitizeAnalyticsValue(val);
+}
+
 export function sanitizeAnalyticsParams(
   eventName: GA4EventName,
   rawParams?: Record<string, unknown>,
 ): Record<string, string> {
   const clean: Record<string, string> = {};
-  if (!rawParams || typeof rawParams !== 'object') return clean;
+  if (!ALLOWED_GA4_EVENT_SET.has(eventName)) return clean;
+  if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return clean;
 
+  const rawFilterType =
+    typeof rawParams.filter_type === 'string'
+      ? rawParams.filter_type.trim().toLowerCase()
+      : sanitizeAnalyticsValue(rawParams.filter_type);
   const isSearchFilter =
-    eventName === 'map_filter_change' &&
-    sanitizeAnalyticsValue(rawParams.filter_type) === 'search';
+    eventName === 'map_filter_change' && rawFilterType === 'search';
 
   for (const key of Object.keys(rawParams)) {
     if (!ALLOWED_GA4_PARAM_SET.has(key)) continue;
+
+    if (isSearchFilter && key === 'filter_type') {
+      clean[key] = 'search';
+      continue;
+    }
 
     if (isSearchFilter && key === 'filter_value') {
       const rawSearch = rawParams[key];
       const rawVal =
         rawSearch === undefined ||
         rawSearch === null ||
+        (typeof rawSearch === 'number' && !Number.isFinite(rawSearch)) ||
         typeof rawSearch === 'object' ||
         typeof rawSearch === 'function' ||
         typeof rawSearch === 'symbol'
@@ -178,7 +205,7 @@ export function sanitizeAnalyticsParams(
       continue;
     }
 
-    const v = sanitizeAnalyticsValue(rawParams[key]);
+    const v = sanitizeSafeScalarForParam(rawParams[key]);
     if (v) {
       clean[key] = v;
     }
@@ -206,20 +233,21 @@ export function trackEvent<E extends GA4EventName>(
 }
 
 export function setAnalyticsContext(context: AnalyticsContext): void {
-  if (!context || typeof context !== 'object') return;
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return;
   const clean: Record<string, string> = {};
   if (context.ui_lang) {
-    const v = sanitizeAnalyticsValue(context.ui_lang);
+    const v = sanitizeSafeScalarForParam(context.ui_lang);
     if (v) clean.ui_lang = v;
   }
   if (context.ui_theme) {
-    const v = sanitizeAnalyticsValue(context.ui_theme);
+    const v = sanitizeSafeScalarForParam(context.ui_theme);
     if (v) clean.ui_theme = v;
   }
   if (context.tab_name) {
-    const v = sanitizeAnalyticsValue(context.tab_name);
+    const v = sanitizeSafeScalarForParam(context.tab_name);
     if (v) clean.tab_name = v;
   }
+  if (Object.keys(clean).length === 0) return;
   if (typeof window !== 'undefined' && typeof (window as any).ndSetContext === 'function') {
     try {
       (window as any).ndSetContext(clean);
