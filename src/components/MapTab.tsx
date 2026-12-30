@@ -231,13 +231,13 @@ function buildStationSearchIndex(station: StationMetadata): {
   tokens: string[];
 } {
   const parts: string[] = [
-    station.id,
-    station.shortLabel,
-    station.street,
-    station.caption,
-    station.commune,
-    station.district,
-    station.postalCode,
+    station.id ?? '',
+    station.shortLabel ?? '',
+    station.street ?? '',
+    station.caption ?? '',
+    station.commune ?? '',
+    station.district ?? '',
+    station.postalCode ?? '',
     CORRIDOR_MAP[station.corridor]?.name ?? ''
   ];
 
@@ -251,7 +251,7 @@ function buildStationSearchIndex(station: StationMetadata): {
 
   // Also index apostrophe-collapsed forms so "lexposition" matches "l'Exposition"
   for (const field of [station.shortLabel, station.street, station.caption]) {
-    if (/['’ʼ]/.test(field)) {
+    if (typeof field === 'string' && /['’ʼ]/.test(field)) {
       parts.push(field.replace(/['’ʼ]/g, ''));
     }
   }
@@ -287,14 +287,18 @@ export function filterStations(
   stations: readonly StationMetadata[],
   criteria: StationFilterCriteria
 ): StationMetadata[] {
+  if (!Array.isArray(stations)) return [];
+  const safeCorridor = criteria?.corridor ?? 'all';
+  const safeCommune = criteria?.commune ?? 'all';
   const normalizedQuery = normalizeSearchText(criteria?.query);
   const queryTokens = normalizedQuery.length > 0 ? normalizedQuery.split(' ').filter(Boolean) : [];
 
   return stations.filter((station) => {
-    if (criteria.corridor !== 'all' && station.corridor !== criteria.corridor) {
+    if (!station || typeof station !== 'object') return false;
+    if (safeCorridor !== 'all' && station.corridor !== safeCorridor) {
       return false;
     }
-    if (criteria.commune !== 'all' && station.commune !== criteria.commune) {
+    if (safeCommune !== 'all' && station.commune !== safeCommune) {
       return false;
     }
     if (queryTokens.length > 0) {
@@ -319,6 +323,12 @@ function computeMonthlyComparison(station: StationMetadata, primaryMonth: string
   return { current, base, perc, diff: current - base };
 }
 
+function isSafePhotoUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return /^(\/(?!\/)|https?:\/\/)/i.test(trimmed);
+}
+
 // Custom Leaflet HTML Pin Marker with Proportional Size, Surge Halo & Station Photo Preview
 const createBikeCounterIcon = (
   station: StationMetadata,
@@ -327,16 +337,19 @@ const createBikeCounterIcon = (
   badgeOverrideClass?: string,
   isSelected = false
 ) => {
-  const safeId = escapeHtml(station.id);
+  const safeId = station.id ? escapeHtml(station.id) : '';
   const safeValue = escapeHtml(badgeText);
-  const safePhoto = escapeHtml(station.photo);
+  const safePhoto = isSafePhotoUrl(station.photo) ? escapeHtml(station.photo) : '';
   const corridorColor = escapeHtml(CORRIDOR_MAP[station.corridor]?.color ?? '#10b981');
-  const size = Number(intensity.iconSize) || 40;
+  const rawSize = intensity?.iconSize;
+  const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
+    ? Math.round(rawSize)
+    : 40;
   const half = Math.round(size / 2);
-  const badgeClass = escapeHtml(badgeOverrideClass ?? intensity.badgeColorClass);
+  const badgeClass = escapeHtml(badgeOverrideClass ?? intensity?.badgeColorClass ?? 'bg-emerald-600 text-white');
 
-  const surgeRing = intensity.hasSurgeHalo
-    ? `<span class="absolute -inset-2 rounded-full animate-ping opacity-45 pointer-events-none" style="background-color: ${escapeHtml(intensity.haloColor)};"></span>`
+  const surgeRing = intensity?.hasSurgeHalo
+    ? `<span class="absolute -inset-2 rounded-full animate-ping opacity-45 pointer-events-none" style="background-color: ${escapeHtml(intensity.haloColor ?? '#10b981')};"></span>`
     : '';
 
   const html = `
@@ -428,7 +441,16 @@ export function MapTab({
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (!controller.signal.aborted && payload && typeof payload === 'object') {
-          setFetchedLiveData(payload.data ?? payload);
+          const inner = (payload as Record<string, unknown>).data;
+          const candidate =
+            inner && typeof inner === 'object' && !Array.isArray(inner)
+              ? (inner as LiveCounterMap)
+              : !Array.isArray(payload)
+                ? (payload as LiveCounterMap)
+                : null;
+          if (candidate) {
+            setFetchedLiveData(candidate);
+          }
         }
       })
       .catch((err) => {
@@ -619,8 +641,11 @@ export function MapTab({
   };
 
   const formatYmLabel = (ym: string) => {
+    if (typeof ym !== 'string' || ym.length < 7) return '';
     const monthNum = parseInt(ym.slice(5, 7), 10);
-    const monthShort = Number.isFinite(monthNum) ? getMonthShort(monthNum - 1) : ym.slice(5, 7);
+    const monthShort = Number.isFinite(monthNum) && monthNum >= 1 && monthNum <= 12
+      ? getMonthShort(monthNum - 1)
+      : ym.slice(5, 7);
     return `${monthShort || ym.slice(5, 7)} ${ym.slice(0, 4)}`;
   };
 
@@ -1136,6 +1161,8 @@ export function MapTab({
 
       {/* Interactive Map View with Explicit Height & Dark-Tile CSS Support */}
       <div
+        role="region"
+        aria-label={t('mapTitle')}
         className={`w-full h-[500px] min-h-[480px] rounded-2xl overflow-hidden relative z-0 border border-black/10 shadow-inner ${
           isDark ? 'leaflet-dark' : ''
         } ${isDark && mapStyle !== 'google-satellite' ? 'map-dark-tiles' : ''}`}
@@ -1163,6 +1190,9 @@ export function MapTab({
               return null;
             }
             const telemetry = stationTelemetry.byId[station.id];
+            if (!telemetry) {
+              return null;
+            }
             const compMetric = monthlyComparisonsById?.[station.id];
             const isSelected = selectedCounterId === station.id;
             const corridorMeta = CORRIDOR_MAP[station.corridor];
@@ -1218,7 +1248,7 @@ export function MapTab({
                         </span>
                         <span
                           className="text-[10px] font-bold px-1.5 py-0.5 rounded text-white"
-                          style={{ backgroundColor: corridorMeta.color }}
+                          style={{ backgroundColor: corridorMeta?.color ?? '#10b981' }}
                         >
                           {localizeCorridor(station.corridor)}
                         </span>
@@ -1320,7 +1350,7 @@ export function MapTab({
                           onClick={() => openDuelForStation(station.id)}
                           className="py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
                         >
-                          <Swords size={12} /> {t('mapPopupDuel')}
+                          <Swords size={12} aria-hidden="true" /> {t('mapPopupDuel')}
                         </button>
                       </div>
                     </div>
@@ -1423,6 +1453,7 @@ export function MapTab({
           <div className="flex items-center gap-1.5 flex-wrap">
             {filteredStations.map((station) => {
               const telemetry = stationTelemetry.byId[station.id];
+              if (!telemetry) return null;
               const isSelected = selectedCounterId === station.id;
               return (
                 <button

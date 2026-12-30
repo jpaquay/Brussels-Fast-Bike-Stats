@@ -162,6 +162,9 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
   incoming: Record<string, any>,
   fallback: T
 ): T {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+    return fallback;
+  }
   const projectedFullYear = toNonNegativeFinite(
     incoming.projectedFullYear,
     toNonNegativeFinite(fallback.projectedFullYear, 13510000)
@@ -210,7 +213,13 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
   const sanitizedDow = rawDow
     .filter(
       (row: unknown): row is Record<string, any> =>
-        Boolean(row && typeof row === 'object' && !Array.isArray(row) && typeof (row as Record<string, unknown>).day === 'string')
+        Boolean(
+          row &&
+            typeof row === 'object' &&
+            !Array.isArray(row) &&
+            typeof (row as Record<string, unknown>).day === 'string' &&
+            ((row as Record<string, unknown>).day as string).trim().length > 0
+        )
     )
     .map((row: Record<string, any>) => ({
       ...row,
@@ -221,7 +230,13 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
   const sanitizedRecords = rawRecords
     .filter(
       (row: unknown): row is Record<string, any> =>
-        Boolean(row && typeof row === 'object' && !Array.isArray(row) && typeof (row as Record<string, unknown>).date === 'string')
+        Boolean(
+          row &&
+            typeof row === 'object' &&
+            !Array.isArray(row) &&
+            typeof (row as Record<string, unknown>).date === 'string' &&
+            ((row as Record<string, unknown>).date as string).trim().length > 0
+        )
     )
     .map((row: Record<string, any>) => ({
       ...row,
@@ -246,6 +261,14 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
   return {
     ...fallback,
     ...incoming,
+    schemaVersion:
+      typeof incoming.schemaVersion === 'string' && incoming.schemaVersion.trim()
+        ? incoming.schemaVersion
+        : fallback.schemaVersion,
+    asOfDate:
+      typeof incoming.asOfDate === 'string' && incoming.asOfDate.trim()
+        ? incoming.asOfDate
+        : fallback.asOfDate,
     dottedScatterData: sanitizedScatter.length > 0 ? sanitizedScatter : fallback.dottedScatterData,
     perYearTotals: sanitizedPerYear.length > 0 ? sanitizedPerYear : fallback.perYearTotals,
     dayOfWeekAverage: sanitizedDow.length > 0 ? sanitizedDow : fallback.dayOfWeekAverage,
@@ -270,14 +293,20 @@ export function computeCommuterSignatureMetrics(
 ) {
   const safeWeekday = Number.isFinite(weekdayAvg) && weekdayAvg > 0 ? weekdayAvg : 41848;
   const safeWeekend = Number.isFinite(weekendAvg) && weekendAvg > 0 ? weekendAvg : 23445;
-  const commuterRatio = Math.round((safeWeekday / safeWeekend) * 100) / 100;
+  const rawRatio = Math.round((safeWeekday / safeWeekend) * 100) / 100;
+  const commuterRatio = Number.isFinite(rawRatio) ? rawRatio : 0;
   const weeklyWeekdayTotal = safeWeekday * 5;
   const weeklyWeekendTotal = safeWeekend * 2;
   const weeklyTotal = weeklyWeekdayTotal + weeklyWeekendTotal;
-  const weekdaySharePct = weeklyTotal > 0 ? Math.round((weeklyWeekdayTotal / weeklyTotal) * 1000) / 10 : 81.7;
-  const validDays = dayOfWeekAverage.filter(
-    (entry) => entry && typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0
-  );
+  const weekdaySharePct =
+    Number.isFinite(weeklyTotal) && weeklyTotal > 0
+      ? Math.round((weeklyWeekdayTotal / weeklyTotal) * 1000) / 10
+      : 81.7;
+  const validDays = Array.isArray(dayOfWeekAverage)
+    ? dayOfWeekAverage.filter(
+        (entry) => entry && typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0
+      )
+    : [];
   const peakDay =
     validDays.length > 0
       ? validDays.reduce((best, cur) => (cur.count > best.count ? cur : best), validDays[0])
@@ -495,7 +524,8 @@ export function filterVisibleYears(
   years: readonly string[],
   activeYears: readonly string[]
 ): string[] {
-  if (activeYears.length === 0) return [...years];
+  if (!Array.isArray(years)) return [];
+  if (!Array.isArray(activeYears) || activeYears.length === 0) return [...years];
   return years.filter((yr) => activeYears.includes(yr));
 }
 
@@ -683,7 +713,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
       .then(res => (res.ok ? res.json() : null))
       .then(json => {
-        if (!controller.signal.aborted && json?.data && typeof json.data === 'object') {
+        if (
+          !controller.signal.aborted &&
+          json?.data &&
+          typeof json.data === 'object' &&
+          !Array.isArray(json.data)
+        ) {
           setLiveStationMap(json.data);
         }
       })
@@ -717,11 +752,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               color: CORRIDOR_COLORS[idx % CORRIDOR_COLORS.length],
             }));
           if (items.length > 0) {
+            const rawRegTotal = toNonNegativeFinite(json.regionalTotals?.dayCount, 0);
+            const fallbackRegTotal = items.reduce((s, c) => s + c.totalDayCount, 0);
             setApiCorridors({
               source: String(json.source || 'live'),
               regionalDayCount:
-                toNonNegativeFinite(json.regionalTotals?.dayCount, 0) ||
-                items.reduce((s, c) => s + c.totalDayCount, 0),
+                rawRegTotal > 0
+                  ? rawRegTotal
+                  : Number.isFinite(fallbackRegTotal)
+                    ? fallbackRegTotal
+                    : 0,
               corridors: items,
             });
           }
@@ -741,33 +781,51 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     const start = new Date();
     start.setDate(start.getDate() - 30);
     const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
+    const stationMeta = getStationById(selectedIsolatedCounter);
+    const baselineDay = toNonNegativeFinite(stationMeta?.peakDayBikes, 0);
+    const resetBackfillToBaseline = () => {
+      setStationBackfillStats({
+        avg30d: baselineDay > 0 ? Math.round(baselineDay * 0.85) : 0,
+        bestDayCount: baselineDay,
+        bestDayDate: end.toISOString().slice(0, 10),
+        total30d: baselineDay > 0 ? Math.round(baselineDay * 0.85 * 30) : 0,
+        loading: false,
+      });
+    };
     setStationBackfillStats(prev => ({ ...prev, loading: true }));
 
     fetchWithRetry(
-      `/api/bike-history-query?featureID=${selectedIsolatedCounter}&startDate=${fmt(start)}&endDate=${fmt(end)}`,
+      `/api/bike-history-query?featureID=${encodeURIComponent(selectedIsolatedCounter)}&startDate=${fmt(start)}&endDate=${fmt(end)}`,
       { signal: controller.signal },
       { retries: 1, timeoutMs: 8000 },
     )
       .then(res => (res.ok ? res.json() : null))
       .then(raw => {
-        if (controller.signal.aborted || !raw) {
-          if (!controller.signal.aborted) {
-            setStationBackfillStats(prev => ({ ...prev, loading: false }));
-          }
+        if (controller.signal.aborted) return;
+        if (!raw || typeof raw !== 'object') {
+          resetBackfillToBaseline();
           return;
         }
-        const dataObj = raw?.data || raw;
-        const entries = Array.isArray(dataObj) ? dataObj : Object.values(dataObj || {});
+        const dataObj = raw?.data ?? raw;
+        const entries = Array.isArray(dataObj)
+          ? dataObj
+          : dataObj && typeof dataObj === 'object'
+            ? Object.values(dataObj)
+            : [];
         let sum = 0;
         let days = 0;
         let bestCnt = 0;
         let bestDate = end.toISOString().slice(0, 10);
 
-        entries.forEach((item: any) => {
-          const c = typeof item?.count === 'number' && Number.isFinite(item.count) ? item.count : 0;
-          const dStr = item?.count_date || item?.date || '';
+        entries.forEach((item: unknown) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+          const rec = item as Record<string, unknown>;
+          const c = typeof rec.count === 'number' && Number.isFinite(rec.count) ? rec.count : 0;
+          const rawDate = rec.count_date ?? rec.date;
+          const dStr = typeof rawDate === 'string' && rawDate.trim() ? rawDate.trim() : '';
           if (c > 0) {
-            sum += c;
+            const nextSum = sum + c;
+            if (Number.isFinite(nextSum)) sum = nextSum;
             days += 1;
             if (c > bestCnt) {
               bestCnt = c;
@@ -785,12 +843,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             loading: false
           });
         } else {
-          setStationBackfillStats(prev => ({ ...prev, loading: false }));
+          resetBackfillToBaseline();
         }
       })
       .catch((err) => {
         if (isAbortError(err)) return;
-        if (!controller.signal.aborted) setStationBackfillStats(prev => ({ ...prev, loading: false }));
+        if (!controller.signal.aborted) resetBackfillToBaseline();
       });
     return () => { controller.abort(); };
   }, [selectedIsolatedCounter]);
@@ -854,13 +912,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   );
 
   const localizedYtdRange = useMemo(() => {
+    const rawMIdx = aggStats.currentMonthIdx;
     const mIdx =
-      typeof aggStats.currentMonthIdx === 'number'
-        ? aggStats.currentMonthIdx
+      typeof rawMIdx === 'number' && Number.isFinite(rawMIdx) && rawMIdx >= 0 && rawMIdx <= 11
+        ? Math.trunc(rawMIdx)
         : new Date().getUTCMonth();
+    const rawDay = aggStats.currentDay;
     const dayNum =
-      typeof aggStats.currentDay === 'number'
-        ? aggStats.currentDay
+      typeof rawDay === 'number' && Number.isFinite(rawDay) && rawDay >= 1 && rawDay <= 31
+        ? Math.trunc(rawDay)
         : new Date().getUTCDate();
     return `${getMonthShort(0)}–${getMonthShort(mIdx)} ${dayNum}`;
   }, [aggStats.currentMonthIdx, aggStats.currentDay, getMonthShort]);
@@ -1152,6 +1212,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             {ALL_YEAR_KEYS.map(yr => (
               <span key={yr} className="flex items-center gap-1">
                 <span
+                  aria-hidden="true"
                   className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block"
                   style={{ backgroundColor: getYearColor(yr) }}
                 />
@@ -1243,13 +1304,13 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </tr>
           </thead>
           <tbody>
-            {localizedScatterData.map((row: Record<string, any>) => {
+            {localizedScatterData.map((row: Record<string, any>, idx: number) => {
               const fmtCell = (val: unknown) => {
                 const n = toFiniteNumber(val, Number.NaN);
                 return Number.isFinite(n) ? formatNumber(n) : '—';
               };
               return (
-                <tr key={row.month}>
+                <tr key={`${row.month}-${idx}`}>
                   <td>{row.monthLabel}</td>
                   <td>{fmtCell(row['2024'])}</td>
                   <td>{fmtCell(row['2025'])}</td>
@@ -1442,7 +1503,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold flex items-center gap-1.5 truncate">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: corridor.color }} />
+                    <span aria-hidden="true" className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: corridor.color }} />
                     <span className="truncate">{corridor.localizedName}</span>
                   </span>
                   <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
@@ -1740,7 +1801,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <div className="flex items-center gap-4 p-4 rounded-2xl border bg-slate-100/50 dark:bg-white/5 border-slate-200 dark:border-white/10 mb-4">
               <img
                 src={photoInfo?.photo || `/images/counters/${selectedIsolatedCounter}.webp`}
-                alt={selectedIsolatedCounter}
+                alt={`${t('counterStationPhoto')}: ${SHORT_STATION_NAMES[selectedIsolatedCounter] ?? selectedIsolatedCounter}`}
                 decoding="async"
                 className="w-20 h-20 rounded-xl object-cover border border-emerald-500/30 shrink-0"
               />
@@ -1753,7 +1814,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     {t('analyticsLiveBackfillBadge')}
                   </span>
                 </div>
-                <h3 className="text-sm font-bold mt-0.5 truncate">{SHORT_STATION_NAMES[selectedIsolatedCounter]}</h3>
+                <h3 className="text-sm font-bold mt-0.5 truncate">
+                  {SHORT_STATION_NAMES[selectedIsolatedCounter] ?? selectedIsolatedCounter}
+                </h3>
                 <p className={`text-xs mt-1 tabular-nums ${descTextClass}`}>
                   {isolatedStationMeta ? localizeCorridor(isolatedStationMeta.corridor) : photoInfo?.district} •{' '}
                   {t('analyticsAverageSpeed')} <strong>{photoInfo?.speedAvg || '19.4 km/h'}</strong>
