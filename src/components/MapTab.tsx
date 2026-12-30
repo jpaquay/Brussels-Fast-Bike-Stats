@@ -391,6 +391,9 @@ export function MapTab({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showCommuneChips, setShowCommuneChips] = useState<boolean>(false);
 
+  // Screen-reader announcement for filter & layer changes (always mounted)
+  const [filterAnnouncement, setFilterAnnouncement] = useState<string>('');
+
   // Tile provider resiliency notice
   const [tileFallbackNotice, setTileFallbackNotice] = useState<string | null>(null);
   const tileErrorCountRef = useRef<number>(0);
@@ -523,10 +526,28 @@ export function MapTab({
     });
   };
 
+  const announceFilterResult = (
+    corridor: CorridorId | 'all',
+    commune: string | 'all',
+    query: string,
+    prefix?: string
+  ) => {
+    const count = filterStations(STATIONS, { corridor, commune, query }).length;
+    const summary = count === 0 ? t('mapEmptyTitle') : `${count}/${STATIONS.length}`;
+    setFilterAnnouncement(prefix ? `${prefix}: ${summary}` : summary);
+  };
+
   const handleMapStyleChange = (nextStyle: MapStyle) => {
     tileErrorCountRef.current = 0;
     setTileFallbackNotice(null);
     setMapStyle(nextStyle);
+    const layerLabel =
+      nextStyle === 'osm'
+        ? t('mapLayerOsm')
+        : nextStyle === 'google-satellite'
+          ? t('mapLayerGoogleSatellite')
+          : t('mapLayerGoogleStreets');
+    setFilterAnnouncement(`${t('mapLayerAria')}: ${layerLabel}`);
     trackEvent('map_layer_change', {
       map_layer: nextStyle,
       ui_theme: isDark ? 'dark' : 'light',
@@ -554,6 +575,7 @@ export function MapTab({
 
   const handleSearchChange = (nextVal: string) => {
     setSearchQuery(nextVal);
+    announceFilterResult(selectedCorridor, selectedCommune, nextVal, t('mapSearchAria'));
     const isActive = nextVal.trim().length > 0;
     if (isActive !== prevSearchActiveRef.current) {
       prevSearchActiveRef.current = isActive;
@@ -569,6 +591,7 @@ export function MapTab({
     setSelectedCommune('all');
     setSearchQuery('');
     prevSearchActiveRef.current = false;
+    announceFilterResult('all', 'all', '', t('mapResetFilters'));
     trackEvent('map_filter_change', {
       filter_type: 'reset',
       filter_value: 'cleared'
@@ -733,6 +756,9 @@ export function MapTab({
               onClick={() => {
                 const next = !isCompareMode;
                 setIsCompareMode(next);
+                setFilterAnnouncement(
+                  `${t('mapCompareMonths')}: ${next ? 'ON' : 'OFF'}`
+                );
                 trackEvent('map_filter_change', {
                   filter_type: 'compare_months',
                   filter_value: next ? 'active' : 'cleared'
@@ -921,6 +947,12 @@ export function MapTab({
             aria-pressed={selectedCorridor === 'all'}
             onClick={() => {
               setSelectedCorridor('all');
+              announceFilterResult(
+                'all',
+                selectedCommune,
+                searchQuery,
+                t('mapAllCorridors', { count: STATIONS.length })
+              );
               trackEvent('map_filter_change', {
                 filter_type: 'corridor',
                 filter_value: 'all'
@@ -947,6 +979,14 @@ export function MapTab({
                 onClick={() => {
                   const next = active ? 'all' : corridor.id;
                   setSelectedCorridor(next);
+                  announceFilterResult(
+                    next,
+                    selectedCommune,
+                    searchQuery,
+                    next === 'all'
+                      ? t('mapAllCorridors', { count: STATIONS.length })
+                      : localizeCorridor(next)
+                  );
                   trackEvent('map_filter_change', {
                     filter_type: 'corridor',
                     filter_value: next
@@ -994,6 +1034,12 @@ export function MapTab({
                   aria-pressed={selectedCommune === 'all'}
                   onClick={() => {
                     setSelectedCommune('all');
+                    announceFilterResult(
+                      selectedCorridor,
+                      'all',
+                      searchQuery,
+                      t('mapAllCommunes')
+                    );
                     trackEvent('map_filter_change', {
                       filter_type: 'commune',
                       filter_value: 'all'
@@ -1019,6 +1065,12 @@ export function MapTab({
                       onClick={() => {
                         const next = active ? 'all' : commune;
                         setSelectedCommune(next);
+                        announceFilterResult(
+                          selectedCorridor,
+                          next,
+                          searchQuery,
+                          next === 'all' ? t('mapAllCommunes') : localizeCommune(next)
+                        );
                         trackEvent('map_filter_change', {
                           filter_type: 'commune',
                           filter_value: next
@@ -1321,6 +1373,16 @@ export function MapTab({
           </span>
         </div>
         <span className="font-mono text-[10px]">{t('mapLegendScaleNote')}</span>
+      </div>
+
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="map-filter-live-region"
+        className="sr-only"
+      >
+        {filterAnnouncement}
       </div>
 
       {/* Keyboard-Accessible Station Quick-Jump List (Fallback for Leaflet Markers) */}

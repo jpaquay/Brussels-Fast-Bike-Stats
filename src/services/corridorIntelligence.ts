@@ -195,7 +195,8 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
   return CORRIDORS.map((meta) => {
     const members = (byCorridor.get(meta.id) ?? []).slice().sort((a, b) => {
       if (b.liveDayCount !== a.liveDayCount) return b.liveDayCount - a.liveDayCount;
-      return b.compositeDeltaPct - a.compositeDeltaPct;
+      if (b.compositeDeltaPct !== a.compositeDeltaPct) return b.compositeDeltaPct - a.compositeDeltaPct;
+      return a.stationId.localeCompare(b.stationId);
     });
 
     const totalDayCount = members.reduce((sum, s) => sum + s.liveDayCount, 0);

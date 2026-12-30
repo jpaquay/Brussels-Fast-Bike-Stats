@@ -33,6 +33,11 @@ import {
 import { COUNTER_PHOTOS } from '../data/counterPhotos';
 import { getStationById } from '../data/stations';
 import { computeCorridorIntelligence, escapeCsvField } from '../services/corridorIntelligence';
+import {
+  computeSafeAxisUpperBound,
+  formatAxisTick,
+  formatPercentAxisTick,
+} from '../services/chartAxis';
 import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { useI18n } from '../i18n/useI18n';
 import type { TranslationKey } from '../i18n/translations';
@@ -613,6 +618,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   const [selectedIsolatedCounter, setSelectedIsolatedCounter] = useState<string>('CB1142');
   const [commuterViewMode, setCommuterViewMode] = useState<'daily' | 'hourly'>('daily');
   const [csvExported, setCsvExported] = useState(false);
+  const [filterAnnouncement, setFilterAnnouncement] = useState('');
   const [liveStationMap, setLiveStationMap] = useState<{ [id: string]: { day_cnt: number; hour_cnt: number; year_cnt: number } }>({});
   const [apiCorridors, setApiCorridors] = useState<{
     source: string;
@@ -934,8 +940,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
   const toggleYear = (year: string) => {
     const willBeActive = !activeYears.includes(year);
-    setActiveYears(prev =>
-      prev.includes(year) ? prev.filter(y => y !== year) : [...prev, year]
+    const nextYears = activeYears.includes(year)
+      ? activeYears.filter(y => y !== year)
+      : [...activeYears, year];
+    setActiveYears(nextYears);
+    setFilterAnnouncement(
+      `${year}: ${willBeActive ? 'ON' : 'OFF'} (${nextYears.length})`
     );
     trackEvent('analytics_interact', {
       action: 'year_toggle',
@@ -952,6 +962,57 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     });
   };
 
+  const monthlyYAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        localizedScatterData.flatMap((row: Record<string, any>) =>
+          ALL_YEAR_KEYS.map((yr) => row[yr])
+        ),
+        { minMax: 1_600_000 }
+      ),
+    [localizedScatterData]
+  );
+
+  const annualYAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        aggStats.perYearTotals.map(
+          (row: Record<string, any>) =>
+            toNonNegativeFinite(row.total, 0) +
+            toNonNegativeFinite(row.remainingProjected, 0)
+        ),
+        { minMax: 15_000_000 }
+      ),
+    [aggStats.perYearTotals]
+  );
+
+  const dailyYAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        localizedDayOfWeekData.map((row: Record<string, any>) => row.count),
+        { minMax: 1_000 }
+      ),
+    [localizedDayOfWeekData]
+  );
+
+  const hourlyYAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        hourlySignatureData.flatMap((pt) => [pt.weekday, pt.weekend]),
+        { minMax: 100 }
+      ),
+    [hourlySignatureData]
+  );
+
+  const topRecordsXAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        aggStats.topRecordDays.map((row: Record<string, any>) => row.count),
+        { minMax: 1_000 }
+      ),
+    [aggStats.topRecordDays]
+  );
+
   const currentMonthIdxActive =
     typeof aggStats.currentMonthIdx === 'number'
       ? aggStats.currentMonthIdx
@@ -959,6 +1020,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
   return (
     <div className="flex flex-col gap-6 w-full pb-12 min-w-0">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="analytics-live-region"
+        className="sr-only"
+      >
+        {filterAnnouncement}
+      </div>
 
       {/* Top Banner: Multi-Year Growth Metrics + CSV Open-Data Export */}
       <div className={`border p-4 sm:p-6 rounded-3xl relative overflow-hidden transition-colors ${cardBgClass}`}>
@@ -1110,8 +1180,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               <YAxis
                 stroke={chartStyles.axisStroke}
                 fontSize={11}
-                domain={[0, 1600000]}
-                tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
+                domain={[0, monthlyYAxisMax]}
+                tickFormatter={formatAxisTick}
               />
               <Tooltip
                 contentStyle={chartStyles.scatterTooltip}
@@ -1218,8 +1288,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 <YAxis
                   stroke={chartStyles.axisStroke}
                   fontSize={10}
-                  domain={[0, 1600000]}
-                  tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
+                  domain={[0, monthlyYAxisMax]}
+                  tickFormatter={formatAxisTick}
                 />
                 <Tooltip
                   contentStyle={chartStyles.standardTooltip}
@@ -1258,8 +1328,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   <YAxis
                     stroke={chartStyles.axisStroke}
                     fontSize={10}
-                    domain={[0, 15000000]}
-                    tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000000).toFixed(0)}M`}
+                    domain={[0, annualYAxisMax]}
+                    tickFormatter={formatAxisTick}
                   />
                   <Tooltip
                     contentStyle={chartStyles.standardTooltip}
@@ -1330,7 +1400,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     type="number"
                     stroke={chartStyles.axisStroke}
                     fontSize={10}
-                    tickFormatter={(v) => `${toNonNegativeFinite(v, 0)}%`}
+                    domain={[0, 100]}
+                    tickFormatter={(v) => formatPercentAxisTick(v)}
                   />
                   <YAxis
                     dataKey="localizedName"
@@ -1420,6 +1491,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   const selectMode = (m: 'daily' | 'hourly') => {
                     if (commuterViewMode !== m) {
                       setCommuterViewMode(m);
+                      setFilterAnnouncement(
+                        m === 'daily'
+                          ? t('analyticsDailyProfileBtn')
+                          : t('analyticsHourlyCurveBtn')
+                      );
                       trackEvent('analytics_interact', {
                         action: 'commuter_view',
                         filter_value: m,
@@ -1479,7 +1555,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                         <BarChart data={localizedDayOfWeekData} margin={DAILY_BAR_MARGIN}>
                           <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                           <XAxis dataKey="dayLabel" stroke={chartStyles.axisStroke} fontSize={11} />
-                          <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`} />
+                          <YAxis stroke={chartStyles.axisStroke} fontSize={10} domain={[0, dailyYAxisMax]} tickFormatter={formatAxisTick} />
                           <Tooltip
                             contentStyle={chartStyles.standardTooltip}
                             formatter={(val: any, _name: any, props: any) => {
@@ -1510,7 +1586,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       <AreaChart data={hourlySignatureData} margin={HOURLY_AREA_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                         <XAxis dataKey="hour" stroke={chartStyles.axisStroke} fontSize={10} interval={2} />
-                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(1)}k`} />
+                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} domain={[0, hourlyYAxisMax]} tickFormatter={formatAxisTick} />
                         <Tooltip
                           contentStyle={chartStyles.standardTooltip}
                           formatter={(val: any, name: any) => [
@@ -1602,8 +1678,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 type="number"
                 stroke={chartStyles.axisStrong}
                 fontSize={11}
+                domain={[0, topRecordsXAxisMax]}
                 tick={chartStyles.recordTick}
-                tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
+                tickFormatter={formatAxisTick}
               />
               <YAxis
                 dataKey="date"
@@ -1646,6 +1723,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setSelectedIsolatedCounter(nextId);
+                  setFilterAnnouncement(`${t('analyticsPanel7Title')}: ${nextId}`);
                   trackEvent('analytics_interact', {
                     action: 'station_isolator',
                     filter_value: nextId,

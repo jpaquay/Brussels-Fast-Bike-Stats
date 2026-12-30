@@ -353,6 +353,7 @@ export default function App() {
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [hasOpenedShareModal, setHasOpenedShareModal] = useState<boolean>(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState<boolean>(false);
+  const [tabAnnouncement, setTabAnnouncement] = useState<string>('');
 
   const infoModalRef = useRef<HTMLDivElement | null>(null);
   const privacyDialogRef = useRef<HTMLDialogElement>(null);
@@ -501,6 +502,17 @@ export default function App() {
           ui_lang: lang,
           ui_theme: theme,
         });
+        const tabLabel =
+          tab === 'dashboard'
+            ? t('navDashboard')
+            : tab === 'hotspots'
+              ? t('navMap')
+              : tab === 'analytics'
+                ? t('navStats')
+                : tab === 'help'
+                  ? t('navHelp')
+                  : t('navDocs');
+        setTabAnnouncement(tabLabel);
       }
       setActiveTab(tab);
       syncDeepLinkUrl({
@@ -511,7 +523,7 @@ export default function App() {
         push: true,
       });
     },
-    [activeTab, lang, theme, selectedCounterId, compareCounterId],
+    [activeTab, lang, theme, selectedCounterId, compareCounterId, t],
   );
 
   // Fetch Live Weather for Brussels (cancels any superseded in-flight request)
@@ -1175,6 +1187,15 @@ export default function App() {
 
       {/* Scrollable Main Content Container */}
       <main id="main-content" tabIndex={-1} className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar scroll-pt-28 sm:scroll-pt-20 scroll-pb-24 sm:scroll-pb-16 outline-none">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="app-tab-live-region"
+          className="sr-only"
+        >
+          {tabAnnouncement}
+        </div>
         <section className="w-full flex flex-col gap-5 sm:gap-6 p-4 sm:p-6 pt-28 sm:pt-20 pb-24 sm:pb-16 transition-all duration-300">
           {/* Stale-Data / Offline Indicator Banner */}
           {isDataStale && (
