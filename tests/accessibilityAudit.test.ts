@@ -68,4 +68,45 @@ describe("WCAG 2.1 AA Accessibility, Keyboard Navigation & ARIA Regression Suite
       }
     }
   });
+
+  it("6. WCAG 2.2 SC 2.4.11 Focus Not Obscured: main scroll container reserves padding for fixed header", () => {
+    const appPath = path.join(process.cwd(), "src", "App.tsx");
+    const appSrc = fs.readFileSync(appPath, "utf8");
+    const mainTag = /<main\b[^>]*>/.exec(appSrc)?.[0] ?? "";
+    assert.match(mainTag, /scroll-pt-\d+/, "<main> must set scroll-padding-top so focused elements are not obscured by the fixed header");
+  });
+
+  it("7. WCAG 2.2 SC 1.4.3 Contrast: StationDuelModal & MapTab avoid bare low-contrast light-mode text classes", () => {
+    const duelSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "StationDuelModal.tsx"), "utf8");
+    const mapSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "MapTab.tsx"), "utf8");
+
+    // No bare text-slate-400 / text-emerald-500 / text-blue-500 / text-amber-500 / text-purple-500 without dark: or placeholder:
+    for (const [name, src] of [
+      ["StationDuelModal.tsx", duelSrc],
+      ["MapTab.tsx", mapSrc],
+    ] as const) {
+      const bareLowContrast = src.match(/(?<!dark:)(?<!placeholder:)\btext-(?:slate-400|emerald-500|blue-500|amber-500|purple-500)\b/g);
+      assert.equal(
+        bareLowContrast,
+        null,
+        `${name} contains bare low-contrast light-mode text classes: ${bareLowContrast?.join(", ")}`,
+      );
+    }
+  });
+
+  it("8. Decorative status/header icons in updated components carry aria-hidden=\"true\"", () => {
+    const appSrc = fs.readFileSync(path.join(process.cwd(), "src", "App.tsx"), "utf8");
+    assert.match(appSrc, /<AlertTriangle[^>]*aria-hidden="true"/);
+    assert.match(appSrc, /<RefreshCw[^>]*aria-hidden="true"/);
+
+    const mapSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "MapTab.tsx"), "utf8");
+    assert.match(mapSrc, /<AlertCircle[^>]*aria-hidden="true"/);
+
+    const duelSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "StationDuelModal.tsx"), "utf8");
+    assert.match(duelSrc, /<Gauge[^>]*aria-hidden="true"/);
+    assert.match(duelSrc, /<Calendar[^>]*aria-hidden="true"/);
+
+    const counterSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "CounterDetails.tsx"), "utf8");
+    assert.match(counterSrc, /<Award[^>]*aria-hidden="true"/);
+  });
 });

@@ -617,7 +617,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       const drop = Math.round(14 - temp * 1.2);
       return {
         pct: `-${drop}%`,
-        color: 'text-blue-500 dark:text-blue-400',
+        color: 'text-blue-700 dark:text-blue-400',
         badge: t('tempBadgeCold'),
       };
     }

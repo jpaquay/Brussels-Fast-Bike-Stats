@@ -54,7 +54,33 @@ function isFreshEnough(response) {
   const cachedAtHeader = response.headers.get('x-sw-cached-at');
   if (!cachedAtHeader) return true;
   const cachedAt = Number(cachedAtHeader);
-  return Number.isFinite(cachedAt) && Date.now() - cachedAt <= API_CACHE_MAX_AGE_MS;
+  if (!Number.isFinite(cachedAt) || cachedAt <= 0) return false;
+  const age = Date.now() - cachedAt;
+  return age >= -60_000 && age <= API_CACHE_MAX_AGE_MS;
+}
+
+function offlineResponse(message, isJson) {
+  if (isJson) {
+    return new Response(
+      JSON.stringify({ error: message }),
+      {
+        status: 503,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      },
+    );
+  }
+  return new Response(message, {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+async function openCacheSafe(name) {
+  try {
+    return await caches.open(name);
+  } catch {
+    return null;
+  }
 }
 
 self.addEventListener('install', (event) => {
@@ -81,62 +107,119 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function networkFirstApi(request) {
-  const cache = await caches.open(API_CACHE);
+async function matchApiFallback(cache, request) {
+  if (!cache) return null;
   try {
-    const response = await fetch(request);
-    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
-    if (response && response.ok && response.type === 'basic' && !cacheControl.includes('no-store')) {
-      const headers = new Headers(response.headers);
-      headers.set('x-sw-cached-at', String(Date.now()));
-      const stamped = new Response(response.clone().body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
-      await cache.put(request, stamped).catch(() => {});
-      await trimApiCache(cache).catch(() => {});
-    }
-    return response;
-  } catch {
     const cached = await cache.match(request);
     if (cached && isFreshEnough(cached)) {
       return cached;
     }
-    return new Response(
-      JSON.stringify({ error: 'Offline and no cached data available.' }),
-      {
-        status: 503,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      },
-    );
+  } catch {
+    // Ignore cache read failures and fall through to 503
+  }
+  return null;
+}
+
+async function networkFirstApi(request) {
+  const cache = await openCacheSafe(API_CACHE);
+  try {
+    const response = await fetch(request);
+    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+    const isCacheableStatus =
+      response && response.ok && response.status !== 204 && response.status !== 205;
+    if (cache && isCacheableStatus && response.type === 'basic' && !cacheControl.includes('no-store')) {
+      try {
+        const headers = new Headers(response.headers);
+        headers.set('x-sw-cached-at', String(Date.now()));
+        const stamped = new Response(response.clone().body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+        // Delete existing key first so re-insertion refreshes LRU order.
+        await cache.delete(request).catch(() => {});
+        await cache.put(request, stamped);
+        await trimApiCache(cache);
+      } catch {
+        // Ignore storage quota or body-clone errors; still return live response.
+      }
+    } else if (response && response.status >= 500) {
+      const fallback = await matchApiFallback(cache, request);
+      if (fallback) {
+        return fallback;
+      }
+    }
+    return response;
+  } catch {
+    const fallback = await matchApiFallback(cache, request);
+    if (fallback) {
+      return fallback;
+    }
+    return offlineResponse('Offline and no cached data available.', true);
+  }
+}
+
+async function networkFirstNavigate(request) {
+  const cache = await openCacheSafe(STATIC_CACHE);
+  try {
+    return await fetch(request);
+  } catch {
+    if (cache) {
+      try {
+        const shellUrl = new URL('/', self.location.origin).href;
+        const shell = (await cache.match(shellUrl)) || (await cache.match('/'));
+        if (shell) {
+          return shell;
+        }
+      } catch {
+        // Ignore cache read failures
+      }
+    }
+    return offlineResponse('Offline and no cached app shell available.', false);
   }
 }
 
 async function cacheFirstImmutable(request) {
-  const cache = await caches.open(STATIC_CACHE);
-  const cached = await cache.match(request);
-  if (cached) {
-    return cached;
+  const cache = await openCacheSafe(STATIC_CACHE);
+  if (cache) {
+    try {
+      const cached = await cache.match(request);
+      if (cached) {
+        return cached;
+      }
+    } catch {
+      // Ignore cache read failures
+    }
   }
-  const response = await fetch(request);
-  if (response && response.ok && response.type === 'basic') {
-    await cache.put(request, response.clone()).catch(() => {});
+  try {
+    const response = await fetch(request);
+    if (cache && response && response.ok && response.type === 'basic') {
+      await cache.put(request, response.clone()).catch(() => {});
+    }
+    return response;
+  } catch {
+    return offlineResponse('Offline and asset not cached.', false);
   }
-  return response;
 }
 
 async function staleWhileRevalidateStatic(request, event) {
-  const cache = await caches.open(STATIC_CACHE);
-  const cached = await cache.match(request);
+  const cache = await openCacheSafe(STATIC_CACHE);
+  let cached;
+  if (cache) {
+    try {
+      cached = await cache.match(request);
+    } catch {
+      cached = undefined;
+    }
+  }
   const networkPromise = fetch(request)
     .then(async (response) => {
-      if (response && response.ok && response.type === 'basic') {
+      if (cache && response && response.ok && response.type === 'basic') {
         await cache.put(request, response.clone()).catch(() => {});
       }
       return response;
     })
-    .catch(() => cached);
+    .catch(() => cached || offlineResponse('Offline and static asset not cached.', false));
 
   if (cached) {
     event.waitUntil(networkPromise);
@@ -153,7 +236,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  const url = new URL(request.url);
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
 
   // Only handle same-origin HTTP(S) requests
   if (url.origin !== self.location.origin) {
@@ -168,6 +256,12 @@ self.addEventListener('fetch', (event) => {
   // Network-first with bounded stale cache fallback for read-only GET API calls
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(networkFirstApi(request));
+    return;
+  }
+
+  // Network-first SPA shell fallback for offline navigation
+  if (request.mode === 'navigate') {
+    event.respondWith(networkFirstNavigate(request));
     return;
   }
 
