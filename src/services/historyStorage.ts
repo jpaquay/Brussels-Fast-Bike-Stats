@@ -35,6 +35,121 @@ function resolveWritableDir(preferredDir: string, fallbackSubdir: string): strin
 const CACHE_DIR = resolveWritableDir(PREFERRED_CACHE_DIR, 'history');
 const SNAPSHOT_DIR = resolveWritableDir(PREFERRED_SNAPSHOT_DIR, 'snapshots');
 
+export const MAX_HISTORY_RECORDS = 1000;
+export const MAX_LOCAL_CACHE_FILES = 500;
+export const MAX_SNAPSHOT_FILES_READ = 400;
+const PROTECTED_CACHE_FILES: ReadonlySet<string> = new Set(['aggregated-stats-v2.json']);
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SNAPSHOT_DAY_COUNT = 10_000_000;
+
+export function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const name = (err as { name?: unknown }).name;
+  return (
+    code === 'ENOSPC' ||
+    code === 'EDQUOT' ||
+    name === 'QuotaExceededError' ||
+    name === 'NS_ERROR_DOM_QUOTA_REACHED'
+  );
+}
+
+/**
+ * Evict oldest JSON cache files when a directory exceeds `maxFiles`, never deleting protected files.
+ */
+export function pruneCacheDirIfNeeded(
+  dirPath: string,
+  maxFiles: number = MAX_LOCAL_CACHE_FILES,
+  protectedFiles: ReadonlySet<string> = PROTECTED_CACHE_FILES
+): number {
+  const cap = Number.isFinite(maxFiles) ? Math.max(0, Math.floor(maxFiles)) : MAX_LOCAL_CACHE_FILES;
+  let removed = 0;
+  try {
+    if (!fs.existsSync(dirPath)) return 0;
+    const entries = fs.readdirSync(dirPath)
+      .filter((name) => name.endsWith('.json') && !protectedFiles.has(name))
+      .map((name) => {
+        const fullPath = path.join(dirPath, name);
+        try {
+          return { name, fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter((entry): entry is { name: string; fullPath: string; mtimeMs: number } => entry !== null);
+
+    if (entries.length <= cap) return 0;
+
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    const toRemove = entries.length - cap;
+    for (let i = 0; i < toRemove; i++) {
+      try {
+        fs.unlinkSync(entries[i].fullPath);
+        removed++;
+      } catch {
+        // Ignore concurrent deletion or permission error
+      }
+    }
+  } catch {
+    // Non-fatal if cache directory cannot be enumerated
+  }
+  return removed;
+}
+
+function writeFileAtomic(
+  filePath: string,
+  serialized: string,
+  dirPath: string = path.dirname(filePath),
+  maxFiles: number = MAX_LOCAL_CACHE_FILES
+): boolean {
+  const doWrite = () => {
+    let tmpPath: string | null = null;
+    try {
+      tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, serialized, 'utf-8');
+      fs.renameSync(tmpPath, filePath);
+      tmpPath = null;
+      return true;
+    } catch (err) {
+      if (tmpPath) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      throw err;
+    }
+  };
+
+  try {
+    pruneCacheDirIfNeeded(dirPath, maxFiles);
+    return doWrite();
+  } catch (err) {
+    if (isQuotaError(err)) {
+      // On disk quota pressure, evict down to half capacity and retry once.
+      const reducedCap = Math.max(1, Math.floor(maxFiles / 2));
+      pruneCacheDirIfNeeded(dirPath, reducedCap);
+      try {
+        return doWrite();
+      } catch {
+        return false;
+      }
+    }
+    throw err;
+  }
+}
+
+function safeUnlink(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Best-effort corrupt cache cleanup
+  }
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // Verified official monthly counts (2019 - 2025) reconciled so SUM(Jan..Dec) === Annual Total for every year:
@@ -89,7 +204,7 @@ export function sanitizeDateRange(rawStart?: string, rawEnd?: string): { startDa
   const now = new Date();
   const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
   const parse = (s?: string): Date | null => {
-    if (!s || !/^\d{8}$/.test(s)) return null;
+    if (typeof s !== 'string' || !/^\d{8}$/.test(s)) return null;
     const y = parseInt(s.slice(0, 4), 10);
     const m = parseInt(s.slice(4, 6), 10) - 1;
     const d = parseInt(s.slice(6, 8), 10);
@@ -210,6 +325,57 @@ function isValidIsoCalendarDate(value: string): boolean {
 }
 
 /**
+ * Sanitize historical count records against prototype-pollution keys, malformed entries,
+ * non-finite/negative counts, and unbounded record counts.
+ */
+export function sanitizeHistoryRecords(
+  raw: unknown,
+  fallbackFeatureID: string
+): Record<string, HistoricalCountRecord> {
+  const clean: Record<string, any> = {};
+  if (!isPlainRecord(raw)) return clean;
+
+  let kept = 0;
+  for (const key of Object.keys(raw)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (kept >= MAX_HISTORY_RECORDS) break;
+
+    const entry = raw[key];
+    if (Array.isArray(entry)) {
+      // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
+      const cleanSeries = entry
+        .slice(0, MAX_HISTORY_RECORDS)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+        .map((v) => Math.round(v));
+      if (cleanSeries.length > 0) {
+        clean[key] = cleanSeries;
+        kept++;
+      }
+      continue;
+    }
+
+    if (!isPlainRecord(entry)) continue;
+    if (typeof entry.count_date !== 'string' || !isValidIsoCalendarDate(entry.count_date)) continue;
+
+    const rawCount = entry.count;
+    if (typeof rawCount !== 'number' || !Number.isFinite(rawCount) || rawCount < 0) continue;
+
+    const featureID =
+      typeof entry.featureID === 'string' && VALID_COUNTERS.has(entry.featureID)
+        ? entry.featureID
+        : fallbackFeatureID;
+
+    clean[key] = {
+      featureID,
+      count_date: entry.count_date,
+      count: Math.round(rawCount)
+    };
+    kept++;
+  }
+  return clean;
+}
+
+/**
  * Retrieve historical count data with local disk + GCS persistent caching
  */
 export async function getHistoricalCounts(
@@ -217,7 +383,8 @@ export async function getHistoricalCounts(
   rawStartDate: string,
   rawEndDate: string
 ): Promise<HistoricalCountsResponse> {
-  const featureID = VALID_COUNTERS.has(rawFeatureID) ? rawFeatureID : 'CB1101';
+  const featureID =
+    typeof rawFeatureID === 'string' && VALID_COUNTERS.has(rawFeatureID) ? rawFeatureID : 'CB1101';
   const { startDate, endDate } = sanitizeDateRange(rawStartDate, rawEndDate);
   const fileName = `${featureID}_${startDate}_${endDate}.json`;
   const localPath = path.join(CACHE_DIR, fileName);
@@ -227,14 +394,19 @@ export async function getHistoricalCounts(
     try {
       const raw = fs.readFileSync(localPath, 'utf-8');
       const json = JSON.parse(raw);
-      if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
-        const fetchedAt = typeof json.fetchedAt === 'string'
-          ? json.fetchedAt
-          : fs.statSync(localPath).mtime.toISOString();
-        return withHistoryFreshness(json.data, 'disk', fetchedAt, featureID, startDate, endDate);
+      if (isPlainRecord(json) && isPlainRecord(json.data)) {
+        const sanitized = sanitizeHistoryRecords(json.data, featureID);
+        if (Object.keys(sanitized).length > 0) {
+          const fetchedAt = typeof json.fetchedAt === 'string'
+            ? json.fetchedAt
+            : fs.statSync(localPath).mtime.toISOString();
+          return withHistoryFreshness(sanitized, 'disk', fetchedAt, featureID, startDate, endDate);
+        }
       }
+      safeUnlink(localPath);
     } catch (e) {
       console.warn(`Cache read error for ${fileName}, refetching...`);
+      safeUnlink(localPath);
     }
   }
 
@@ -247,15 +419,18 @@ export async function getHistoricalCounts(
       if (exists) {
         const [contents] = await file.download();
         const json = JSON.parse(contents.toString('utf-8'));
-        if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
-          const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
-          const enriched = withHistoryFreshness(json.data, 'gcs', fetchedAt, featureID, startDate, endDate);
-          try {
-            fs.writeFileSync(localPath, JSON.stringify(enriched), 'utf-8');
-          } catch {
-            // Non-fatal if local cache directory is read-only
+        if (isPlainRecord(json) && isPlainRecord(json.data)) {
+          const sanitized = sanitizeHistoryRecords(json.data, featureID);
+          if (Object.keys(sanitized).length > 0) {
+            const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
+            const enriched = withHistoryFreshness(sanitized, 'gcs', fetchedAt, featureID, startDate, endDate);
+            try {
+              writeFileAtomic(localPath, JSON.stringify(enriched), CACHE_DIR, MAX_LOCAL_CACHE_FILES);
+            } catch {
+              // Non-fatal if local cache directory is read-only or full
+            }
+            return enriched;
           }
-          return enriched;
         }
       }
     } catch (gcsErr) {
@@ -279,17 +454,20 @@ export async function getHistoricalCounts(
       const trimmed = text.trimStart();
       if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
         const json = JSON.parse(trimmed);
-        if (isPlainRecord(json) && isPlainRecord(json.data) && Object.keys(json.data).length > 0) {
-          const enriched = withHistoryFreshness(
-            json.data,
-            'live',
-            new Date().toISOString(),
-            featureID,
-            startDate,
-            endDate
-          );
-          persistCache(fileName, enriched).catch(console.error);
-          return enriched;
+        if (isPlainRecord(json) && isPlainRecord(json.data)) {
+          const sanitized = sanitizeHistoryRecords(json.data, featureID);
+          if (Object.keys(sanitized).length > 0) {
+            const enriched = withHistoryFreshness(
+              sanitized,
+              'live',
+              new Date().toISOString(),
+              featureID,
+              startDate,
+              endDate
+            );
+            persistCache(fileName, enriched).catch(console.error);
+            return enriched;
+          }
         }
       }
     }
@@ -304,17 +482,13 @@ export async function getHistoricalCounts(
 }
 
 /**
- * Persist cache file to local disk (atomically via temp file + rename) and upload to GCS bucket
+ * Persist cache file to local disk (atomically with entry cap & quota recovery) and upload to GCS bucket
  */
 async function persistCache(fileName: string, data: any) {
-  let tmpPath: string | null = null;
   try {
     const serialized = JSON.stringify(data);
     const localPath = path.join(CACHE_DIR, fileName);
-    tmpPath = `${localPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, serialized, 'utf-8');
-    fs.renameSync(tmpPath, localPath);
-    tmpPath = null;
+    writeFileAtomic(localPath, serialized, CACHE_DIR, MAX_LOCAL_CACHE_FILES);
 
     if (storage) {
       const bucket = storage.bucket(BUCKET_NAME);
@@ -325,13 +499,6 @@ async function persistCache(fileName: string, data: any) {
       });
     }
   } catch (err) {
-    if (tmpPath) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore cleanup failure
-      }
-    }
     console.error(`Failed to persist cache for ${fileName}:`, err);
   }
 }
@@ -369,8 +536,6 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
   }
   if (yearSum === 0) return;
 
-  lastSnapshotDate = todayIso;
-
   const snapshot = {
     date: todayIso,
     capturedAt: new Date().toISOString(),
@@ -379,18 +544,25 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
     counters: liveDataMap
   };
 
+  let persisted = false;
   try {
+    const serialized = JSON.stringify(snapshot);
     const localSnapPath = path.join(SNAPSHOT_DIR, `${todayIso}.json`);
-    fs.writeFileSync(localSnapPath, JSON.stringify(snapshot), 'utf-8');
+    persisted = writeFileAtomic(localSnapPath, serialized, SNAPSHOT_DIR, MAX_SNAPSHOT_FILES_READ);
     if (storage) {
       const bucket = storage.bucket(BUCKET_NAME);
-      await bucket.file(`daily-snapshots/${todayIso}.json`).save(JSON.stringify(snapshot), {
+      await bucket.file(`daily-snapshots/${todayIso}.json`).save(serialized, {
         contentType: 'application/json',
         resumable: false
       });
+      persisted = true;
     }
   } catch (e) {
     console.warn('Daily snapshot persist warning:', e);
+  }
+
+  if (persisted) {
+    lastSnapshotDate = todayIso;
   }
 }
 
@@ -459,11 +631,15 @@ export function computeReconciledStats(
     { year: '2026', total: ytdTotal, projected: projectedFullYear, fill: '#10b981' }
   ];
 
-  // Read any persisted daily snapshots from local disk to enrich Top Days & Day-of-Week Averages dynamically
+  // Read any persisted daily snapshots from local disk (bounded) to enrich Top Days & Day-of-Week Averages dynamically
   const snapshotDays: Array<{ date: string; count: number }> = [];
   try {
     if (fs.existsSync(SNAPSHOT_DIR)) {
-      const files = fs.readdirSync(SNAPSHOT_DIR).filter(f => f.endsWith('.json'));
+      const files = fs.readdirSync(SNAPSHOT_DIR)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .reverse()
+        .slice(0, MAX_SNAPSHOT_FILES_READ);
       for (const file of files) {
         try {
           const snap = JSON.parse(fs.readFileSync(path.join(SNAPSHOT_DIR, file), 'utf-8'));
@@ -473,7 +649,8 @@ export function computeReconciledStats(
             isValidIsoCalendarDate(snap.date) &&
             typeof snap.totalDayCnt === 'number' &&
             Number.isFinite(snap.totalDayCnt) &&
-            snap.totalDayCnt > 0
+            snap.totalDayCnt > 0 &&
+            snap.totalDayCnt <= MAX_SNAPSHOT_DAY_COUNT
           ) {
             snapshotDays.push({ date: snap.date, count: Math.round(snap.totalDayCnt) });
           }
@@ -673,8 +850,14 @@ export async function getAggregatedStats(
         parsed.dottedScatterData.length === 12 &&
         Array.isArray(parsed.perYearTotals) &&
         parsed.perYearTotals.length > 0 &&
+        Array.isArray(parsed.topRecordDays) &&
+        Array.isArray(parsed.dayOfWeekAverage) &&
         Number.isFinite(parsed.ytdTotal) &&
-        Number.isFinite(parsed.projectedFullYear)
+        Number.isFinite(parsed.projectedFullYear) &&
+        Number.isFinite(parsed.currentMonthMtd) &&
+        Number.isFinite(parsed.completedMonthsSum) &&
+        Number.isFinite(parsed.weekdayAvg) &&
+        Number.isFinite(parsed.weekendAvg)
       ) {
         const fetchedAt = typeof parsed.fetchedAt === 'string'
           ? parsed.fetchedAt
@@ -695,7 +878,9 @@ export async function getAggregatedStats(
         revalidateAggregatedStats(liveDataMap).catch(console.error);
         return diskStats;
       }
+      safeUnlink(localAggPath);
     } catch (e) {
+      safeUnlink(localAggPath);
       // Proceed to fresh calculation
     }
   }
@@ -717,6 +902,7 @@ export function isBackfillRunning(): boolean {
  * Execute full multi-year background backfill (2018-2026) for all counters
  */
 export async function runFullBackfill(counters: string[]) {
+  if (!Array.isArray(counters)) return;
   if (backfillInProgress) {
     console.warn('Historical backfill already in progress; skipping duplicate invocation.');
     return;
@@ -727,6 +913,7 @@ export async function runFullBackfill(counters: string[]) {
 
   try {
     for (const counterId of counters) {
+      if (typeof counterId !== 'string' || !counterId) continue;
       for (const year of years) {
         const sDate = `${year}0101`;
         const eDate = `${year}1231`;
