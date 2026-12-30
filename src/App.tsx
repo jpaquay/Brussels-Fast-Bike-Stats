@@ -356,12 +356,21 @@ export default function App() {
 
   const infoModalRef = useRef<HTMLDivElement | null>(null);
   const privacyDialogRef = useRef<HTMLDialogElement>(null);
+  const privacyTriggerRef = useRef<HTMLElement | null>(null);
   const weatherAbortRef = useRef<AbortController | null>(null);
   const bikeAbortRef = useRef<AbortController | null>(null);
 
   const openPrivacyDialog = useCallback(() => {
     const dlg = privacyDialogRef.current;
     if (!dlg) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body &&
+      !dlg.contains(document.activeElement)
+    ) {
+      privacyTriggerRef.current = document.activeElement;
+    }
     if (!dlg.open) {
       if (typeof dlg.showModal === 'function') {
         dlg.showModal();
@@ -372,16 +381,42 @@ export default function App() {
     setIsPrivacyOpen(true);
   }, []);
 
-  const closePrivacyDialog = useCallback(() => {
+  const closePrivacyDialog = useCallback((restoreFocus = true) => {
     const dlg = privacyDialogRef.current;
+    if (!restoreFocus) {
+      privacyTriggerRef.current = null;
+    }
     setIsPrivacyOpen(false);
-    if (!dlg) return;
-    if (typeof dlg.close === 'function') {
-      if (dlg.open) dlg.close();
-    } else {
-      dlg.removeAttribute('open');
+    if (dlg) {
+      if (typeof dlg.close === 'function') {
+        if (dlg.open) dlg.close();
+      } else {
+        dlg.removeAttribute('open');
+      }
     }
   }, []);
+
+  useEffect(() => {
+    if (isPrivacyOpen || typeof window === 'undefined') return;
+    const trigger = privacyTriggerRef.current;
+    if (!trigger) return;
+    privacyTriggerRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (
+        trigger.isConnected &&
+        !trigger.hasAttribute('disabled') &&
+        trigger.getClientRects().length > 0 &&
+        !trigger.closest?.('[inert], [aria-hidden="true"]')
+      ) {
+        try {
+          trigger.focus();
+        } catch {
+          // Ignore focus restoration errors on detached/hidden nodes
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPrivacyOpen]);
 
   const closeInfoModal = useCallback(() => setShowInfoModal(false), []);
   const closeChatDrawer = useCallback(() => setIsChatOpen(false), []);
@@ -1323,7 +1358,7 @@ export default function App() {
                       const leadingCorridor = corridorReport.corridors[0];
                       const leadingName = leadingCorridor
                         ? localizeCorridor(leadingCorridor.corridor)
-                        : localizeCorridor('eu-quarter');
+                        : '—';
                       return (
                         <>
                           <div
@@ -1367,8 +1402,8 @@ export default function App() {
                               {dashboardMetrics.hasLiveBikeData ? leadingName : '—'}
                             </p>
                             <p className="text-[11px] font-bold text-blue-700 dark:text-blue-400 tabular-nums mt-0.5">
-                              {dashboardMetrics.hasLiveBikeData
-                                ? `${formatNumber(leadingCorridor?.totalDayCount ?? 0)} ${t('bikesUnit')}`
+                              {dashboardMetrics.hasLiveBikeData && leadingCorridor
+                                ? `${formatNumber(leadingCorridor.totalDayCount)} ${t('bikesUnit')}`
                                 : '—'}
                             </p>
                           </div>
@@ -1678,7 +1713,8 @@ export default function App() {
         >
           <div
             ref={infoModalRef}
-            className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl cursor-default ${
+            tabIndex={-1}
+            className={`w-full max-w-lg p-6 rounded-3xl border shadow-2xl cursor-default outline-none ${
               isDark
                 ? 'bg-[#0f172a] border-white/20 text-slate-100'
                 : 'bg-white border-slate-200 text-slate-900'
@@ -1897,7 +1933,7 @@ export default function App() {
             </h2>
             <button
               type="button"
-              onClick={closePrivacyDialog}
+              onClick={() => closePrivacyDialog()}
               aria-label={t('closeModal')}
               className={`p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-full cursor-pointer ${
                 isDark
@@ -1920,7 +1956,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                closePrivacyDialog();
+                closePrivacyDialog(false);
                 setShowInfoModal(true);
               }}
               className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline py-1 min-h-[24px] cursor-pointer"
@@ -1929,7 +1965,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={closePrivacyDialog}
+              onClick={() => closePrivacyDialog()}
               className="px-4 py-2 min-h-[32px] bg-emerald-700 text-white rounded-xl text-xs font-bold hover:bg-emerald-800 transition-all cursor-pointer"
             >
               {t('closeModal')}

@@ -222,7 +222,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const dateStamp = new Date().toISOString().slice(0, 10);
   const topCorridorStr = topCorridor
     ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(safeFinite(topCorridor.totalDayCount))})`
-    : localizeCorridor('eu-quarter');
+    : '—';
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
   const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://fb.netdev.be';

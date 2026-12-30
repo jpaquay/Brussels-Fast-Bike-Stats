@@ -397,6 +397,62 @@ describe('CSV & JSON export hardening edge cases', () => {
     assert.equal(parsedCompact.schema, 'fb.netdev.be/corridor-intelligence/v1');
     assert.equal(parsedCompact.data.networkTotals.activeStations, 0);
   });
+
+  it('tolerates null/sparse rows, quotes, CRLF/LF newlines, and Unicode FR/NL/EN text in CSV/JSON exports', () => {
+    const sparseStationCsv = buildStationHistoryCsv(
+      {
+        ...STATIONS[0],
+        shortLabel: 'CB1101 — "Rue de la Loi", Chaussée\r\nd\'Ixelles / Zoniënwoud',
+      },
+      [
+        null as unknown as { date: string; fullDate: string; count: number },
+        { date: '09-03', fullDate: '2026-09-03', count: 55 },
+      ],
+    );
+    assert.ok(sparseStationCsv.includes('""Rue de la Loi""'));
+    assert.ok(sparseStationCsv.includes('Zoniënwoud'));
+    assert.ok(sparseStationCsv.includes(',55\r\n'));
+
+    const nullHistoryCsv = buildHistoricalSeriesCsv(
+      null as unknown as ReadonlyArray<Record<string, unknown>>,
+    );
+    assert.equal(
+      nullHistoryCsv,
+      'month,2019,2020,2021,2022,2023,2024,2025,2026\r\nAnnual Total,0,0,0,0,0,0,0,0\r\n',
+    );
+
+    const sparseReportCsv = formatCorridorReportAsCsv({
+      stations: [null as unknown as never],
+    } as unknown as ReturnType<typeof computeCorridorIntelligence>);
+    assert.equal(sparseReportCsv.trimEnd().split('\r\n').length, 1);
+
+    const sparseSummaryCsv = formatCorridorsSummaryAsCsv([
+      null as unknown as never,
+      {
+        corridor: 'eu-quarter',
+        name: 'Quartier Européen, "Schuman"\nAxis',
+        stationCount: 1,
+        activeStationCount: 1,
+        totalDayCount: 100,
+        totalHourCount: 10,
+        baselineDayCount: 80,
+        deltaPct: 25,
+        status: 'surge',
+        avgSpeedKmh: 19,
+        ecoImpact: null,
+        topStation: null,
+      } as unknown as never,
+    ]);
+    assert.ok(sparseSummaryCsv.includes('"Quartier Européen, ""Schuman""\nAxis"'));
+    assert.doesNotMatch(sparseSummaryCsv, /NaN|Infinity/);
+
+    const nullJson = JSON.parse(
+      formatCorridorReportAsJson(null as unknown as ReturnType<typeof computeCorridorIntelligence>),
+    );
+    assert.equal(nullJson.schema, 'fb.netdev.be/corridor-intelligence/v1');
+    assert.equal(nullJson.data, null);
+    assert.equal(typeof nullJson.generatedAt, 'string');
+  });
 });
 
 describe('Service Worker cache invalidation & versioning edge cases', () => {

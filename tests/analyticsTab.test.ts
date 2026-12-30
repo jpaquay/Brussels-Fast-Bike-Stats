@@ -560,7 +560,7 @@ describe('AnalyticsTab interactive controls, keyboard nav, and edge states', () 
 
     const createdLinks: Array<{ href: string; download: string; clicked: boolean }> = [];
     let revokedUrl: string | null = null;
-    let scheduledCb: (() => void) | null = null;
+    const scheduledCbs: Array<{ fn: () => void; ms: number }> = [];
     const origSetTimeout = globalThis.setTimeout;
 
     const mockDocument = {
@@ -586,10 +586,11 @@ describe('AnalyticsTab interactive controls, keyboard nav, and edge states', () 
         window: { location: { search: '' }, ndTrack: spy.ndTrack },
         document: mockDocument,
         URL: mockUrl,
-        setTimeout: (fn: () => void) => {
-          scheduledCb = fn;
-          return 1;
+        setTimeout: (fn: () => void, ms = 0) => {
+          scheduledCbs.push({ fn, ms });
+          return scheduledCbs.length;
         },
+        clearTimeout: () => {},
       },
       () => {
         let tree = harness.render(props);
@@ -604,6 +605,12 @@ describe('AnalyticsTab interactive controls, keyboard nav, and edge states', () 
         assert.equal(createdLinks[0].clicked, true);
         assert.equal(createdLinks[0].href, 'blob:mock-analytics-csv');
         assert.match(createdLinks[0].download, /^brussels-cycling-2019-2026-series-\d{4}-\d{2}-\d{2}\.csv$/);
+        assert.equal(revokedUrl, null, 'object URL must not be revoked synchronously before download starts');
+        const revokeTimer = scheduledCbs.find((t) => t.ms === 1000);
+        const labelTimer = scheduledCbs.find((t) => t.ms === 2500);
+        assert.ok(revokeTimer);
+        assert.ok(labelTimer);
+        revokeTimer.fn();
         assert.equal(revokedUrl, 'blob:mock-analytics-csv');
         assert.deepEqual(spy.events.at(-1), {
           name: 'data_export',
@@ -614,8 +621,7 @@ describe('AnalyticsTab interactive controls, keyboard nav, and edge states', () 
         assert.ok(extractText(tree).includes(translate('en', 'analyticsExportedCsv')));
 
         // Clearing timeout reverts label
-        assert.ok(scheduledCb);
-        scheduledCb();
+        labelTimer.fn();
         tree = harness.render(props);
         assert.ok(extractText(tree).includes(translate('en', 'analyticsExportCsv')));
 

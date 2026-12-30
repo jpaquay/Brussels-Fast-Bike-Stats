@@ -380,13 +380,17 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
     'observed_at'
   ] as const;
 
-  const rows = report.stations.map((station) => {
+  const safeStations = Array.isArray(report?.stations)
+    ? report.stations.filter((station): station is StationMomentum => Boolean(station && typeof station === 'object'))
+    : [];
+
+  const rows = safeStations.map((station) => {
     const eco = calculateEcologicalImpact(station.liveDayCount);
     return [
-      station.stationId,
-      station.shortLabel,
-      station.corridor,
-      station.district,
+      station.stationId ?? '',
+      station.shortLabel ?? '',
+      station.corridor ?? '',
+      station.district ?? '',
       station.liveDayCount,
       station.liveHourCount,
       station.baselineDayCount,
@@ -394,7 +398,7 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
       station.dayDeltaPct,
       station.hourDeltaPct,
       station.compositeDeltaPct,
-      station.status,
+      station.status ?? '',
       eco.estimatedKmCycled,
       eco.co2AvoidedKg,
       station.observedAt ?? ''
@@ -425,22 +429,31 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
     'top_station_id'
   ] as const;
 
-  const rows = corridors.map((c) => [
-    c.corridor,
-    c.name,
-    c.stationCount,
-    c.activeStationCount,
-    c.totalDayCount,
-    c.totalHourCount,
-    c.baselineDayCount,
-    c.deltaPct,
-    c.status,
-    c.avgSpeedKmh,
-    c.ecoImpact.estimatedKmCycled,
-    c.ecoImpact.co2AvoidedKg,
-    c.ecoImpact.carCommutesAvoided,
-    c.topStation?.stationId ?? ''
-  ]);
+  const safeCorridors = Array.isArray(corridors)
+    ? corridors.filter((c): c is CorridorRollup => Boolean(c && typeof c === 'object'))
+    : [];
+
+  const rows = safeCorridors.map((c) => {
+    const eco = c.ecoImpact && typeof c.ecoImpact === 'object'
+      ? c.ecoImpact
+      : calculateEcologicalImpact(c.totalDayCount);
+    return [
+      c.corridor ?? '',
+      c.name ?? '',
+      c.stationCount,
+      c.activeStationCount,
+      c.totalDayCount,
+      c.totalHourCount,
+      c.baselineDayCount,
+      c.deltaPct,
+      c.status ?? '',
+      c.avgSpeedKmh,
+      eco.estimatedKmCycled,
+      eco.co2AvoidedKg,
+      eco.carCommutesAvoided,
+      c.topStation?.stationId ?? ''
+    ];
+  });
 
   return serializeCsvRows(headers, rows);
 }
@@ -456,8 +469,11 @@ export function formatCorridorReportAsJson(
     schema: 'fb.netdev.be/corridor-intelligence/v1',
     license: 'CC-BY-SA-4.0',
     source: 'Brussels Mobility / fb.netdev.be',
-    generatedAt: report.generatedAt,
-    data: report
+    generatedAt:
+      typeof report?.generatedAt === 'string' && report.generatedAt.length > 0
+        ? report.generatedAt
+        : new Date().toISOString(),
+    data: report ?? null
   };
   return JSON.stringify(envelope, null, options?.pretty ? 2 : undefined);
 }

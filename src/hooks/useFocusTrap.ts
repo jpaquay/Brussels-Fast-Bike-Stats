@@ -92,7 +92,11 @@ export function useFocusTrap({
     activeTrapStack.push(trapToken);
 
     const previouslyFocused = document.activeElement;
-    if (previouslyFocused instanceof HTMLElement && previouslyFocused !== document.body) {
+    if (
+      previouslyFocused instanceof HTMLElement &&
+      previouslyFocused !== document.body &&
+      !containerRef.current?.contains(previouslyFocused)
+    ) {
       previousFocusRef.current = previouslyFocused;
     } else {
       previousFocusRef.current = null;
@@ -104,7 +108,13 @@ export function useFocusTrap({
       if (!container) return;
 
       const preferred = initialFocusRef?.current;
-      if (preferred && container.contains(preferred) && isElementVisible(preferred)) {
+      if (
+        preferred &&
+        container.contains(preferred) &&
+        !isElementDisabled(preferred) &&
+        preferred.getAttribute('aria-hidden') !== 'true' &&
+        isElementVisible(preferred)
+      ) {
         safeFocus(preferred);
         return;
       }
@@ -183,6 +193,7 @@ export function useFocusTrap({
           if (
             activeTrapStack.length <= stackIdx &&
             restoreTarget.isConnected &&
+            restoreTarget !== document.body &&
             !isElementDisabled(restoreTarget) &&
             isElementVisible(restoreTarget)
           ) {

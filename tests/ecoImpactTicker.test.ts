@@ -343,7 +343,25 @@ describe('EcoImpactTicker unit & accessibility tests', () => {
       assert.match(html, />0 kg<\/p>/);
       assert.match(html, />0<\/p>/);
       assert.match(html, /from-emerald-50\/90/);
+      assert.match(html, /role="status"[^>]*>Unavailable — live Brussels Mobility counter feed unreachable/);
       assert.doesNotMatch(html, /<button\b/);
+    });
+
+    it('sanitizes non-finite corridor counts/deltas and disables unactionable corridor chips', () => {
+      const corruptReport = makeReport({
+        corridors: [
+          makeCorridor({
+            corridor: 'eu-quarter',
+            totalDayCount: Number.NaN,
+            deltaPct: Number.POSITIVE_INFINITY,
+            topStation: null,
+          }),
+        ],
+      });
+      const html = renderTicker({ report: corruptReport, onSelectStation: () => {} });
+      assert.doesNotMatch(html, /NaN|Infinity/);
+      assert.match(html, /0 bikes \(0% vs baseline\)/);
+      assert.match(html, /<button[^>]*disabled=""/);
     });
 
     it('switches CO₂ display cleanly from kg to tonnes at the 1000 kg boundary', () => {

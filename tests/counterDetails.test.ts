@@ -1166,6 +1166,7 @@ describe('CounterDetails — interactive states, fetch parsing, keyboard nav & a
     const mockDoc = new MockDocument();
     const createdBlobs: Blob[] = [];
     const revokedUrls: string[] = [];
+    const scheduledRevokes: Array<() => void> = [];
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
 
@@ -1183,6 +1184,10 @@ describe('CounterDetails — interactive states, fetch parsing, keyboard nav & a
           window: mockWin,
           document: mockDoc,
           HTMLElement: MockElement,
+          setTimeout: (fn: () => void) => {
+            scheduledRevokes.push(fn);
+            return scheduledRevokes.length;
+          },
           fetch: async () => ({
             json: async () => ({
               data: [{ count_date: '2026-09-14', count: 3100 }],
@@ -1209,6 +1214,9 @@ describe('CounterDetails — interactive states, fetch parsing, keyboard nav & a
             assert.equal(createdBlobs.length, 1);
             const csvText = await createdBlobs[0].text();
             assert.ok(csvText.includes('2026-09-14,3100'));
+            assert.deepEqual(revokedUrls, [], 'object URL revoke must be deferred via setTimeout');
+            assert.equal(scheduledRevokes.length, 1);
+            scheduledRevokes[0]();
             assert.deepEqual(revokedUrls, ['blob:mock-csv-url']);
 
             const anchor = mockDoc.createdElements.find((el) => el.tagName === 'A');
