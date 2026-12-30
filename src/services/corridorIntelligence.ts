@@ -175,6 +175,8 @@ export function calculateEcologicalImpact(totalPassages: number): EcologicalImpa
   };
 }
 
+const SPEED_BY_STATION_ID = new Map<string, number>(STATIONS.map((s) => [s.id, s.avgSpeedKmh]));
+
 /**
  * 3. Corridor Rollups across all 6 Brussels cycling corridors.
  */
@@ -189,8 +191,6 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
       bucket.push(station);
     }
   }
-
-  const speedByStation = new Map<string, number>(STATIONS.map((s) => [s.id, s.avgSpeedKmh]));
 
   return CORRIDORS.map((meta) => {
     const members = (byCorridor.get(meta.id) ?? []).slice().sort((a, b) => {
@@ -208,7 +208,7 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
 
     const avgSpeedKmh =
       members.length > 0
-        ? round1(members.reduce((sum, s) => sum + (speedByStation.get(s.stationId) ?? 0), 0) / members.length)
+        ? round1(members.reduce((sum, s) => sum + (SPEED_BY_STATION_ID.get(s.stationId) ?? 0), 0) / members.length)
         : 0;
 
     return {

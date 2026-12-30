@@ -948,6 +948,14 @@ export function StationDuelModal({
                       stationB: stationB.id
                     })}
                   </div>
+                ) : historySeries.length === 0 ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="h-full flex items-center justify-center text-xs text-slate-600 dark:text-slate-300 rounded-xl border border-dashed border-slate-500/25"
+                  >
+                    {t('ecoUnavailable')}
+                  </div>
                 ) : (
                   <>
                     <ResponsiveContainer width="100%" height={240}>
@@ -996,6 +1004,7 @@ export function StationDuelModal({
                           stroke="#10b981"
                           strokeWidth={2.5}
                           fill="url(#duelFillA)"
+                          dot={historySeries.length === 1 ? { r: 4, fill: '#10b981' } : false}
                         />
                         <Area
                           type="monotone"
@@ -1004,30 +1013,29 @@ export function StationDuelModal({
                           stroke="#3b82f6"
                           strokeWidth={2.5}
                           fill="url(#duelFillB)"
+                          dot={historySeries.length === 1 ? { r: 4, fill: '#3b82f6' } : false}
                         />
                       </AreaChart>
                     </ResponsiveContainer>
-                    {historySeries.length > 0 && (
-                      <table className="sr-only">
-                        <caption>{t('a11yChartDataSummary')}: {stationA.id} vs {stationB.id}</caption>
-                        <thead>
-                          <tr>
-                            <th scope="col">{t('a11yDateColumn')}</th>
-                            <th scope="col">{stationA.id}</th>
-                            <th scope="col">{stationB.id}</th>
+                    <table className="sr-only">
+                      <caption>{t('a11yChartDataSummary')}: {stationA.id} vs {stationB.id}</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">{t('a11yDateColumn')}</th>
+                          <th scope="col">{stationA.id}</th>
+                          <th scope="col">{stationB.id}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {historySeries.map((pt) => (
+                          <tr key={pt.fullDate}>
+                            <td>{pt.fullDate}</td>
+                            <td>{formatNumber(pt.countA)}</td>
+                            <td>{formatNumber(pt.countB)}</td>
                           </tr>
-                        </thead>
-                        <tbody>
-                          {historySeries.map((pt) => (
-                            <tr key={pt.fullDate}>
-                              <td>{pt.fullDate}</td>
-                              <td>{formatNumber(pt.countA)}</td>
-                              <td>{formatNumber(pt.countB)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    )}
+                        ))}
+                      </tbody>
+                    </table>
                   </>
                 )}
               </div>

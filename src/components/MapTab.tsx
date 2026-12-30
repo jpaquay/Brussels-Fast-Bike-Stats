@@ -30,6 +30,8 @@ import {
 import { useI18n } from '../i18n/useI18n';
 import { COMMUNE_NAMES, CORRIDOR_NAMES, SUPPORTED_LANGS } from '../i18n/translations';
 import { trackEvent } from '../services/analytics';
+import { getActiveFocusTrapDepth } from '../hooks/useFocusTrap';
+import { shouldIgnoreShortcutEvent } from '../hooks/useKeyboardShortcuts';
 import type {
   CorridorId,
   LiveCounterMap,
@@ -37,6 +39,14 @@ import type {
   StationMetadata,
   SurgeStatus
 } from '../types';
+
+const CORRIDOR_STATION_COUNTS: Readonly<Record<string, number>> = CORRIDORS.reduce<Record<string, number>>(
+  (acc, corridor) => {
+    acc[corridor.id] = STATIONS.filter((s) => s.corridor === corridor.id).length;
+    return acc;
+  },
+  {}
+);
 
 export type IntensityMetric = 'hour' | 'day' | 'ytd';
 export type MapStyle = 'google-streets' | 'google-satellite' | 'osm';
@@ -477,6 +487,29 @@ export function MapTab({
     return { byId, maxMetric };
   }, [effectiveLiveData, intensityMetric]);
 
+  const monthlyComparisonsById = useMemo(() => {
+    if (!isCompareMode) return null;
+    const byId: Record<string, ReturnType<typeof computeMonthlyComparison>> = {};
+    for (const station of filteredStations) {
+      byId[station.id] = computeMonthlyComparison(station, primaryMonth, compareMonth);
+    }
+    return byId;
+  }, [isCompareMode, filteredStations, primaryMonth, compareMonth]);
+
+  // '/' shortcut focuses the station search input (guarded against inputs, modifiers, and open modals)
+  useEffect(() => {
+    if (duelOpen || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (getActiveFocusTrapDepth() > 0) return;
+      if (shouldIgnoreShortcutEvent(event, { allowShift: true })) return;
+      if (event.key !== '/') return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [duelOpen]);
+
   const openDuelForStation = (stationId: string) => {
     const rivalId = pickDefaultRivalStation(stationId);
     setDuelStationA(stationId);
@@ -595,6 +628,7 @@ export function MapTab({
     currentIdx: number,
     onSelect: (id: T) => void
   ) => {
+    if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     let nextIdx = -1;
     if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % items.length;
     else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + items.length) % items.length;
@@ -823,6 +857,8 @@ export function MapTab({
               onChange={(e) => handleSearchChange(e.target.value)}
               placeholder={t('mapSearchPlaceholder')}
               aria-label={t('mapSearchAria')}
+              aria-keyshortcuts="/"
+              title={`${t('mapSearchAria')} (/)`}
               className={`w-full pl-9 pr-8 py-1.5 min-h-[32px] rounded-xl text-xs border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 transition-all ${
                 isDark
                   ? 'bg-black/50 border-white/10 text-white placeholder:text-slate-400 focus:border-emerald-500/60'
@@ -900,7 +936,7 @@ export function MapTab({
             {t('mapAllCorridors', { count: STATIONS.length })}
           </button>
           {CORRIDORS.map((corridor) => {
-            const count = STATIONS.filter((s) => s.corridor === corridor.id).length;
+            const count = CORRIDOR_STATION_COUNTS[corridor.id] ?? 0;
             const active = selectedCorridor === corridor.id;
             return (
               <button
@@ -1071,14 +1107,14 @@ export function MapTab({
 
           {filteredStations.map((station) => {
             const telemetry = stationTelemetry.byId[station.id];
-            const compMetric = computeMonthlyComparison(station, primaryMonth, compareMonth);
+            const compMetric = monthlyComparisonsById?.[station.id];
             const isSelected = selectedCounterId === station.id;
             const corridorMeta = CORRIDOR_MAP[station.corridor];
 
             let badgeText = formatCompactCount(telemetry.metricValue);
             let badgeOverride: string | undefined;
 
-            if (isCompareMode) {
+            if (isCompareMode && compMetric) {
               badgeText = `${compMetric.perc > 0 ? '+' : ''}${compMetric.perc}%`;
               badgeOverride =
                 compMetric.perc > 0
@@ -1137,7 +1173,7 @@ export function MapTab({
                         {localizeCommune(station.commune)} ({station.postalCode}) • {station.district}
                       </p>
 
-                      {isCompareMode ? (
+                      {isCompareMode && compMetric ? (
                         <div className="my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-xs tabular-nums">
                           <div className="flex justify-between py-0.5">
                             <span className="text-slate-600 font-bold">

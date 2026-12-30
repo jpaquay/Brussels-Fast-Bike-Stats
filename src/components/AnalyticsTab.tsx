@@ -1414,6 +1414,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       aria-selected={selected}
                       tabIndex={selected ? 0 : -1}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                         let nextIdx = -1;
                         if (e.key === 'ArrowRight') nextIdx = (idx + 1) % arr.length;
                         else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + arr.length) % arr.length;
@@ -1448,38 +1449,44 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   transition={{ duration: 0.18 }}
                   className="h-[240px] w-full"
                 >
-                  <ResponsiveContainer width="100%" height="100%">
-                    {commuterViewMode === 'daily' ? (
-                      localizedDayOfWeekData.length === 0 ? (
-                        <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
-                          {t('ecoUnavailable')}
-                        </div>
-                      ) : (
-                      <BarChart data={localizedDayOfWeekData} margin={DAILY_BAR_MARGIN}>
-                        <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
-                        <XAxis dataKey="dayLabel" stroke={chartStyles.axisStroke} fontSize={11} />
-                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`} />
-                        <Tooltip
-                          contentStyle={chartStyles.standardTooltip}
-                          formatter={(val: any, _name: any, props: any) => {
-                            const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
-                            return [
-                              `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
-                              isWeekend ? t('analyticsWeekendLeisureAvg') : t('analyticsWeekdayCommuterAvg'),
-                            ];
-                          }}
-                        />
-                        <Bar dataKey="count" radius={BAR_DAILY_RADIUS}>
-                          {localizedDayOfWeekData.map((entry: any) => (
-                            <Cell
-                              key={entry.day}
-                              fill={entry.day === 'Sat' || entry.day === 'Sun' ? '#f59e0b' : '#3b82f6'}
-                            />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                      )
+                  {commuterViewMode === 'daily' ? (
+                    localizedDayOfWeekData.length === 0 ? (
+                      <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                        {t('ecoUnavailable')}
+                      </div>
                     ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={localizedDayOfWeekData} margin={DAILY_BAR_MARGIN}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
+                          <XAxis dataKey="dayLabel" stroke={chartStyles.axisStroke} fontSize={11} />
+                          <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`} />
+                          <Tooltip
+                            contentStyle={chartStyles.standardTooltip}
+                            formatter={(val: any, _name: any, props: any) => {
+                              const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
+                              return [
+                                `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
+                                isWeekend ? t('analyticsWeekendLeisureAvg') : t('analyticsWeekdayCommuterAvg'),
+                              ];
+                            }}
+                          />
+                          <Bar dataKey="count" radius={BAR_DAILY_RADIUS}>
+                            {localizedDayOfWeekData.map((entry: any) => (
+                              <Cell
+                                key={entry.day}
+                                fill={entry.day === 'Sat' || entry.day === 'Sun' ? '#f59e0b' : '#3b82f6'}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )
+                  ) : hourlySignatureData.length === 0 ? (
+                    <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                      {t('ecoUnavailable')}
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={hourlySignatureData} margin={HOURLY_AREA_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                         <XAxis dataKey="hour" stroke={chartStyles.axisStroke} fontSize={10} interval={2} />
@@ -1491,11 +1498,25 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                             name === 'weekday' ? t('analyticsWeekdayCommuterShort') : t('analyticsWeekendLeisureShort'),
                           ]}
                         />
-                        <Area type="monotone" dataKey="weekday" stroke="#3b82f6" fill="#3b82f633" strokeWidth={2.5} />
-                        <Area type="monotone" dataKey="weekend" stroke="#f59e0b" fill="#f59e0b33" strokeWidth={2.5} />
+                        <Area
+                          type="monotone"
+                          dataKey="weekday"
+                          stroke="#3b82f6"
+                          fill="#3b82f633"
+                          strokeWidth={2.5}
+                          dot={hourlySignatureData.length === 1 ? { r: 4, fill: '#3b82f6' } : false}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="weekend"
+                          stroke="#f59e0b"
+                          fill="#f59e0b33"
+                          strokeWidth={2.5}
+                          dot={hourlySignatureData.length === 1 ? { r: 4, fill: '#f59e0b' } : false}
+                        />
                       </AreaChart>
-                    )}
-                  </ResponsiveContainer>
+                    </ResponsiveContainer>
+                  )}
                 </motion.div>
               </AnimatePresence>
             </div>

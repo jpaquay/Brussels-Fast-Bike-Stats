@@ -1,8 +1,34 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Leaf, Car, Route, Flame, TrendingUp, Share2 } from 'lucide-react';
-import type { CorridorIntelligenceReport, SurgeStatus } from '../types';
+import type { CorridorIntelligenceReport, CorridorRollup, SurgeStatus } from '../types';
 import { useI18n } from '../i18n/useI18n';
 import { trackEvent } from '../services/analytics';
+
+const SURGE_STATUS_RANK: Readonly<Record<SurgeStatus, number>> = {
+  surge: 3,
+  elevated: 2,
+  normal: 1,
+  quiet: 0,
+};
+
+/**
+ * Prioritize surging & elevated corridors first, then highest daily volume,
+ * without mutating the source array.
+ */
+export function rankHighlightedCorridors(
+  corridors: readonly CorridorRollup[],
+  limit = 6,
+): CorridorRollup[] {
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 6;
+  if (safeLimit === 0 || corridors.length === 0) return [];
+  return [...corridors]
+    .sort((a, b) => {
+      const diff = (SURGE_STATUS_RANK[b.status] ?? 0) - (SURGE_STATUS_RANK[a.status] ?? 0);
+      if (diff !== 0) return diff;
+      return (Number.isFinite(b.totalDayCount) ? b.totalDayCount : 0) - (Number.isFinite(a.totalDayCount) ? a.totalDayCount : 0);
+    })
+    .slice(0, safeLimit);
+}
 
 export interface EcoImpactTickerProps {
   report: CorridorIntelligenceReport;
@@ -40,6 +66,9 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
 }) => {
   const { t, formatNumber, localizeCorridor, localizeMomentum } = useI18n();
   const { ecoImpact, networkTotals, corridors } = report;
+
+  // Prioritize surging & elevated corridors first, then highest daily volume (memoized before early return)
+  const highlightedCorridors = useMemo(() => rankHighlightedCorridors(corridors, 6), [corridors]);
 
   if (!hasLiveData) {
     return (
@@ -92,16 +121,6 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
     ecoImpact.co2AvoidedKg >= 1000
       ? `${formatNumber(ecoImpact.co2AvoidedTonnes, { maximumFractionDigits: 2 })} t`
       : `${formatNumber(Math.round(ecoImpact.co2AvoidedKg))} kg`;
-
-  // Prioritize surging & elevated corridors first, then highest daily volume
-  const highlightedCorridors = [...corridors]
-    .sort((a, b) => {
-      const rank = (s: SurgeStatus) => (s === 'surge' ? 3 : s === 'elevated' ? 2 : s === 'normal' ? 1 : 0);
-      const diff = rank(b.status) - rank(a.status);
-      if (diff !== 0) return diff;
-      return b.totalDayCount - a.totalDayCount;
-    })
-    .slice(0, 6);
 
   return (
     <section
