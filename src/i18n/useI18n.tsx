@@ -40,8 +40,12 @@ const I18nContext = createContext<I18nContextValue>({
   locale: LANG_LOCALES[DEFAULT_LANG],
   setLang: () => {},
   t: (key, vars) => translate(DEFAULT_LANG, key, vars),
-  formatNumber: (value, options) => value.toLocaleString(LANG_LOCALES[DEFAULT_LANG], options),
-  getMonthShort: (monthIdx) => MONTH_LABELS[DEFAULT_LANG][monthIdx] ?? '',
+  formatNumber: (value, options) =>
+    Number.isFinite(value) ? value.toLocaleString(LANG_LOCALES[DEFAULT_LANG], options) : '—',
+  getMonthShort: (monthIdx) => {
+    const months = MONTH_LABELS[DEFAULT_LANG];
+    return Number.isInteger(monthIdx) && monthIdx >= 0 && monthIdx < months.length ? months[monthIdx] : '';
+  },
   localizeCorridor: (id) => localizeCorridorForLang(DEFAULT_LANG, id),
   localizeCommune: (commune) => localizeCommuneForLang(DEFAULT_LANG, commune),
   localizeDayShort: (dayKey) => localizeDayShortForLang(DEFAULT_LANG, dayKey),
@@ -158,10 +162,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       locale,
       setLang,
       t: (key, vars) => translate(lang, key, vars),
-      formatNumber: (num, options) => num.toLocaleString(locale, options),
+      formatNumber: (num, options) => (Number.isFinite(num) ? num.toLocaleString(locale, options) : '—'),
       getMonthShort: (monthIdx) => {
-        const months = MONTH_LABELS[lang] ?? MONTH_LABELS[DEFAULT_LANG];
-        return months[monthIdx] ?? '';
+        if (!Number.isInteger(monthIdx) || monthIdx < 0) return '';
+        const months = Object.prototype.hasOwnProperty.call(MONTH_LABELS, lang)
+          ? MONTH_LABELS[lang]
+          : MONTH_LABELS[DEFAULT_LANG];
+        return monthIdx < months.length ? months[monthIdx] : '';
       },
       localizeCorridor: (id) => localizeCorridorForLang(lang, id),
       localizeCommune: (commune) => localizeCommuneForLang(lang, commune),

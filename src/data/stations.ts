@@ -1,4 +1,27 @@
-import type { CorridorId, CorridorMeta, StationMetadata } from '../types';
+import type { CorridorId, CorridorMeta, StationCoordinates, StationMetadata } from '../types';
+
+export interface GeoBounds {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+/** Geographic bounding box covering the Brussels-Capital Region. */
+export const BRUSSELS_BOUNDS: Readonly<GeoBounds> = {
+  minLat: 50.75,
+  maxLat: 50.95,
+  minLng: 4.25,
+  maxLng: 4.5
+} as const;
+
+/** Default central Brussels fallback coordinate (Grand-Place / Inner Ring). */
+export const BRUSSELS_CENTER: Readonly<StationCoordinates> = {
+  lat: 50.8467,
+  lng: 4.3525
+} as const;
+
+const EARTH_RADIUS_KM = 6371;
 
 export const CORRIDORS: readonly CorridorMeta[] = [
   {
@@ -432,4 +455,124 @@ export function getStationsByCorridor(corridor: CorridorId): StationMetadata[] {
 
 export function isValidCounterId(id: string): boolean {
   return VALID_COUNTERS.has(id);
+}
+
+/**
+ * Validate a WGS84 coordinate pair, rejecting nullish, NaN, Infinity, or out-of-range values.
+ */
+export function isValidCoordinate(coords: unknown): coords is StationCoordinates {
+  if (!coords || typeof coords !== 'object') return false;
+  const { lat, lng } = coords as { lat?: unknown; lng?: unknown };
+  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+/**
+ * Return true when `coords` is a valid WGS84 coordinate inside Brussels-Capital Region bounds.
+ */
+export function isWithinBrusselsBounds(coords: unknown): coords is StationCoordinates {
+  if (!isValidCoordinate(coords)) return false;
+  return (
+    coords.lat >= BRUSSELS_BOUNDS.minLat &&
+    coords.lat <= BRUSSELS_BOUNDS.maxLat &&
+    coords.lng >= BRUSSELS_BOUNDS.minLng &&
+    coords.lng <= BRUSSELS_BOUNDS.maxLng
+  );
+}
+
+/**
+ * Compute great-circle Haversine distance (km) between two WGS84 coordinates.
+ * Returns `null` if either coordinate is invalid, non-finite, or out of bounds.
+ */
+export function calculateDistanceKm(
+  from: StationCoordinates | null | undefined,
+  to: StationCoordinates | null | undefined
+): number | null {
+  if (!isValidCoordinate(from) || !isValidCoordinate(to)) return null;
+  if (from.lat === to.lat && from.lng === to.lng) return 0;
+
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(to.lat - from.lat);
+  const dLng = toRad(to.lng - from.lng);
+  const lat1 = toRad(from.lat);
+  const lat2 = toRad(to.lat);
+
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  const clampedH = Math.min(1, Math.max(0, h));
+  const c = 2 * Math.atan2(Math.sqrt(clampedH), Math.sqrt(1 - clampedH));
+  const km = EARTH_RADIUS_KM * c;
+  return Number.isFinite(km) ? km : null;
+}
+
+export interface NearestStationResult {
+  station: StationMetadata;
+  distanceKm: number;
+}
+
+/**
+ * Return up to `limit` stations closest to `origin`, sorted by Haversine distance ascending.
+ * Safely returns `[]` for invalid origins, empty datasets, stations with invalid coords, or non-positive limits.
+ */
+export function findNearestStations(
+  origin: StationCoordinates | null | undefined,
+  stations: readonly StationMetadata[] = STATIONS,
+  limit = 5
+): NearestStationResult[] {
+  if (!isValidCoordinate(origin) || !Array.isArray(stations) || stations.length === 0) {
+    return [];
+  }
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) {
+    return [];
+  }
+  const safeLimit = Math.floor(limit);
+  if (safeLimit <= 0) return [];
+
+  const results: NearestStationResult[] = [];
+  for (const station of stations) {
+    if (!station || !isValidCoordinate(station.coordinates)) continue;
+    const dist = calculateDistanceKm(origin, station.coordinates);
+    if (dist === null) continue;
+    results.push({
+      station,
+      distanceKm: Math.round(dist * 1000) / 1000
+    });
+  }
+
+  results.sort((a, b) => {
+    if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+    return a.station.id.localeCompare(b.station.id);
+  });
+
+  return results.slice(0, safeLimit);
+}
+
+/**
+ * Compute the bounding box across all stations with valid WGS84 coordinates.
+ * Returns `null` when the dataset is empty or contains no valid coordinates.
+ */
+export function getStationBounds(
+  stations: readonly StationMetadata[] = STATIONS
+): GeoBounds | null {
+  if (!Array.isArray(stations) || stations.length === 0) return null;
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let found = false;
+
+  for (const station of stations) {
+    if (!station || !isValidCoordinate(station.coordinates)) continue;
+    const { lat, lng } = station.coordinates;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+    found = true;
+  }
+
+  return found ? { minLat, maxLat, minLng, maxLng } : null;
 }

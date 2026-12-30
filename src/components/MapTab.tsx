@@ -17,7 +17,8 @@ import {
 import {
   STATIONS,
   CORRIDORS,
-  CORRIDOR_MAP
+  CORRIDOR_MAP,
+  isValidCoordinate
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
 import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
@@ -1106,6 +1107,9 @@ export function MapTab({
           )}
 
           {filteredStations.map((station) => {
+            if (!isValidCoordinate(station.coordinates)) {
+              return null;
+            }
             const telemetry = stationTelemetry.byId[station.id];
             const compMetric = monthlyComparisonsById?.[station.id];
             const isSelected = selectedCounterId === station.id;

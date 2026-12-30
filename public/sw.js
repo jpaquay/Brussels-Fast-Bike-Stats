@@ -42,15 +42,22 @@ function isBypassedPath(pathname) {
 }
 
 async function trimApiCache(cache) {
-  const keys = await cache.keys();
-  if (keys.length <= MAX_API_CACHE_ENTRIES) return;
+  if (!cache) return;
+  let keys;
+  try {
+    keys = await cache.keys();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(keys) || keys.length <= MAX_API_CACHE_ENTRIES) return;
   const excess = keys.length - MAX_API_CACHE_ENTRIES;
   for (let i = 0; i < excess; i++) {
-    await cache.delete(keys[i]);
+    await cache.delete(keys[i]).catch(() => false);
   }
 }
 
 function isFreshEnough(response) {
+  if (!response || !response.headers) return false;
   const cachedAtHeader = response.headers.get('x-sw-cached-at');
   if (!cachedAtHeader || !cachedAtHeader.trim()) return false;
   const cachedAt = Number(cachedAtHeader);
@@ -72,16 +79,22 @@ function isCacheableBasicResponse(response) {
 
 async function pruneExpiredApiEntries(cache) {
   if (!cache) return;
+  let keys;
   try {
-    const keys = await cache.keys();
-    for (const key of keys) {
+    keys = await cache.keys();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(keys)) return;
+  for (const key of keys) {
+    try {
       const cached = await cache.match(key);
       if (cached && !isFreshEnough(cached)) {
-        await cache.delete(key).catch(() => {});
+        await cache.delete(key).catch(() => false);
       }
+    } catch {
+      // Skip unreadable entry and continue sweeping remaining keys
     }
-  } catch {
-    // Ignore cache sweep failures during activation
   }
 }
 
@@ -157,7 +170,11 @@ async function networkFirstApi(request) {
   const cache = await openCacheSafe(API_CACHE);
   try {
     const response = await fetch(request);
-    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+    if (!response) {
+      const fallback = await matchApiFallback(cache, request);
+      return fallback || offlineResponse('Offline and no cached data available.', true);
+    }
+    const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
     const hasNoStore = cacheControl.includes('no-store');
     if (cache && hasNoStore) {
       await cache.delete(request).catch(() => {});
@@ -199,14 +216,22 @@ async function networkFirstNavigate(request) {
     return await fetch(request);
   } catch {
     if (cache) {
+      let shell = null;
       try {
         const shellUrl = new URL('/', self.location.origin).href;
-        const shell = (await cache.match(shellUrl)) || (await cache.match('/'));
-        if (shell) {
-          return shell;
-        }
+        shell = await cache.match(shellUrl);
       } catch {
-        // Ignore cache read failures
+        // Fall through to relative root shell key
+      }
+      if (!shell) {
+        try {
+          shell = await cache.match('/');
+        } catch {
+          // Ignore cache read failures
+        }
+      }
+      if (shell) {
+        return shell;
       }
     }
     return offlineResponse('Offline and no cached app shell available.', false);
@@ -227,7 +252,10 @@ async function cacheFirstImmutable(request) {
   }
   try {
     const response = await fetch(request);
-    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+    if (!response) {
+      return offlineResponse('Offline and asset not cached.', false);
+    }
+    const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
     if (cache && isCacheableBasicResponse(response) && !cacheControl.includes('no-store')) {
       await cache.put(request, response.clone()).catch(() => {});
     }
@@ -249,7 +277,10 @@ async function staleWhileRevalidateStatic(request, event) {
   }
   const networkPromise = fetch(request)
     .then(async (response) => {
-      const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+      if (!response) {
+        return cached || offlineResponse('Offline and static asset not cached.', false);
+      }
+      const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
       if (cache && cacheControl.includes('no-store')) {
         await cache.delete(request).catch(() => {});
       } else if (cache && isCacheableBasicResponse(response)) {
@@ -282,7 +313,10 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Only handle same-origin HTTP(S) requests
-  if (url.origin !== self.location.origin) {
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.origin !== self.location.origin
+  ) {
     return;
   }
 
