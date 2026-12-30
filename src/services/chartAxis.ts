@@ -20,6 +20,13 @@ function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
+function getOwnOption(options: unknown, key: string): unknown {
+  if (!options || typeof options !== 'object') return undefined;
+  return Object.prototype.hasOwnProperty.call(options, key)
+    ? (options as Record<string, unknown>)[key]
+    : undefined;
+}
+
 function formatScaledUnit(abs: number, divisor: number, suffix: string): string {
   const scaled = abs / divisor;
   const rounded =
@@ -89,10 +96,11 @@ export function formatPercentAxisTick(
   value: unknown,
   options: PercentTickOptions = {},
 ): string {
-  const opts = options ?? {};
-  const min = Number.isFinite(opts.min) ? (opts.min as number) : 0;
-  const max = Number.isFinite(opts.max) && (opts.max as number) >= min
-    ? (opts.max as number)
+  const rawMin = getOwnOption(options, 'min');
+  const rawMax = getOwnOption(options, 'max');
+  const min = Number.isFinite(rawMin) ? (rawMin as number) : 0;
+  const max = Number.isFinite(rawMax) && (rawMax as number) >= min
+    ? (rawMax as number)
     : Math.max(min, 100);
 
   const finite = toAxisFinite(value);
@@ -139,14 +147,15 @@ export function computeSafeAxisUpperBound(
   values: readonly unknown[],
   options: AxisUpperBoundOptions = {},
 ): number {
-  const opts = options ?? {};
+  const rawMinMax = getOwnOption(options, 'minMax');
+  const rawHeadroomRatio = getOwnOption(options, 'headroomRatio');
   const minMax =
-    Number.isFinite(opts.minMax) && (opts.minMax as number) > 0
-      ? (opts.minMax as number)
+    Number.isFinite(rawMinMax) && (rawMinMax as number) > 0
+      ? (rawMinMax as number)
       : 10;
   const headroomRatio =
-    Number.isFinite(opts.headroomRatio) && (opts.headroomRatio as number) >= 0
-      ? (opts.headroomRatio as number)
+    Number.isFinite(rawHeadroomRatio) && (rawHeadroomRatio as number) >= 0
+      ? (rawHeadroomRatio as number)
       : 0.15;
 
   if (!Array.isArray(values) || values.length === 0) return minMax;
