@@ -653,12 +653,22 @@ export async function getAggregatedStats(
     try {
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
       const currentMonthName = MONTHS[new Date().getUTCMonth()];
-      if (parsed && parsed.schemaVersion === 'v2-verified-2026' && parsed.currentMonthName === currentMonthName) {
+      if (
+        isPlainRecord(parsed) &&
+        parsed.schemaVersion === 'v2-verified-2026' &&
+        parsed.currentMonthName === currentMonthName &&
+        Array.isArray(parsed.dottedScatterData) &&
+        parsed.dottedScatterData.length === 12 &&
+        Array.isArray(parsed.perYearTotals) &&
+        parsed.perYearTotals.length > 0 &&
+        Number.isFinite(parsed.ytdTotal) &&
+        Number.isFinite(parsed.projectedFullYear)
+      ) {
         const fetchedAt = typeof parsed.fetchedAt === 'string'
           ? parsed.fetchedAt
           : (typeof parsed.lastRefreshedAt === 'string' ? parsed.lastRefreshedAt : fs.statSync(localAggPath).mtime.toISOString());
         const diskStats: AggregatedStatsResponse = {
-          ...parsed,
+          ...(parsed as AggregatedStatsResponse),
           source: 'disk',
           fetchedAt,
           freshness: {
