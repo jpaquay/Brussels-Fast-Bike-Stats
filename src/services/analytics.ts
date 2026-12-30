@@ -140,12 +140,22 @@ export interface AnalyticsContext {
 }
 
 const EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
+const ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%40[a-z0-9.-]+\.[a-z]{2,}/i;
 const JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
 const IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
 
+function hasOwnKey(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 export function isLikelyPii(val: string): boolean {
-  if (!val) return false;
-  return EMAIL_PII_RE.test(val) || JWT_PII_RE.test(val) || IPV4_PII_RE.test(val);
+  if (typeof val !== 'string' || !val) return false;
+  return (
+    EMAIL_PII_RE.test(val) ||
+    ENCODED_EMAIL_PII_RE.test(val) ||
+    JWT_PII_RE.test(val) ||
+    IPV4_PII_RE.test(val)
+  );
 }
 
 export function sanitizeAnalyticsValue(val: unknown): string {
@@ -175,10 +185,13 @@ export function sanitizeAnalyticsParams(
   if (!ALLOWED_GA4_EVENT_SET.has(eventName)) return clean;
   if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return clean;
 
+  const ownFilterType = hasOwnKey(rawParams, 'filter_type')
+    ? rawParams.filter_type
+    : undefined;
   const rawFilterType =
-    typeof rawParams.filter_type === 'string'
-      ? rawParams.filter_type.trim().toLowerCase()
-      : sanitizeAnalyticsValue(rawParams.filter_type);
+    typeof ownFilterType === 'string'
+      ? ownFilterType.trim().toLowerCase()
+      : sanitizeAnalyticsValue(ownFilterType);
   const isSearchFilter =
     eventName === 'map_filter_change' && rawFilterType === 'search';
 
@@ -223,36 +236,36 @@ export function trackEvent<E extends GA4EventName>(
     name,
     params as unknown as Record<string, unknown>,
   );
-  if (typeof window !== 'undefined' && typeof (window as any).ndTrack === 'function') {
-    try {
+  try {
+    if (typeof window !== 'undefined' && typeof (window as any).ndTrack === 'function') {
       (window as any).ndTrack(name, sanitized);
-    } catch {
-      // Analytics failures must never disrupt user interactions
     }
+  } catch {
+    // Analytics failures must never disrupt user interactions
   }
 }
 
 export function setAnalyticsContext(context: AnalyticsContext): void {
   if (!context || typeof context !== 'object' || Array.isArray(context)) return;
   const clean: Record<string, string> = {};
-  if (context.ui_lang) {
+  if (hasOwnKey(context, 'ui_lang') && context.ui_lang) {
     const v = sanitizeSafeScalarForParam(context.ui_lang);
     if (v) clean.ui_lang = v;
   }
-  if (context.ui_theme) {
+  if (hasOwnKey(context, 'ui_theme') && context.ui_theme) {
     const v = sanitizeSafeScalarForParam(context.ui_theme);
     if (v) clean.ui_theme = v;
   }
-  if (context.tab_name) {
+  if (hasOwnKey(context, 'tab_name') && context.tab_name) {
     const v = sanitizeSafeScalarForParam(context.tab_name);
     if (v) clean.tab_name = v;
   }
   if (Object.keys(clean).length === 0) return;
-  if (typeof window !== 'undefined' && typeof (window as any).ndSetContext === 'function') {
-    try {
+  try {
+    if (typeof window !== 'undefined' && typeof (window as any).ndSetContext === 'function') {
       (window as any).ndSetContext(clean);
-    } catch {
-      // Analytics failures must never disrupt user interactions
     }
+  } catch {
+    // Analytics failures must never disrupt user interactions
   }
 }
