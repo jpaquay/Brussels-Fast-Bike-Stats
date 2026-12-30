@@ -48,6 +48,9 @@ export interface DailyHistoryRow {
   count: number;
 }
 
+const COUNTER_CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
+const COUNTER_BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
+
 /**
  * Serialize a station's daily historical counts into an RFC-4180 CSV with
  * spreadsheet formula-injection neutralization and CRLF line endings.
@@ -258,6 +261,20 @@ export function CounterDetails({
     const monthName = localizeMonthFull(monthIdx);
     return monthName ? `${monthName} ${y}` : t('counterSelectedPeriod');
   }, [records.bestMonth.monthKey, localizeMonthFull, t]);
+
+  const chartTheme = useMemo(
+    () => ({
+      gridStroke: isDark ? '#334155' : '#e2e8f0',
+      axisStroke: isDark ? '#cbd5e1' : '#475569',
+      tooltipStyle: {
+        backgroundColor: isDark ? '#0f172a' : '#ffffff',
+        borderColor: isDark ? '#1e293b' : '#cbd5e1',
+        color: isDark ? '#f8fafc' : '#0f172a',
+        borderRadius: '8px',
+      },
+    }),
+    [isDark]
+  );
 
   const handlePresetChange = (preset: '7d' | '30d' | '90d') => {
     setActivePreset(preset);
@@ -696,23 +713,18 @@ export function CounterDetails({
               ) : (
                 <>
                   <ResponsiveContainer width="100%" height={240}>
-                    <BarChart data={dailyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                      <XAxis dataKey="date" stroke={isDark ? '#cbd5e1' : '#475569'} fontSize={10} />
-                      <YAxis stroke={isDark ? '#cbd5e1' : '#475569'} fontSize={10} />
+                    <BarChart data={dailyData} margin={COUNTER_CHART_MARGIN}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.gridStroke} />
+                      <XAxis dataKey="date" stroke={chartTheme.axisStroke} fontSize={10} />
+                      <YAxis stroke={chartTheme.axisStroke} fontSize={10} />
                       <Tooltip
-                        contentStyle={{
-                          backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                          borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                          color: isDark ? '#f8fafc' : '#0f172a',
-                          borderRadius: '8px'
-                        }}
+                        contentStyle={chartTheme.tooltipStyle}
                         formatter={(val: unknown) => [
                           `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
                           t('counterTodayTotal')
                         ]}
                       />
-                      <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="count" fill="#10b981" radius={COUNTER_BAR_RADIUS} />
                     </BarChart>
                   </ResponsiveContainer>
                   {dailyData.length > 0 && (

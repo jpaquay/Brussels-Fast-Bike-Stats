@@ -1495,6 +1495,9 @@ async function startStandaloneServer() {
         const base = path.basename(filePath);
         if (base === "sw.js") {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        } else if (base === "manifest.webmanifest") {
+          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
         } else if (base === "nd-analytics.js") {
           res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
           res.setHeader("Access-Control-Allow-Origin", "*");

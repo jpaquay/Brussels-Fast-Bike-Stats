@@ -1,6 +1,7 @@
 {
   "name": "Brussels Fast Bike Stats — Big Bike Counter",
   "short_name": "Fast Bike BXL",
+  "id": "/",
   "description": "Real-time and multi-year Brussels Mobility bicycle counter analytics, interactive station map, live weather impact, and Gracq AI cycling assistant.",
   "start_url": "/",
   "scope": "/",
@@ -21,7 +22,13 @@
       "src": "/images/fire_bike_logo.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/images/fire_bike_logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
   "shortcuts": [
