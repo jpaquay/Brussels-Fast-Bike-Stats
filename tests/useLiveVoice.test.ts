@@ -812,4 +812,118 @@ describe('useLiveVoice hook lifecycle, audio capture, playback, and teardown', (
     assert.match(hook.current.goAwayNotice ?? '', /time limit reached/i);
     hook.unmount();
   });
+
+  it('ignores stale ws1 onopen/onerror/onmessage/onclose after ws2 replaces it (PR #22 regression)', async () => {
+    installBrowserMocks();
+    const hook = mountLiveVoice();
+    await hook.current.connect();
+    const ws1 = MockWebSocket.instances[0];
+    ws1.emitOpen();
+    await hook.current.startRecording();
+    assert.equal(hook.current.isRecording, true);
+
+    // Rotate to ws2 via goAway while recording
+    ws1.emitMessage({ goAway: { timeLeft: '100ms' } });
+    assert.equal(hook.current.isReconnecting, true);
+
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(MockWebSocket.instances.length, 2);
+    const ws2 = MockWebSocket.instances[1];
+    ws2.emitOpen();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(hook.current.isConnected, true);
+    assert.equal(hook.current.isReconnecting, false);
+    assert.equal(hook.current.isRecording, true, 'recording should resume seamlessly on ws2.onopen');
+
+    // Start active audio playback on ws2
+    const pcmB64 = pcmToBase64(new Float32Array([0.1, -0.1, 0.2, -0.2]));
+    ws2.emitMessage({ audio: pcmB64 });
+    ws2.emitMessage({ outputTranscription: { text: 'Active ws2 reply', finished: false } });
+    const srcCountAfterWs2 = MockBufferSource.instances.length;
+    assert.equal(hook.current.isSpeaking, true);
+
+    // Late events from stale ws1 must ALL be ignored
+    ws1.emitError();
+    assert.equal(hook.current.error, null, 'stale ws1 onerror must not overwrite error');
+
+    ws1.emitMessage({ audio: pcmB64 });
+    assert.equal(MockBufferSource.instances.length, srcCountAfterWs2, 'stale ws1 audio must not play');
+
+    ws1.emitMessage({ interrupted: true });
+    assert.equal(hook.current.isSpeaking, true, 'stale ws1 interrupt must not halt ws2 playback');
+
+    ws1.emitMessage({ outputTranscription: { text: 'STALE', finished: true } });
+    assert.equal(hook.current.outputTranscript, 'Active ws2 reply', 'stale ws1 transcript must be ignored');
+
+    ws1.emitMessage({ goAway: { timeLeft: '100ms' } });
+    assert.equal(hook.current.isReconnecting, false, 'stale ws1 goAway must not schedule reconnect');
+
+    ws1.emitOpen();
+    assert.equal(hook.current.isConnected, true, 'stale ws1 onopen must be ignored');
+
+    ws1.emitClose();
+    assert.equal(hook.current.isConnected, true, 'stale ws1 onclose must not tear down ws2');
+
+    // Wait past ws1 goAway window to confirm no spurious ws3 was created
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(MockWebSocket.instances.length, 2);
+
+    hook.unmount();
+  });
+
+  it('prevents duplicate sockets on overlapping connect() and connect->disconnect->connect races', async () => {
+    installBrowserMocks();
+    const hook = mountLiveVoice();
+
+    // Overlapping connect() calls while wsRef is null (resolveLiveVoiceWsUrl is cached async)
+    await Promise.all([hook.current.connect(), hook.current.connect()]);
+    assert.equal(MockWebSocket.instances.length, 1, 'overlapping connect() must yield only one WebSocket');
+
+    // Rapid connect -> disconnect -> connect must leave only the latest socket active
+    const wsFirst = MockWebSocket.instances[0];
+    hook.current.disconnect();
+    assert.equal(wsFirst.closedWith.length, 1);
+
+    await hook.current.connect();
+    assert.equal(MockWebSocket.instances.length, 2);
+    const wsSecond = MockWebSocket.instances[1];
+    wsSecond.emitOpen();
+    assert.equal(hook.current.isConnected, true);
+
+    // Late close on wsFirst must not affect wsSecond
+    wsFirst.emitClose();
+    assert.equal(hook.current.isConnected, true);
+
+    hook.unmount();
+  });
+
+  it('releases mic stream and AudioContext when socket closes while audioWorklet.addModule is pending', async () => {
+    const stream = makeMockStream();
+    let resolveAddModule!: () => void;
+    installBrowserMocks({ getUserMedia: async () => stream });
+    MockAudioContext.workletAddModuleGate = () =>
+      new Promise<void>((resolve) => {
+        resolveAddModule = resolve;
+      });
+
+    const hook = mountLiveVoice();
+    await hook.current.connect();
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+
+    const recPromise = hook.current.startRecording();
+    // Wait until addModule gate is installed
+    await new Promise((r) => setTimeout(r, 10));
+    // Simulate goAway rotation closing ws before addModule resolves
+    ws.emitMessage({ goAway: { timeLeft: '30s' } });
+    ws.emitClose();
+
+    resolveAddModule();
+    await recPromise;
+    assert.equal(stream.stoppedCount, 1, 'mic track must be stopped when socket closes mid-addModule');
+    assert.equal(hook.current.isRecording, false);
+    assert.equal(hook.current.captureMode, 'idle');
+
+    hook.unmount();
+  });
 });

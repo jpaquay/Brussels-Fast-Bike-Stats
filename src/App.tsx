@@ -960,7 +960,7 @@ export default function App() {
       )}
 
       {/* Scrollable Main Content Container */}
-      <main id="main-content" tabIndex={-1} className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar outline-none">
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full relative z-10 overflow-y-auto custom-scrollbar scroll-pt-28 sm:scroll-pt-20 scroll-pb-24 sm:scroll-pb-16 outline-none">
         <section className="w-full flex flex-col gap-5 sm:gap-6 p-4 sm:p-6 pt-28 sm:pt-20 pb-24 sm:pb-16 transition-all duration-300">
           {/* Stale-Data / Offline Indicator Banner */}
           {isDataStale && (
@@ -974,7 +974,7 @@ export default function App() {
               }`}
             >
               <div className="flex items-center gap-2">
-                <AlertTriangle size={15} className="text-amber-500 shrink-0" />
+                <AlertTriangle size={15} className="text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
                 <span className="font-semibold">
                   {isOffline
                     ? t('staleDataOffline')
@@ -991,9 +991,9 @@ export default function App() {
                   fetchBikeData();
                   handleWeatherRefresh();
                 }}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
+                className="px-2.5 py-1 min-h-[24px] rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
               >
-                <RefreshCw size={12} /> {t('staleDataRetry')}
+                <RefreshCw size={12} aria-hidden="true" /> {t('staleDataRetry')}
               </button>
             </div>
           )}

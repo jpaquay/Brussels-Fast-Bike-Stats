@@ -615,7 +615,7 @@ export function MapTab({
                     );
                   })}
                 </select>
-                <span className="text-slate-400">{t('mapVsLabel')}</span>
+                <span className="text-slate-600 dark:text-slate-400">{t('mapVsLabel')}</span>
                 <select
                   aria-label={t('mapCompareMonthAria')}
                   value={compareMonth}
@@ -905,7 +905,7 @@ export function MapTab({
             }`}
           >
             <span className="flex items-center gap-2 font-medium">
-              <AlertCircle size={14} className="text-amber-500 shrink-0" />
+              <AlertCircle size={14} className="text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
               {tileFallbackNotice}
             </span>
             <button
@@ -1016,22 +1016,22 @@ export function MapTab({
                       </div>
 
                       <h4 className="font-bold text-sm mt-1.5">{station.street}</h4>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-600 mt-0.5">
                         {localizeCommune(station.commune)} ({station.postalCode}) • {station.district}
                       </p>
 
                       {isCompareMode ? (
                         <div className="my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-xs tabular-nums">
                           <div className="flex justify-between py-0.5">
-                            <span className="text-slate-500 font-bold">
+                            <span className="text-slate-600 font-bold">
                               {formatYmLabel(primaryMonth)}:
                             </span>
-                            <span className="font-black text-emerald-600">
+                            <span className="font-black text-emerald-700">
                               {formatNumber(compMetric.current)} {t('bikesUnit')}
                             </span>
                           </div>
                           <div className="flex justify-between py-0.5">
-                            <span className="text-slate-500 font-bold">
+                            <span className="text-slate-600 font-bold">
                               {formatYmLabel(compareMonth)}:
                             </span>
                             <span className="font-black text-slate-700">
@@ -1040,7 +1040,7 @@ export function MapTab({
                           </div>
                           <div className="flex justify-between py-0.5 border-t mt-1 pt-1 font-bold">
                             <span>{t('mapPopupDelta')}</span>
-                            <span className={compMetric.diff >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                            <span className={compMetric.diff >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
                               {compMetric.diff >= 0
                                 ? `+${formatNumber(compMetric.diff)}`
                                 : formatNumber(compMetric.diff)}{' '}
@@ -1052,33 +1052,33 @@ export function MapTab({
                       ) : (
                         <div className="grid grid-cols-3 gap-1.5 my-2.5 p-2 bg-slate-50 rounded-lg text-slate-800 border text-center tabular-nums">
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                            <p className="text-[9px] uppercase text-slate-600 font-bold">
                               {t('mapPopupHour')}
                             </p>
-                            <p className="text-xs font-black text-blue-600">
+                            <p className="text-xs font-black text-blue-700">
                               {formatNumber(telemetry.reading.hour_cnt)}
                             </p>
                           </div>
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                            <p className="text-[9px] uppercase text-slate-600 font-bold">
                               {t('mapPopupToday')}
                             </p>
-                            <p className="text-xs font-black text-emerald-600">
+                            <p className="text-xs font-black text-emerald-700">
                               {formatNumber(telemetry.reading.day_cnt)}
                             </p>
                           </div>
                           <div>
-                            <p className="text-[9px] uppercase text-slate-400 font-bold">
+                            <p className="text-[9px] uppercase text-slate-600 font-bold">
                               {t('mapPopupYtd')}
                             </p>
-                            <p className="text-xs font-black text-indigo-600">
+                            <p className="text-xs font-black text-indigo-700">
                               {formatCompactCount(telemetry.reading.year_cnt)}
                             </p>
                           </div>
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between text-[10px] text-slate-500 mb-2 tabular-nums">
+                      <div className="flex items-center justify-between text-[10px] text-slate-600 mb-2 tabular-nums">
                         <span>
                           {t('mapPopupAvgSpeed')} {station.speedAvgLabel}
                         </span>

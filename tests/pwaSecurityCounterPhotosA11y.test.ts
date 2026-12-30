@@ -174,13 +174,17 @@ function createSwHarness() {
       handler({ waitUntil: (p: Promise<unknown>) => waits.push(p) });
       await Promise.all(waits);
     },
-    async dispatchFetch(url: string, method = "GET") {
+    async dispatchFetch(url: string, method = "GET", opts?: { mode?: RequestMode }) {
       const handler = listeners.get("fetch");
       assert.ok(handler, "sw.js must register fetch listener");
       let respondedWith: Promise<Response> | null = null;
       const waits: Promise<unknown>[] = [];
+      const req = new Request(url, { method });
+      if (opts?.mode) {
+        Object.defineProperty(req, "mode", { value: opts.mode, configurable: true });
+      }
       handler({
-        request: new Request(url, { method }),
+        request: req,
         respondWith: (p: Promise<Response>) => {
           respondedWith = p;
         },
@@ -190,6 +194,8 @@ function createSwHarness() {
       await Promise.all(waits);
       return response;
     },
+    cachesMock,
+    sandbox,
   };
 }
 
@@ -406,6 +412,117 @@ describe("PWA manifest, service worker & registration audit", () => {
     assert.equal(await s2?.text(), "img-v1", "SWR must serve cached copy immediately");
     const s3 = await sw.dispatchFetch("https://fb.netdev.be/images/counters/CB1101.webp");
     assert.equal(await s3?.text(), "img-v2", "SWR must refresh cache in background");
+  });
+
+  it("public/sw.js handles offline cache misses, 5xx fallback, 4xx passthrough, 204 responses, clock skew, and CacheStorage failures", async () => {
+    const sw = createSwHarness();
+    await sw.dispatchInstall();
+    const apiCache = sw.store.get("fb-bxl-api-v4") ?? new Map<string, Response>();
+    sw.store.set("fb-bxl-api-v4", apiCache);
+
+    // 1. Offline immutable & SWR misses return 503 instead of rejecting/undefined
+    sw.setFetchImpl(async () => {
+      throw new TypeError("Offline");
+    });
+    const immMiss = await sw.dispatchFetch("https://fb.netdev.be/assets/missing-hash.js");
+    assert.equal(immMiss?.status, 503);
+    const swrMiss = await sw.dispatchFetch("https://fb.netdev.be/images/counters/MISSING.webp");
+    assert.equal(swrMiss?.status, 503);
+
+    // 2. SPA navigation falls back to cached '/' when offline, while bypassed /docs is ignored
+    const navFallback = await sw.dispatchFetch("https://fb.netdev.be/map", "GET", { mode: "navigate" });
+    assert.equal(navFallback?.status, 200);
+    assert.match(await navFallback!.text(), /body:https:\/\/fb\.netdev\.be\//);
+    const docsBypass = await sw.dispatchFetch("https://fb.netdev.be/docs", "GET", { mode: "navigate" });
+    assert.equal(docsBypass, null);
+
+    // 3. Network-first falls back to fresh cached copy on upstream 503, but passes through 404
+    sw.setFetchImpl(async () =>
+      sw.makeBasicResponse(JSON.stringify({ ok: "cached-v1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await sw.dispatchFetch("https://fb.netdev.be/api/corridors");
+
+    sw.setFetchImpl(async () =>
+      sw.makeBasicResponse(JSON.stringify({ error: "Upstream down" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const degradedRes = await sw.dispatchFetch("https://fb.netdev.be/api/corridors");
+    assert.equal(degradedRes?.status, 200);
+    assert.deepEqual(await degradedRes?.json(), { ok: "cached-v1" });
+
+    sw.setFetchImpl(async () =>
+      sw.makeBasicResponse(JSON.stringify({ error: "Not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const notFoundRes = await sw.dispatchFetch("https://fb.netdev.be/api/corridors");
+    assert.equal(notFoundRes?.status, 404);
+
+    // 4. 204 No Content response passes through cleanly without throwing during cache stamping
+    sw.setFetchImpl(async () => sw.makeBasicResponse(null, { status: 204 }));
+    const noContentRes = await sw.dispatchFetch("https://fb.netdev.be/api/ping-empty");
+    assert.equal(noContentRes?.status, 204);
+    assert.equal(apiCache.has("https://fb.netdev.be/api/ping-empty"), false);
+
+    // 5. Corrupt or far-future x-sw-cached-at timestamps are rejected when offline
+    sw.setFetchImpl(async () => {
+      throw new TypeError("Offline");
+    });
+    apiCache.set(
+      "https://fb.netdev.be/api/corrupt-ts",
+      new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json", "x-sw-cached-at": "not-a-number" },
+      }),
+    );
+    assert.equal((await sw.dispatchFetch("https://fb.netdev.be/api/corrupt-ts"))?.status, 503);
+    apiCache.set(
+      "https://fb.netdev.be/api/future-ts",
+      new Response("{}", {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "x-sw-cached-at": String(Date.now() + 24 * 60 * 60 * 1000),
+        },
+      }),
+    );
+    assert.equal((await sw.dispatchFetch("https://fb.netdev.be/api/future-ts"))?.status, 503);
+
+    // 6. LRU refresh: re-fetching item-0 moves it to MRU so item-1 is evicted instead
+    apiCache.clear();
+    sw.setFetchImpl(async (req) =>
+      sw.makeBasicResponse(req.url, { status: 200, headers: { "Content-Type": "text/plain" } }),
+    );
+    for (let i = 0; i < 40; i++) {
+      await sw.dispatchFetch(`https://fb.netdev.be/api/lru-${i}`);
+    }
+    await sw.dispatchFetch("https://fb.netdev.be/api/lru-0"); // refresh item-0
+    await sw.dispatchFetch("https://fb.netdev.be/api/lru-40"); // trigger eviction
+    assert.equal(apiCache.size, 40);
+    assert.equal(apiCache.has("https://fb.netdev.be/api/lru-0"), true, "MRU refreshed entry must remain");
+    assert.equal(apiCache.has("https://fb.netdev.be/api/lru-1"), false, "LRU entry must be evicted");
+
+    // 7. Disabled/throwing CacheStorage degrades gracefully to live fetch
+    const origOpen = sw.cachesMock.open;
+    sw.cachesMock.open = async () => {
+      throw new Error("QuotaExceededError");
+    };
+    sw.setFetchImpl(async () =>
+      sw.makeBasicResponse(JSON.stringify({ live: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const bypassCacheRes = await sw.dispatchFetch("https://fb.netdev.be/api/bike-data");
+    assert.equal(bypassCacheRes?.status, 200);
+    assert.deepEqual(await bypassCacheRes?.json(), { live: true });
+    sw.cachesMock.open = origOpen;
   });
 
   it("src/main.tsx registers /sw.js scoped to '/' strictly in production builds", () => {

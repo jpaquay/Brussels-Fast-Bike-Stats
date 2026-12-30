@@ -783,35 +783,35 @@ export function StationDuelModal({
               {[
                 {
                   label: t('duelTodayFlow'),
-                  icon: <Activity size={14} className="text-emerald-500" />,
+                  icon: <Activity size={14} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" />,
                   metric: summary.day,
                   unit: t('bikesUnit')
                 },
                 {
                   label: t('duelPastHourFlow'),
-                  icon: <Flame size={14} className="text-amber-500" />,
+                  icon: <Flame size={14} className="text-amber-700 dark:text-amber-400" aria-hidden="true" />,
                   metric: summary.hour,
                   unit: t('duelBikesPerHourUnit')
                 },
                 {
                   label: t('duelYtdCumulative'),
-                  icon: <TrendingUp size={14} className="text-blue-500" />,
+                  icon: <TrendingUp size={14} className="text-blue-700 dark:text-blue-400" aria-hidden="true" />,
                   metric: summary.ytd,
                   unit: t('bikesUnit')
                 }
               ].map(({ label, icon, metric, unit }) => (
                 <div key={label} className={`p-4 rounded-2xl border ${subCardClass}`}>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
                       {icon} {label}
                     </span>
                     <span
                       className={`text-[10px] font-mono tabular-nums font-bold px-2 py-0.5 rounded-full ${
                         metric.delta > 0
-                          ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                           : metric.delta < 0
-                            ? 'bg-blue-500/15 text-blue-500 dark:text-blue-400'
-                            : 'bg-slate-500/15 text-slate-400'
+                            ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                            : 'bg-slate-500/15 text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {formatSigned(metric.deltaPct, '%')}
@@ -820,24 +820,24 @@ export function StationDuelModal({
 
                   <div className="grid grid-cols-2 gap-2 items-end tabular-nums">
                     <div>
-                      <p className="text-[10px] font-mono text-emerald-500 dark:text-emerald-400">
+                      <p className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
                         {stationA.id}
                       </p>
-                      <p className="text-xl font-black text-emerald-500">
+                      <p className="text-xl font-black text-emerald-700 dark:text-emerald-400">
                         {formatNumber(metric.valueA)}
                       </p>
                     </div>
                     <div className="text-right">
-                      <p className="text-[10px] font-mono text-blue-500 dark:text-blue-400">
+                      <p className="text-[10px] font-mono text-blue-700 dark:text-blue-400">
                         {stationB.id}
                       </p>
-                      <p className="text-xl font-black text-blue-500">
+                      <p className="text-xl font-black text-blue-700 dark:text-blue-400">
                         {formatNumber(metric.valueB)}
                       </p>
                     </div>
                   </div>
 
-                  <p className="text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-500/15 flex justify-between">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-2 pt-2 border-t border-slate-500/15 flex justify-between">
                     <span>{t('duelLiveDelta')}</span>
                     <span className="font-mono tabular-nums font-bold">
                       {formatSigned(metric.delta, ` ${unit}`)}
@@ -850,14 +850,14 @@ export function StationDuelModal({
             {/* Proportional Daily Split Bar */}
             <div className={`p-3.5 rounded-2xl border mb-5 ${subCardClass}`}>
               <div className="flex justify-between text-xs font-bold mb-1.5 tabular-nums">
-                <span className="text-emerald-500">
+                <span className="text-emerald-700 dark:text-emerald-400">
                   {t('duelCombinedShare', { id: stationA.id, pct: sharePctA })}
                 </span>
-                <span className="text-blue-500">
+                <span className="text-blue-700 dark:text-blue-400">
                   {stationB.id}: {sharePctB}%
                 </span>
               </div>
-              <div className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-700/30">
+              <div aria-hidden="true" className="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-700/30">
                 <div
                   className="bg-emerald-500 h-full transition-all duration-500"
                   style={{ width: `${sharePctA}%` }}
@@ -873,16 +873,16 @@ export function StationDuelModal({
             <div className={`p-4 rounded-2xl border mb-5 ${subCardClass}`}>
               <div className="flex flex-wrap justify-between items-center gap-2 mb-3">
                 <h3 className="text-sm font-bold flex items-center gap-2">
-                  <Calendar size={16} className="text-emerald-500" />
+                  <Calendar size={16} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
                   {t('duelHistoryTitle')}
                 </h3>
                 <div className="flex items-center gap-3 text-xs font-mono tabular-nums flex-wrap">
-                  <span className="text-emerald-500 font-bold">
+                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
                     {stationA.id}: {formatNumber(periodTotals.totalA)} ({formatNumber(periodTotals.avgA)}
                     {t('duelPerDaySuffix')})
                   </span>
-                  <span className="text-slate-400">{t('mapVsLabel')}</span>
-                  <span className="text-blue-500 font-bold">
+                  <span className="text-slate-600 dark:text-slate-400">{t('mapVsLabel')}</span>
+                  <span className="text-blue-700 dark:text-blue-400 font-bold">
                     {stationB.id}: {formatNumber(periodTotals.totalB)} ({formatNumber(periodTotals.avgB)}
                     {t('duelPerDaySuffix')})
                   </span>
@@ -997,22 +997,22 @@ export function StationDuelModal({
               {/* Avg Speed Showdown */}
               <div className={`p-4 rounded-2xl border ${subCardClass}`}>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Gauge size={14} className="text-amber-500" /> {t('duelSpeedShowdown')}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                    <Gauge size={14} className="text-amber-700 dark:text-amber-400" aria-hidden="true" /> {t('duelSpeedShowdown')}
                   </span>
-                  <span className="text-[10px] font-bold text-amber-500 dark:text-amber-400 flex items-center gap-1">
-                    {summary.speed.winner !== 'tie' && <Trophy size={11} />}
+                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
+                    {summary.speed.winner !== 'tie' && <Trophy size={11} aria-hidden="true" />}
                     {renderWinnerLabel(summary.speed.winner)}
                   </span>
                 </div>
                 <div className="flex justify-between items-baseline tabular-nums">
-                  <span className="text-lg font-black text-emerald-500">
+                  <span className="text-lg font-black text-emerald-700 dark:text-emerald-400">
                     {stationA.speedAvgLabel}
                   </span>
-                  <span className="text-xs text-slate-400 font-mono">
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
                     {formatSigned(summary.speed.delta, ' km/h')}
                   </span>
-                  <span className="text-lg font-black text-blue-500">
+                  <span className="text-lg font-black text-blue-700 dark:text-blue-400">
                     {stationB.speedAvgLabel}
                   </span>
                 </div>
@@ -1021,29 +1021,29 @@ export function StationDuelModal({
               {/* Peak Hour Showdown */}
               <div className={`p-4 rounded-2xl border ${subCardClass}`}>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Clock size={14} className="text-purple-400" /> {t('duelPeakHourShowdown')}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                    <Clock size={14} className="text-purple-700 dark:text-purple-400" aria-hidden="true" /> {t('duelPeakHourShowdown')}
                   </span>
-                  <span className="text-[10px] font-bold text-purple-500 dark:text-purple-400 flex items-center gap-1">
-                    {summary.peakHour.winner !== 'tie' && <Trophy size={11} />}
+                  <span className="text-[10px] font-bold text-purple-700 dark:text-purple-400 flex items-center gap-1">
+                    {summary.peakHour.winner !== 'tie' && <Trophy size={11} aria-hidden="true" />}
                     {renderWinnerLabel(summary.peakHour.winner)}
                   </span>
                 </div>
                 <div className="flex justify-between items-baseline tabular-nums">
                   <div>
-                    <p className="text-base font-black text-emerald-500">
+                    <p className="text-base font-black text-emerald-700 dark:text-emerald-400">
                       {formatNumber(stationA.peakHourBikes)} {t('duelPerHourUnit')}
                     </p>
-                    <p className="text-[10px] text-slate-400">{stationA.peakHourTime}</p>
+                    <p className="text-[10px] text-slate-600 dark:text-slate-400">{stationA.peakHourTime}</p>
                   </div>
-                  <span className="text-xs text-slate-400 font-mono">
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
                     {formatSigned(summary.peakHour.delta)}
                   </span>
                   <div className="text-right">
-                    <p className="text-base font-black text-blue-500">
+                    <p className="text-base font-black text-blue-700 dark:text-blue-400">
                       {formatNumber(stationB.peakHourBikes)} {t('duelPerHourUnit')}
                     </p>
-                    <p className="text-[10px] text-slate-400">{stationB.peakHourTime}</p>
+                    <p className="text-[10px] text-slate-600 dark:text-slate-400">{stationB.peakHourTime}</p>
                   </div>
                 </div>
               </div>
@@ -1051,22 +1051,22 @@ export function StationDuelModal({
               {/* Peak Day Benchmark Showdown */}
               <div className={`p-4 rounded-2xl border ${subCardClass}`}>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Trophy size={14} className="text-emerald-500" /> {t('duelPeakDayBaseline')}
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                    <Trophy size={14} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> {t('duelPeakDayBaseline')}
                   </span>
-                  <span className="text-[10px] font-bold text-emerald-500 dark:text-emerald-400 flex items-center gap-1">
-                    {summary.peakDay.winner !== 'tie' && <Trophy size={11} />}
+                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                    {summary.peakDay.winner !== 'tie' && <Trophy size={11} aria-hidden="true" />}
                     {renderWinnerLabel(summary.peakDay.winner)}
                   </span>
                 </div>
                 <div className="flex justify-between items-baseline tabular-nums">
-                  <span className="text-lg font-black text-emerald-500">
+                  <span className="text-lg font-black text-emerald-700 dark:text-emerald-400">
                     {formatNumber(stationA.peakDayBikes)}
                   </span>
-                  <span className="text-xs text-slate-400 font-mono">
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
                     {formatSigned(summary.peakDay.delta)}
                   </span>
-                  <span className="text-lg font-black text-blue-500">
+                  <span className="text-lg font-black text-blue-700 dark:text-blue-400">
                     {formatNumber(stationB.peakDayBikes)}
                   </span>
                 </div>
@@ -1082,7 +1082,7 @@ export function StationDuelModal({
                         });
                         onSelectStation(stationA.id);
                       }}
-                      className="text-emerald-500 dark:text-emerald-400 hover:underline font-bold cursor-pointer"
+                      className="text-emerald-700 dark:text-emerald-400 hover:underline font-bold cursor-pointer"
                     >
                       {t('duelInspectStation', { id: stationA.id })}
                     </button>
@@ -1096,7 +1096,7 @@ export function StationDuelModal({
                         });
                         onSelectStation(stationB.id);
                       }}
-                      className="text-blue-500 dark:text-blue-400 hover:underline font-bold cursor-pointer"
+                      className="text-blue-700 dark:text-blue-400 hover:underline font-bold cursor-pointer"
                     >
                       {t('duelInspectStation', { id: stationB.id })}
                     </button>

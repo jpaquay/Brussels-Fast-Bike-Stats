@@ -522,7 +522,7 @@ export function CounterDetails({
               }`}
             >
               <div className="flex items-center gap-2 mb-3">
-                <Award className="text-emerald-500" size={20} />
+                <Award className="text-emerald-700 dark:text-emerald-400" size={20} aria-hidden="true" />
                 <h3
                   className={`font-black text-sm uppercase tracking-wider ${
                     isDark ? 'text-white' : 'text-slate-950'
