@@ -29,6 +29,7 @@ import {
   isValidCounterId
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
+import { computeSafeAxisUpperBound, formatAxisTick } from '../services/chartAxis';
 import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { useI18n } from '../i18n/useI18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -164,18 +165,29 @@ export function buildCompareShareUrl(
   }
 }
 
-function compareValues(valueA: number, valueB: number): DuelMetricComparison {
-  const safeA = Number.isFinite(valueA) ? valueA : 0;
-  const safeB = Number.isFinite(valueB) ? valueB : 0;
-  const delta = Math.round((safeA - safeB) * 10) / 10;
-  const deltaPct =
-    safeB > 0
-      ? Math.round(((safeA - safeB) / safeB) * 1000) / 10
-      : safeA > 0
-        ? 100
-        : 0;
-  const winner: 'A' | 'B' | 'tie' =
-    safeA > safeB ? 'A' : safeB > safeA ? 'B' : 'tie';
+const DUEL_TIE_EPSILON = 1e-9;
+
+function normalizeDuelZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+export function compareValues(valueA: number, valueB: number): DuelMetricComparison {
+  const safeA = Number.isFinite(valueA) ? normalizeDuelZero(valueA) : 0;
+  const safeB = Number.isFinite(valueB) ? normalizeDuelZero(valueB) : 0;
+  const diff = safeA - safeB;
+  const isTie = Math.abs(diff) <= DUEL_TIE_EPSILON;
+  const delta = isTie ? 0 : normalizeDuelZero(Math.round(diff * 10) / 10);
+  const rawDeltaPct = isTie
+    ? 0
+    : safeB > 0
+      ? Math.round((diff / safeB) * 1000) / 10
+      : safeB < 0
+        ? Math.round((diff / Math.abs(safeB)) * 1000) / 10
+        : safeA > 0
+          ? 100
+          : -100;
+  const deltaPct = Number.isFinite(rawDeltaPct) ? normalizeDuelZero(rawDeltaPct) : 0;
+  const winner: 'A' | 'B' | 'tie' = isTie ? 'tie' : diff > 0 ? 'A' : 'B';
 
   return { valueA: safeA, valueB: safeB, delta, deltaPct, winner };
 }
@@ -222,9 +234,18 @@ export function computeDuelSummary(
     day: compareValues(resolvedA.day_cnt, resolvedB.day_cnt),
     hour: compareValues(resolvedA.hour_cnt, resolvedB.hour_cnt),
     ytd: compareValues(resolvedA.year_cnt, resolvedB.year_cnt),
-    speed: compareValues(stationA.avgSpeedKmh, stationB.avgSpeedKmh),
-    peakHour: compareValues(stationA.peakHourBikes, stationB.peakHourBikes),
-    peakDay: compareValues(stationA.peakDayBikes, stationB.peakDayBikes),
+    speed: compareValues(
+      Number.isFinite(stationA.avgSpeedKmh) ? Math.max(0, stationA.avgSpeedKmh) : 0,
+      Number.isFinite(stationB.avgSpeedKmh) ? Math.max(0, stationB.avgSpeedKmh) : 0
+    ),
+    peakHour: compareValues(
+      Number.isFinite(stationA.peakHourBikes) ? Math.max(0, stationA.peakHourBikes) : 0,
+      Number.isFinite(stationB.peakHourBikes) ? Math.max(0, stationB.peakHourBikes) : 0
+    ),
+    peakDay: compareValues(
+      Number.isFinite(stationA.peakDayBikes) ? Math.max(0, stationA.peakDayBikes) : 0,
+      Number.isFinite(stationB.peakDayBikes) ? Math.max(0, stationB.peakDayBikes) : 0
+    ),
     surgeA: momentumA.status,
     surgeB: momentumB.status,
     momentumPctA: momentumA.compositeDeltaPct,
@@ -378,6 +399,7 @@ export function StationDuelModal({
   const [historySeries, setHistorySeries] = useState<DuelHistoryPoint[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
+  const [selectionAnnouncement, setSelectionAnnouncement] = useState<string>('');
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -389,6 +411,7 @@ export function StationDuelModal({
         copyTimerRef.current = null;
       }
       setCopiedShare(false);
+      setSelectionAnnouncement('');
     }
     return () => {
       if (copyTimerRef.current) {
@@ -399,8 +422,9 @@ export function StationDuelModal({
   }, [isOpen]);
 
   const formatSigned = (value: number, suffix = ''): string => {
-    const sign = value > 0 ? '+' : '';
-    return `${sign}${formatNumber(value)}${suffix}`;
+    const safe = Number.isFinite(value) ? normalizeDuelZero(value) : 0;
+    const sign = safe > 0 ? '+' : '';
+    return `${sign}${formatNumber(safe)}${suffix}`;
   };
 
   // Sync initial props whenever modal opens with new targets
@@ -581,6 +605,7 @@ export function StationDuelModal({
     const nextB = stationA.id;
     setStationAId(nextA);
     setStationBId(nextB);
+    setSelectionAnnouncement(`${nextA} ${t('mapVsLabel')} ${nextB}`);
     trackEvent('station_duel', {
       station_id: nextA,
       compare_station_id: nextB,
@@ -607,6 +632,15 @@ export function StationDuelModal({
     return t('duelWinner', { id: winner === 'A' ? stationA.id : stationB.id });
   };
 
+  const duelYAxisMax = useMemo(
+    () =>
+      computeSafeAxisUpperBound(
+        historySeries.flatMap((pt) => [pt.countA, pt.countB]),
+        { minMax: 100 }
+      ),
+    [historySeries]
+  );
+
   const liveAnnouncement = copiedShare
     ? t('duelCopiedLink')
     : isLoadingHistory
@@ -614,7 +648,7 @@ export function StationDuelModal({
           stationA: stationA.id,
           stationB: stationB.id
         })
-      : '';
+      : selectionAnnouncement;
 
   if (!isOpen) return null;
 
@@ -713,6 +747,7 @@ export function StationDuelModal({
                       onChange={(e) => {
                         const nextId = e.target.value;
                         setStationAId(nextId);
+                        setSelectionAnnouncement(`${nextId} ${t('mapVsLabel')} ${stationB.id}`);
                         trackEvent('station_duel', {
                           station_id: nextId,
                           compare_station_id: stationB.id,
@@ -788,6 +823,7 @@ export function StationDuelModal({
                       onChange={(e) => {
                         const nextId = e.target.value;
                         setStationBId(nextId);
+                        setSelectionAnnouncement(`${stationA.id} ${t('mapVsLabel')} ${nextId}`);
                         trackEvent('station_duel', {
                           station_id: stationA.id,
                           compare_station_id: nextId,
@@ -985,6 +1021,8 @@ export function StationDuelModal({
                         <YAxis
                           stroke={chartTheme.axisStroke}
                           fontSize={10}
+                          domain={[0, duelYAxisMax]}
+                          tickFormatter={formatAxisTick}
                         />
                         <Tooltip
                           contentStyle={chartTheme.tooltipStyle}

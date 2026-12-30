@@ -25,7 +25,11 @@ export function rankHighlightedCorridors(
     .sort((a, b) => {
       const diff = (SURGE_STATUS_RANK[b.status] ?? 0) - (SURGE_STATUS_RANK[a.status] ?? 0);
       if (diff !== 0) return diff;
-      return (Number.isFinite(b.totalDayCount) ? b.totalDayCount : 0) - (Number.isFinite(a.totalDayCount) ? a.totalDayCount : 0);
+      const volDiff =
+        (Number.isFinite(b.totalDayCount) ? b.totalDayCount : 0) -
+        (Number.isFinite(a.totalDayCount) ? a.totalDayCount : 0);
+      if (volDiff !== 0) return volDiff;
+      return a.corridor.localeCompare(b.corridor);
     })
     .slice(0, safeLimit);
 }

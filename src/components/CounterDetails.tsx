@@ -28,6 +28,7 @@ import {
   isValidCoordinate
 } from '../data/stations';
 import { escapeCsvField } from '../services/corridorIntelligence';
+import { computeSafeAxisUpperBound, formatAxisTick } from '../services/chartAxis';
 import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { StationDuelModal } from './StationDuelModal';
 import { useI18n } from '../i18n/useI18n';
@@ -270,6 +271,11 @@ export function CounterDetails({
     const monthName = localizeMonthFull(monthIdx);
     return monthName ? `${monthName} ${y}` : t('counterSelectedPeriod');
   }, [records.bestMonth.monthKey, localizeMonthFull, t]);
+
+  const counterYAxisMax = useMemo(
+    () => computeSafeAxisUpperBound(dailyData.map((row) => row.count), { minMax: 100 }),
+    [dailyData]
+  );
 
   const chartTheme = useMemo(
     () => ({
@@ -746,7 +752,12 @@ export function CounterDetails({
                     <BarChart data={dailyData} margin={COUNTER_CHART_MARGIN}>
                       <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.gridStroke} />
                       <XAxis dataKey="date" stroke={chartTheme.axisStroke} fontSize={10} />
-                      <YAxis stroke={chartTheme.axisStroke} fontSize={10} />
+                      <YAxis
+                        stroke={chartTheme.axisStroke}
+                        fontSize={10}
+                        domain={[0, counterYAxisMax]}
+                        tickFormatter={formatAxisTick}
+                      />
                       <Tooltip
                         contentStyle={chartTheme.tooltipStyle}
                         formatter={(val: unknown) => {

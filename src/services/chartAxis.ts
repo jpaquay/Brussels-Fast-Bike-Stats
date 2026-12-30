@@ -1,0 +1,159 @@
+/**
+ * Pure, dependency-free chart axis tick formatting and domain bound helpers.
+ * Safe across zero, negative, NaN, Infinity, single-point, and huge counts.
+ */
+
+function toAxisFinite(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function formatScaledUnit(abs: number, divisor: number, suffix: string): string {
+  const scaled = abs / divisor;
+  const rounded =
+    scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+  const formatted = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
+  return `${formatted}${suffix}`;
+}
+
+/**
+ * Format numeric count ticks compactly without producing NaN, Infinity, "-0k",
+ * or overflowing strings like "25000k".
+ */
+export function formatAxisTick(value: unknown): string {
+  const finite = toAxisFinite(value);
+  if (finite === null || finite === 0) return '0';
+
+  const abs = Math.abs(finite);
+  const sign = finite < 0 ? '-' : '';
+
+  if (abs < 1_000) {
+    const rounded = Math.round(abs);
+    if (rounded === 0) return '0';
+    if (rounded >= 1_000) return `${sign}1k`;
+    return `${sign}${rounded}`;
+  }
+
+  if (abs < 1_000_000) {
+    const scaled = abs / 1_000;
+    const rounded = scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+    if (rounded >= 1_000) return `${sign}1M`;
+    return `${sign}${formatScaledUnit(abs, 1_000, 'k')}`;
+  }
+
+  if (abs < 1_000_000_000) {
+    const scaled = abs / 1_000_000;
+    const rounded = scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+    if (rounded >= 1_000) return `${sign}1B`;
+    return `${sign}${formatScaledUnit(abs, 1_000_000, 'M')}`;
+  }
+
+  if (abs < 1_000_000_000_000) {
+    const scaled = abs / 1_000_000_000;
+    const rounded = scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+    if (rounded >= 1_000) return `${sign}1T`;
+    return `${sign}${formatScaledUnit(abs, 1_000_000_000, 'B')}`;
+  }
+
+  if (abs < 1e15) {
+    return `${sign}${formatScaledUnit(abs, 1_000_000_000_000, 'T')}`;
+  }
+
+  return `${sign}${abs.toExponential(1).replace(/\.0e/, 'e')}`;
+}
+
+export interface PercentTickOptions {
+  min?: number;
+  max?: number;
+}
+
+/**
+ * Format percentage axis ticks clamped within finite bounds (default 0%–100%).
+ */
+export function formatPercentAxisTick(
+  value: unknown,
+  options: PercentTickOptions = {},
+): string {
+  const min = Number.isFinite(options.min) ? (options.min as number) : 0;
+  const max = Number.isFinite(options.max) && (options.max as number) >= min
+    ? (options.max as number)
+    : Math.max(min, 100);
+
+  const finite = toAxisFinite(value);
+  if (finite === null) return `${normalizeZero(min)}%`;
+
+  const clamped = Math.min(max, Math.max(min, finite));
+  const rounded = normalizeZero(Math.round(clamped * 10) / 10);
+  const label = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
+  return `${label}%`;
+}
+
+/**
+ * Compute a human-friendly ceiling (1, 2, 2.5, 5, 10 × 10^n) >= rawMax.
+ */
+export function niceAxisMax(rawMax: number): number {
+  if (!Number.isFinite(rawMax) || rawMax <= 0) return 10;
+  const exponent = Math.floor(Math.log10(rawMax));
+  const magnitude = 10 ** exponent;
+  if (!Number.isFinite(magnitude) || magnitude <= 0) return rawMax;
+
+  const normalized = rawMax / magnitude;
+  let multiplier = 10;
+  if (normalized <= 1) multiplier = 1;
+  else if (normalized <= 2) multiplier = 2;
+  else if (normalized <= 2.5) multiplier = 2.5;
+  else if (normalized <= 5) multiplier = 5;
+
+  const result = multiplier * magnitude;
+  return Number.isFinite(result) && result >= rawMax ? result : rawMax;
+}
+
+export interface AxisUpperBoundOptions {
+  minMax?: number;
+  headroomRatio?: number;
+}
+
+/**
+ * Compute a non-degenerate, non-clipping upper Y/X axis bound from raw series values.
+ * Handles empty arrays, all-zero/negative arrays, NaN/Infinity, single-point series,
+ * and values exceeding legacy fixed ceilings.
+ */
+export function computeSafeAxisUpperBound(
+  values: readonly unknown[],
+  options: AxisUpperBoundOptions = {},
+): number {
+  const minMax =
+    Number.isFinite(options.minMax) && (options.minMax as number) > 0
+      ? (options.minMax as number)
+      : 10;
+  const headroomRatio =
+    Number.isFinite(options.headroomRatio) && (options.headroomRatio as number) >= 0
+      ? (options.headroomRatio as number)
+      : 0.15;
+
+  let maxVal = 0;
+  for (const raw of values) {
+    const num = toAxisFinite(raw);
+    if (num !== null && num > maxVal) {
+      maxVal = num;
+    }
+  }
+
+  if (maxVal <= 0) return minMax;
+  const target = maxVal * (1 + headroomRatio);
+  if (!Number.isFinite(target)) return maxVal;
+  if (target <= minMax) return minMax;
+  return niceAxisMax(target);
+}

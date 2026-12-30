@@ -800,6 +800,12 @@ describe('MapTab interactive controls, keyboard nav, and edge states', () => {
       const getTileLayer = () =>
         findElements(tree, (el) => el.type === TileLayer)[0]?.props ?? {};
 
+      const getTileNotices = () =>
+        findElements(
+          tree,
+          (el) => el.props.role === 'status' && el.props['data-testid'] !== 'map-filter-live-region',
+        );
+
       // Initial layer is google-streets with subdomains
       assert.match(String(getTileLayer().url), /mt\{s\}\.google\.com\/vt\/lyrs=m/);
       assert.deepEqual(getTileLayer().subdomains, ['0', '1', '2', '3']);
@@ -813,14 +819,14 @@ describe('MapTab interactive controls, keyboard nav, and edge states', () => {
       triggerError();
       tree = harness.render(props);
       assert.match(String(getTileLayer().url), /google\.com/);
-      assert.equal(findElements(tree, (el) => el.props.role === 'status').length, 0);
+      assert.equal(getTileNotices().length, 0);
 
       // 3rd tile error -> auto-switch to osm and display status notice
       triggerError();
       tree = harness.render(props);
       assert.match(String(getTileLayer().url), /tile\.openstreetmap\.org/);
       assert.equal(getTileLayer().subdomains, undefined);
-      assert.equal(findElements(tree, (el) => el.props.role === 'status').length, 1);
+      assert.equal(getTileNotices().length, 1);
       assert.deepEqual(spy.events.at(-1), {
         name: 'map_layer_change',
         params: { map_layer: 'osm-fallback', ui_theme: 'dark', ui_lang: 'en' },
@@ -841,7 +847,7 @@ describe('MapTab interactive controls, keyboard nav, and edge states', () => {
       assert.ok(dismissBtn);
       (dismissBtn.props.onClick as () => void)();
       tree = harness.render(props);
-      assert.equal(findElements(tree, (el) => el.props.role === 'status').length, 0);
+      assert.equal(getTileNotices().length, 0);
 
       // Switching to satellite removes map-dark-tiles class
       const layerTablist = findElements(
