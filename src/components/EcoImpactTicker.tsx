@@ -228,44 +228,56 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
           <TrendingUp size={12} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> {t('surgingCorridorsLabel')}
         </p>
         <div className="flex items-center gap-2 flex-wrap">
-          {highlightedCorridors.map((corridor) => {
-            const sign = corridor.deltaPct > 0 ? '+' : '';
-            const isSurge = corridor.status === 'surge' || corridor.status === 'elevated';
-            const topId = corridor.topStation?.stationId;
-            const corridorName = localizeCorridor(corridor.corridor);
-            return (
-              <button
-                key={corridor.corridor}
-                type="button"
-                onClick={() => topId && onSelectStation?.(topId)}
-                className={`px-2.5 py-1.5 min-h-[32px] rounded-xl border text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer ${
-                  isDark
-                    ? 'bg-white/[0.04] border-white/10 hover:border-emerald-400/60 text-slate-100'
-                    : 'bg-white border-slate-200 hover:border-emerald-600 text-slate-800 shadow-xs'
-                }`}
-                title={`${corridorName}: ${formatNumber(corridor.totalDayCount)} ${t('bikesUnit')} (${sign}${corridor.deltaPct}% ${t('deltaVsBaseline')})`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: corridor.color }}
-                />
-                <span className="font-bold">{corridorName}</span>
-                <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                  {formatNumber(corridor.totalDayCount)}
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-black border flex items-center gap-0.5 tabular-nums ${getSurgeBadgeStyle(
-                    corridor.status,
-                  )}`}
+          {highlightedCorridors.length === 0 ? (
+            <p role="status" className="text-xs text-slate-600 dark:text-slate-300">
+              {t('ecoUnavailable')}
+            </p>
+          ) : (
+            highlightedCorridors.map((corridor) => {
+              const safeDelta = Number.isFinite(corridor.deltaPct) ? corridor.deltaPct : 0;
+              const safeDayCount = Number.isFinite(corridor.totalDayCount) ? corridor.totalDayCount : 0;
+              const sign = safeDelta > 0 ? '+' : '';
+              const isSurge = corridor.status === 'surge' || corridor.status === 'elevated';
+              const topId = corridor.topStation?.stationId;
+              const canSelect = Boolean(topId && onSelectStation);
+              const corridorName = localizeCorridor(corridor.corridor);
+              return (
+                <button
+                  key={corridor.corridor}
+                  type="button"
+                  disabled={!canSelect}
+                  onClick={() => topId && onSelectStation?.(topId)}
+                  className={`px-2.5 py-1.5 min-h-[32px] rounded-xl border text-xs font-semibold flex items-center gap-2 transition-all ${
+                    canSelect ? 'cursor-pointer' : 'cursor-default opacity-90'
+                  } ${
+                    isDark
+                      ? 'bg-white/[0.04] border-white/10 hover:border-emerald-400/60 text-slate-100'
+                      : 'bg-white border-slate-200 hover:border-emerald-600 text-slate-800 shadow-xs'
+                  }`}
+                  title={`${corridorName}: ${formatNumber(safeDayCount)} ${t('bikesUnit')} (${sign}${safeDelta}% ${t('deltaVsBaseline')})`}
                 >
-                  {isSurge && <Flame size={9} aria-hidden="true" />}
-                  {localizeMomentum(corridor.status)} {sign}
-                  {corridor.deltaPct}%
-                </span>
-              </button>
-            );
-          })}
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: corridor.color }}
+                  />
+                  <span className="font-bold">{corridorName}</span>
+                  <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                    {formatNumber(safeDayCount)}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-black border flex items-center gap-0.5 tabular-nums ${getSurgeBadgeStyle(
+                      corridor.status,
+                    )}`}
+                  >
+                    {isSurge && <Flame size={9} aria-hidden="true" />}
+                    {localizeMomentum(corridor.status)} {sign}
+                    {safeDelta}%
+                  </span>
+                </button>
+              );
+            })
+          )}
         </div>
       </div>
 

@@ -296,8 +296,9 @@ export function buildHistoricalSeriesCsv(
 ): string {
   const headers = ['month', ...HISTORICAL_EXPORT_YEARS];
   const lines: string[] = [headers.map((h) => escapeCsvField(h)).join(',')];
+  const safeRows = Array.isArray(dottedScatterData) ? dottedScatterData : [];
 
-  for (const row of dottedScatterData) {
+  for (const row of safeRows) {
     if (!row || typeof row !== 'object') continue;
     const cells = [
       escapeCsvField(row.month ?? ''),
@@ -325,7 +326,7 @@ export function buildHistoricalSeriesCsv(
       if (totalsByYear.has(yr)) {
         return escapeCsvField(totalsByYear.get(yr));
       }
-      const sum = dottedScatterData.reduce((acc, r) => {
+      const sum = safeRows.reduce((acc, r) => {
         const v = r && typeof r === 'object' ? r[yr] : null;
         return acc + (typeof v === 'number' && Number.isFinite(v) ? v : 0);
       }, 0);
@@ -633,6 +634,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   });
 
   const lastTrackedTempRef = useRef<number>(21);
+  const csvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (csvTimerRef.current) {
+        clearTimeout(csvTimerRef.current);
+        csvTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Fetch live-reconciled 6-hour SWR stats from backend (/api/aggregated-stats)
   // Guard with schemaVersion === 'v2-verified-2026' so legacy server revisions cannot overwrite verified data
@@ -866,11 +877,18 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     link.href = url;
     link.download = `brussels-cycling-2019-2026-series-${aggStats.asOfDate}.csv`;
     document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    try {
+      link.click();
+    } finally {
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
     setCsvExported(true);
-    setTimeout(() => setCsvExported(false), 2500);
+    if (csvTimerRef.current) clearTimeout(csvTimerRef.current);
+    csvTimerRef.current = setTimeout(() => {
+      csvTimerRef.current = null;
+      setCsvExported(false);
+    }, 2500);
     trackEvent('data_export', {
       export_format: 'csv_history',
       tab_name: 'analytics',
@@ -1342,6 +1360,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </div>
           </div>
 
+          {corridorShareData.corridors.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-500/20">
             {corridorShareData.corridors.map((corridor) => (
               <div
@@ -1373,6 +1392,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               </div>
             ))}
           </div>
+          )}
         </div>
 
         {/* Weekday vs Weekend Commuter Signature View */}

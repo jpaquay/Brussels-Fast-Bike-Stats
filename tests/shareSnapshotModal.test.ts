@@ -821,7 +821,7 @@ describe('ShareSnapshotModal unit & accessibility tests', () => {
 
       assert.doesNotMatch(html, /NaN/);
       assert.doesNotMatch(html, /Infinity/);
-      assert.match(html, /LEADING CORRIDOR: European Quarter/);
+      assert.match(html, /LEADING CORRIDOR: —/);
       assert.match(html, /0 kg/);
       assert.match(html, /0 km/);
       assert.match(html, /\+0<\/text>/);

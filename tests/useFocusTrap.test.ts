@@ -581,6 +581,34 @@ describe('useFocusTrap & getFocusableElements unit and accessibility tests', () 
       win.flushNextFrame();
       assert.equal(doc.activeElement, first);
       m3.unmount();
+      win.flushNextFrame();
+
+      // Disabled or aria-hidden initialFocusRef falls back to first enabled focusable element
+      preferred.setAttribute('disabled', '');
+      const m4 = track(
+        mountFocusTrap({
+          isOpen: true,
+          containerRef: asRef(container),
+          initialFocusRef: asRef(preferred),
+        }),
+      );
+      win.flushNextFrame();
+      assert.equal(doc.activeElement, first);
+      m4.unmount();
+      win.flushNextFrame();
+
+      preferred.removeAttribute('disabled');
+      preferred.setAttribute('aria-hidden', 'true');
+      const m5 = track(
+        mountFocusTrap({
+          isOpen: true,
+          containerRef: asRef(container),
+          initialFocusRef: asRef(preferred),
+        }),
+      );
+      win.flushNextFrame();
+      assert.equal(doc.activeElement, first);
+      m5.unmount();
     });
 
     it('does not attach listeners or alter focus when isOpen is false or document/window are undefined', () => {
@@ -878,7 +906,7 @@ describe('useFocusTrap & getFocusableElements unit and accessibility tests', () 
       assert.equal(trigger.focusCount, countBefore, 'disconnected trigger must not receive focus');
     });
 
-    it('does not attempt to restore focus to document.body', () => {
+    it('does not attempt to restore focus to document.body or an element already inside the container', () => {
       doc.activeElement = doc.body;
       const container = doc.body.appendChild(doc.createElement('div'));
       const innerBtn = container.appendChild(doc.createElement('button'));
@@ -891,6 +919,15 @@ describe('useFocusTrap & getFocusableElements unit and accessibility tests', () 
       mounted.unmount();
       win.flushNextFrame();
       assert.equal(doc.body.focusCount, bodyFocusBefore);
+
+      // Simulate native <dialog>.showModal() moving focus inside container before trap activation
+      innerBtn.focus();
+      const innerFocusBefore = innerBtn.focusCount;
+      const mountedInner = track(mountFocusTrap({ isOpen: true, containerRef: asRef(container) }));
+      win.flushNextFrame();
+      mountedInner.unmount();
+      win.flushNextFrame();
+      assert.equal(innerBtn.focusCount, innerFocusBefore + 1, 'must not restore focus to an inner dialog node on close');
     });
 
     it('cancels pending restore rAF when reopened quickly and cancels pending initial focus rAF on immediate unmount', () => {

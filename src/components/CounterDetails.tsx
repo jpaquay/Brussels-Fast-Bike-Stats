@@ -69,15 +69,19 @@ export function buildStationHistoryCsv(
     'daily_count'
   ] as const;
 
+  const safeRows = Array.isArray(dailyData)
+    ? dailyData.filter((row): row is DailyHistoryRow => Boolean(row && typeof row === 'object'))
+    : [];
+
   const lines = [
     headers.map((h) => escapeCsvField(h)).join(','),
-    ...dailyData.map((row) =>
+    ...safeRows.map((row) =>
       [
-        station.id,
-        station.shortLabel,
-        station.corridor,
-        station.commune,
-        row.fullDate,
+        station?.id ?? '',
+        station?.shortLabel ?? '',
+        station?.corridor ?? '',
+        station?.commune ?? '',
+        row.fullDate ?? '',
         row.count
       ]
         .map((cell) => escapeCsvField(cell))
@@ -296,15 +300,19 @@ export function CounterDetails({
   const handleDownloadCsv = () => {
     if (dailyData.length === 0) return;
     const csv = buildStationHistoryCsv(station, dailyData);
+    const safeId = station.id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `brussels-bike-${station.id}-${startDate}-${endDate}.csv`);
+    link.setAttribute('download', `brussels-bike-${safeId}-${startDate}-${endDate}.csv`);
     document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    try {
+      link.click();
+    } finally {
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
     trackEvent('data_export', {
       export_format: 'csv_station',
       station_id: station.id

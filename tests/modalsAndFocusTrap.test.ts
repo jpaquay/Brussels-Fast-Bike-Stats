@@ -51,6 +51,27 @@ describe('useFocusTrap & modal resilience regression checks', () => {
     assert.match(src, /useFocusTrap\(\{ isOpen, containerRef: dialogRef, onClose \}\)/);
   });
 
+  it('hardens App privacy dialog focus capture, InfoModal tabIndex, and deferred CSV blob revoke', () => {
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+    assert.match(appSrc, /privacyTriggerRef/);
+    assert.match(appSrc, /closePrivacyDialog\(false\)/);
+    assert.match(appSrc, /ref=\{infoModalRef\}\s+tabIndex=\{-1\}/);
+
+    const counterSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'CounterDetails.tsx'),
+      'utf8'
+    );
+    assert.match(counterSrc, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/);
+    assert.match(counterSrc, /replace\(\/\[\^a-zA-Z0-9_-\]\/g, '_'\)/);
+
+    const analyticsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src', 'components', 'AnalyticsTab.tsx'),
+      'utf8'
+    );
+    assert.match(analyticsSrc, /csvTimerRef/);
+    assert.match(analyticsSrc, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/);
+  });
+
   it('handles NaN/corrupt payloads safely in StationDuelModal pure helpers', () => {
     const stationA = STATIONS[0];
     const stationB = STATIONS[1];
