@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { RideabilityCard } from './components/RideabilityCard';
 import { EcoImpactTicker } from './components/EcoImpactTicker';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { COUNTER_PHOTOS } from './data/counterPhotos';
 import { getStationById, SHORT_STATION_LABELS, STATIONS, VALID_COUNTERS } from './data/stations';
 import { computeCorridorIntelligence } from './services/corridorIntelligence';
@@ -50,41 +51,127 @@ const GracqChatDrawer = lazy(() =>
   import('./components/GracqChatDrawer').then((m) => ({ default: m.GracqChatDrawer })),
 );
 
-const FB_SWR_TTL_MS = 6 * 60 * 60 * 1000;
-const FB_SWR_WEATHER_KEY = 'fb_swr_weather_v1';
-const FB_SWR_BIKES_KEY = 'fb_swr_bikes_v1';
+export const FB_SWR_TTL_MS = 6 * 60 * 60 * 1000;
+export const FB_SWR_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export const FB_SWR_WEATHER_KEY = 'fb_swr_weather_v1';
+export const FB_SWR_BIKES_KEY = 'fb_swr_bikes_v1';
 
-function readSwrCache<T>(key: string): T | null {
+const FB_SWR_KNOWN_KEYS = [FB_SWR_WEATHER_KEY, FB_SWR_BIKES_KEY] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function safeRemoveStorageKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage removal errors in restricted/private environments
+  }
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
+function evictSwrCacheForQuota(targetKey: string): void {
+  const keysToEvict = new Set<string>(FB_SWR_KNOWN_KEYS);
+  keysToEvict.add(targetKey);
+  try {
+    const storage = window.localStorage;
+    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && k.startsWith('fb_swr_')) {
+          keysToEvict.add(k);
+        }
+      }
+    }
+  } catch {
+    // Ignore enumeration errors
+  }
+  for (const k of keysToEvict) {
+    safeRemoveStorageKey(k);
+  }
+}
+
+export function isValidWeatherCachePayload(payload: unknown): payload is BrusselsWeatherReport {
+  if (!isPlainObject(payload)) return false;
+  return (
+    typeof payload.temperature === 'number' &&
+    Number.isFinite(payload.temperature) &&
+    typeof payload.rideabilityScore === 'number' &&
+    Number.isFinite(payload.rideabilityScore)
+  );
+}
+
+export function isValidBikesCachePayload(
+  payload: unknown,
+): payload is { data: any; observedAt: string | null } {
+  if (!isPlainObject(payload)) return false;
+  return isPlainObject(payload.data);
+}
+
+export function readSwrCache<T>(
+  key: string,
+  validator?: (payload: unknown) => payload is T,
+): T | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { savedAt?: unknown; payload?: unknown };
+    const parsed = JSON.parse(raw) as unknown;
+    const now = Date.now();
     if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
+      isPlainObject(parsed) &&
       typeof parsed.savedAt === 'number' &&
       Number.isFinite(parsed.savedAt) &&
-      Date.now() - parsed.savedAt <= FB_SWR_TTL_MS &&
-      parsed.payload !== null &&
-      typeof parsed.payload === 'object' &&
-      !Array.isArray(parsed.payload)
+      parsed.savedAt > 0 &&
+      parsed.savedAt <= now + FB_SWR_MAX_FUTURE_SKEW_MS &&
+      now - parsed.savedAt <= FB_SWR_TTL_MS &&
+      isPlainObject(parsed.payload) &&
+      (!validator || validator(parsed.payload))
     ) {
       return parsed.payload as T;
     }
+    // Purge malformed, expired, future-skewed, or schema-invalid entries
+    safeRemoveStorageKey(key);
   } catch {
-    // ignore storage errors
+    // Malformed JSON or inaccessible storage: best-effort purge to avoid poison loops
+    safeRemoveStorageKey(key);
   }
   return null;
 }
 
-function writeSwrCache<T>(key: string, payload: T): void {
-  if (typeof window === 'undefined') return;
+export function writeSwrCache<T>(key: string, payload: T): boolean {
+  if (typeof window === 'undefined' || !isPlainObject(payload)) return false;
+  let serialized: string;
   try {
-    window.localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), payload }));
+    serialized = JSON.stringify({ savedAt: Date.now(), payload });
   } catch {
-    // ignore quota errors
+    return false;
+  }
+  try {
+    window.localStorage.setItem(key, serialized);
+    return true;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      evictSwrCacheForQuota(key);
+      try {
+        window.localStorage.setItem(key, serialized);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 }
 
@@ -306,11 +393,15 @@ export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialFilterState.tab);
   const initialCachedBikes = useMemo(
-    () => readSwrCache<{ data: any; observedAt: string | null }>(FB_SWR_BIKES_KEY),
+    () =>
+      readSwrCache<{ data: any; observedAt: string | null }>(
+        FB_SWR_BIKES_KEY,
+        isValidBikesCachePayload,
+      ),
     [],
   );
   const initialCachedWeather = useMemo(
-    () => readSwrCache<BrusselsWeatherReport>(FB_SWR_WEATHER_KEY),
+    () => readSwrCache<BrusselsWeatherReport>(FB_SWR_WEATHER_KEY, isValidWeatherCachePayload),
     [],
   );
 
@@ -542,7 +633,7 @@ export default function App() {
       const data: BrusselsWeatherReport = await res.json();
       if (controller.signal.aborted) return;
       setRealWeather(data);
-      if (data && typeof data.temperature === 'number') {
+      if (isValidWeatherCachePayload(data)) {
         writeSwrCache(FB_SWR_WEATHER_KEY, data);
       }
     } catch (err) {
@@ -587,7 +678,7 @@ export default function App() {
       }
       const data = await res.json();
       if (controller.signal.aborted) return;
-      if (data?.data && typeof data.data === 'object') {
+      if (isPlainObject(data?.data)) {
         setBikeData(data.data);
         const requestDate =
           typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
@@ -1235,6 +1326,15 @@ export default function App() {
 
           {/* DYNAMIC TAB CONTENT */}
           <div className="flex flex-col gap-5 sm:gap-6">
+              <ErrorBoundary
+                resetKey={activeTab}
+                isDark={isDark}
+                fallbackTitle={t('errorBoundaryTitle')}
+                fallbackDescription={t('errorBoundaryDescription')}
+                retryLabel={t('errorBoundaryRetry')}
+                reloadLabel={t('errorBoundaryReload')}
+                headingId="tab-error-boundary-heading"
+              >
               <Suspense fallback={<TabSkeleton isDark={isDark} />}>
           {activeTab === 'dashboard' && (
             <>
@@ -1712,6 +1812,7 @@ export default function App() {
           {activeTab === 'help' && <HelpTab isDark={isDark} cardBgClass={cardBgClass} />}
           {activeTab === 'docs' && <DocsTab isDark={isDark} cardBgClass={cardBgClass} />}
               </Suspense>
+              </ErrorBoundary>
           </div>
         </section>
       </main>

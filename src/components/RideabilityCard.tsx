@@ -115,15 +115,19 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   const { t, lang, localizeWeatherCondition, localizeGearTip } = useI18n();
 
   const formatObservedAt = (raw?: string): string => {
-    if (!raw) return '—';
+    if (!raw || typeof raw !== 'string') return '—';
     const d = new Date(raw);
     if (Number.isNaN(d.getTime())) return raw;
     const locale = lang === 'fr' ? 'fr-BE' : lang === 'nl' ? 'nl-BE' : 'en-GB';
-    return new Intl.DateTimeFormat(locale, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'Europe/Brussels',
-    }).format(d);
+    try {
+      return new Intl.DateTimeFormat(locale, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'Europe/Brussels',
+      }).format(d);
+    } catch {
+      return raw;
+    }
   };
 
   if (!weather) {
@@ -178,7 +182,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
     );
   }
 
-  const score = Math.max(0, Math.min(100, Math.round(weather.rideabilityScore)));
+  const score = Math.round(toClampedFinite(weather.rideabilityScore, 0, 100));
+  const safeTemperature =
+    typeof weather.temperature === 'number' && Number.isFinite(weather.temperature)
+      ? weather.temperature
+      : '—';
+  const safeWindSpeed = toNonNegativeFinite(weather.windSpeed);
+  const safeWindGusts = toNonNegativeFinite(weather.windGusts);
+  const safeHumidity = Math.round(toClampedFinite(weather.humidity, 0, 100));
   const tier: RideabilityTier = weather.rideabilityTier;
   const tierStyles = getTierStyles(tier);
 
@@ -227,7 +238,10 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   };
 
   const tips = Array.isArray(weather?.gearTips)
-    ? weather.gearTips.slice(0, 3).map((tip) => localizeGearTip(tip))
+    ? weather.gearTips
+        .filter((tip): tip is string => typeof tip === 'string' && tip.trim().length > 0)
+        .slice(0, 3)
+        .map((tip) => localizeGearTip(tip))
     : [];
 
   return (
@@ -306,7 +320,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
 
             <div className="flex items-baseline gap-2 mt-1 flex-wrap">
               <h2 className="text-lg font-black leading-tight tabular-nums">
-                {t('cityBrussels')} — {weather.temperature}°C
+                {t('cityBrussels')} — {safeTemperature}°C
               </h2>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${tierStyles.badge}`}>
                 {tierLabel}
@@ -320,12 +334,12 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             <div className="flex items-center gap-3 mt-1 text-[10px] text-slate-600 dark:text-slate-300 flex-wrap tabular-nums">
               <span className="flex items-center gap-1">
                 <Wind size={11} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                {t('windLabel')}: <strong>{weather.windSpeed} km/h</strong>
-                {weather.windGusts ? ` (${t('gustsLabel')} ${weather.windGusts})` : ''}
+                {t('windLabel')}: <strong>{safeWindSpeed} km/h</strong>
+                {safeWindGusts > 0 ? ` (${t('gustsLabel')} ${safeWindGusts})` : ''}
               </span>
               <span className="flex items-center gap-1">
                 <Droplets size={11} className="text-blue-700 dark:text-blue-400" aria-hidden="true" />
-                {t('humidityLabel')}: <strong>{weather.humidity}%</strong>
+                {t('humidityLabel')}: <strong>{safeHumidity}%</strong>
               </span>
             </div>
           </div>
@@ -361,16 +375,18 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             </p>
             {weather?.bestRideWindow ? (
               <p className="text-xs font-black truncate tabular-nums">
-                {weather.bestRideWindow.startTime?.slice(0, 10) &&
-                  weather.updatedAt?.slice(0, 10) &&
+                {typeof weather.bestRideWindow.startTime === 'string' &&
+                  typeof weather.updatedAt === 'string' &&
+                  weather.bestRideWindow.startTime.slice(0, 10) &&
+                  weather.updatedAt.slice(0, 10) &&
                   weather.bestRideWindow.startTime.slice(0, 10) > weather.updatedAt.slice(0, 10)
                   ? `${t('tomorrowPrefix')} `
                   : ''}
                 {weather.bestRideWindow.startLabel}–{weather.bestRideWindow.endLabel}{' '}
                 <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  ({weather.bestRideWindow.avgTemperature}°C ·{' '}
-                  {weather.bestRideWindow.maxPrecipitationProbability}% {t('rainChance')} ·{' '}
-                  {weather.bestRideWindow.maxWindGusts} km/h)
+                  ({typeof weather.bestRideWindow.avgTemperature === 'number' && Number.isFinite(weather.bestRideWindow.avgTemperature) ? weather.bestRideWindow.avgTemperature : '—'}°C ·{' '}
+                  {Math.round(toClampedFinite(weather.bestRideWindow.maxPrecipitationProbability, 0, 100))}% {t('rainChance')} ·{' '}
+                  {toNonNegativeFinite(weather.bestRideWindow.maxWindGusts)} km/h)
                 </span>
               </p>
             ) : (
@@ -384,7 +400,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               getTierStyles(weather.bestRideWindow.tier).badge
             }`}
           >
-            {weather.bestRideWindow.score}/100
+            {Math.round(toClampedFinite(weather.bestRideWindow.score, 0, 100))}/100
           </span>
         )}
       </div>
@@ -434,7 +450,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               const h = (Math.min(100, Math.max(0, pt.precipitationProbability)) / 100) * (chartH - 6);
               return (
                 <rect
-                  key={pt.time}
+                  key={`${pt.time}-${idx}`}
                   x={x}
                   y={chartH - h}
                   width={barW}

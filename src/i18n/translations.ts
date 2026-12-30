@@ -654,6 +654,10 @@ const EN_TRANSLATIONS = {
   a11yShareColumn: 'Regional share',
   a11yWeekdayColumn: 'Weekday',
   a11yWeekendColumn: 'Weekend',
+  errorBoundaryTitle: 'Something went wrong',
+  errorBoundaryDescription: 'This view could not be displayed right now. You can retry without losing your place, or reload the page.',
+  errorBoundaryRetry: 'Try again',
+  errorBoundaryReload: 'Reload page',
 } as const;
 
 export type TranslationKey = keyof typeof EN_TRANSLATIONS;
@@ -1102,6 +1106,10 @@ const FR_TRANSLATIONS: Record<TranslationKey, string> = {
   a11yShareColumn: 'Part régionale',
   a11yWeekdayColumn: 'Semaine',
   a11yWeekendColumn: 'Week-end',
+  errorBoundaryTitle: 'Une erreur est survenue',
+  errorBoundaryDescription: 'Cette vue ne peut pas être affichée pour le moment. Vous pouvez réessayer ou recharger la page.',
+  errorBoundaryRetry: 'Réessayer',
+  errorBoundaryReload: 'Recharger la page',
 };
 
 const NL_TRANSLATIONS: Record<TranslationKey, string> = {
@@ -1548,6 +1556,10 @@ const NL_TRANSLATIONS: Record<TranslationKey, string> = {
   a11yShareColumn: 'Regionaal aandeel',
   a11yWeekdayColumn: 'Weekdag',
   a11yWeekendColumn: 'Weekend',
+  errorBoundaryTitle: 'Er is iets misgegaan',
+  errorBoundaryDescription: 'Deze weergave kan momenteel niet worden geladen. U kunt opnieuw proberen of de pagina vernieuwen.',
+  errorBoundaryRetry: 'Opnieuw proberen',
+  errorBoundaryReload: 'Pagina vernieuwen',
 };
 
 export const TRANSLATIONS: Record<SupportedLang, Record<TranslationKey, string>> = {
