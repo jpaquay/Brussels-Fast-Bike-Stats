@@ -99,8 +99,26 @@ export function pickDefaultRivalStation(primaryId: string): string {
  * Parse `?compare=A,B` query string into a validated pair of canonical station IDs.
  */
 export function parseCompareQueryParam(search: string): [string, string] | null {
-  if (!search) return null;
-  const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+  if (!search || typeof search !== 'string') return null;
+
+  let query = search;
+  const hashIdx = query.indexOf('#');
+  if (hashIdx !== -1) {
+    const beforeHash = query.slice(0, hashIdx);
+    const afterHash = query.slice(hashIdx + 1);
+    const hashQueryIdx = afterHash.indexOf('?');
+    if (beforeHash.includes('compare=')) {
+      query = beforeHash;
+    } else if (hashQueryIdx !== -1) {
+      query = afterHash.slice(hashQueryIdx + 1);
+    } else {
+      query = beforeHash;
+    }
+  }
+
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const params = new URLSearchParams(trimmed.startsWith('?') ? trimmed.slice(1) : trimmed);
   const raw = params.get('compare');
   if (!raw) return null;
 

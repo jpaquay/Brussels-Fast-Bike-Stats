@@ -136,26 +136,113 @@ const FALLBACK_ACTIVE_DEVICES = [
   { id: 'CVT387', properties: { device_name: 'CVT387', road_en: 'Rue de Hal 164' } },
 ];
 
-function parseTabFromUrl(pathname: string, search: string): ActiveTab {
-  const params = new URLSearchParams(search);
-  const tabParam = params.get('tab')?.trim().toLowerCase();
-  if (tabParam === 'map' || tabParam === 'hotspots') return 'hotspots';
-  if (tabParam === 'stats' || tabParam === 'analytics') return 'analytics';
-  if (tabParam === 'help') return 'help';
-  if (tabParam === 'docs' || tabParam === 'api-docs') return 'docs';
-  if (tabParam === 'dashboard') return 'dashboard';
+function extractHashRouteAndQuery(hash: string): { route: string; query: string } {
+  if (!hash || typeof hash !== 'string') return { route: '', query: '' };
+  const stripped = hash.startsWith('#') ? hash.slice(1) : hash;
+  const qIdx = stripped.indexOf('?');
+  if (qIdx === -1) return { route: stripped.trim(), query: '' };
+  return {
+    route: stripped.slice(0, qIdx).trim(),
+    query: stripped.slice(qIdx + 1),
+  };
+}
 
-  if (pathname.startsWith('/map') || pathname.startsWith('/hotspots')) return 'hotspots';
-  if (pathname.startsWith('/stats') || pathname.startsWith('/analytics')) return 'analytics';
-  if (pathname.startsWith('/help')) return 'help';
-  if (pathname.startsWith('/docs') || pathname.startsWith('/api-docs')) return 'docs';
+function matchPathSegment(normalizedPath: string, segment: string): boolean {
+  return normalizedPath === segment || normalizedPath.startsWith(`${segment}/`);
+}
+
+function parseTabToken(raw: string | null | undefined): ActiveTab | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const token = raw.trim().toLowerCase().replace(/^\/+/, '').replace(/\/+$/, '');
+  if (token === 'map' || token === 'hotspots') return 'hotspots';
+  if (token === 'stats' || token === 'analytics') return 'analytics';
+  if (token === 'help') return 'help';
+  if (token === 'docs' || token === 'api-docs') return 'docs';
+  if (token === 'dashboard') return 'dashboard';
+  return null;
+}
+
+export function parseUrlFilterParams(search: string, hash = ''): URLSearchParams {
+  const merged = new URLSearchParams();
+  let effectiveSearch = typeof search === 'string' ? search : '';
+  let effectiveHash = typeof hash === 'string' ? hash : '';
+
+  const inlineHashIdx = effectiveSearch.indexOf('#');
+  if (inlineHashIdx !== -1) {
+    if (!effectiveHash) {
+      effectiveHash = effectiveSearch.slice(inlineHashIdx);
+    }
+    effectiveSearch = effectiveSearch.slice(0, inlineHashIdx);
+  }
+
+  const { query: hashQuery } = extractHashRouteAndQuery(effectiveHash);
+  if (hashQuery) {
+    const hashParams = new URLSearchParams(hashQuery);
+    hashParams.forEach((value, key) => {
+      merged.set(key, value);
+    });
+  }
+
+  if (effectiveSearch) {
+    const cleanSearch = effectiveSearch.startsWith('?') ? effectiveSearch.slice(1) : effectiveSearch;
+    if (cleanSearch) {
+      const searchParams = new URLSearchParams(cleanSearch);
+      searchParams.forEach((value, key) => {
+        merged.set(key, value);
+      });
+    }
+  }
+
+  return merged;
+}
+
+export function parseTabFromUrl(pathname: string, search: string, hash = ''): ActiveTab {
+  const params = parseUrlFilterParams(search, hash);
+  const tabFromParam = parseTabToken(params.get('tab'));
+  if (tabFromParam) return tabFromParam;
+
+  const normalizedPath = (typeof pathname === 'string' ? pathname : '').trim().toLowerCase();
+  if (matchPathSegment(normalizedPath, '/map') || matchPathSegment(normalizedPath, '/hotspots')) {
+    return 'hotspots';
+  }
+  if (matchPathSegment(normalizedPath, '/stats') || matchPathSegment(normalizedPath, '/analytics')) {
+    return 'analytics';
+  }
+  if (matchPathSegment(normalizedPath, '/help')) return 'help';
+  if (matchPathSegment(normalizedPath, '/docs') || matchPathSegment(normalizedPath, '/api-docs')) {
+    return 'docs';
+  }
+  if (matchPathSegment(normalizedPath, '/dashboard')) return 'dashboard';
+
+  const inlineHashIdx = typeof search === 'string' ? search.indexOf('#') : -1;
+  const effectiveHash = hash || (inlineHashIdx !== -1 ? search.slice(inlineHashIdx) : '');
+  const { route } = extractHashRouteAndQuery(effectiveHash);
+  if (route) {
+    const hashSeg = route.replace(/^\/+/, '').split('/')[0];
+    const tabFromHash = parseTabToken(hashSeg);
+    if (tabFromHash) return tabFromHash;
+  }
+
   return 'dashboard';
 }
 
-function sanitizeStationParam(raw: string | null): string {
-  if (!raw) return '';
+export function sanitizeStationParam(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
   const upper = raw.trim().toUpperCase();
   return VALID_STATION_IDS.has(upper) ? upper : '';
+}
+
+export function parseFilterStateFromUrl(
+  pathname: string,
+  search: string,
+  hash = '',
+): { tab: ActiveTab; station: string; compare: string } {
+  const params = parseUrlFilterParams(search, hash);
+  const tab = parseTabFromUrl(pathname, search, hash);
+  const station = sanitizeStationParam(params.get('station'));
+  const rawCompare = sanitizeStationParam(params.get('compare'));
+  const compare = rawCompare && rawCompare !== station ? rawCompare : '';
+  return { tab, station, compare };
 }
 
 function syncDeepLinkUrl(params: {
@@ -196,13 +283,21 @@ export default function App() {
   const { lang, setLang, t, formatNumber, getMonthShort, localizeCommune, localizeCorridor } =
     useI18n();
 
+  const initialFilterState = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? parseFilterStateFromUrl(
+            window.location.pathname || '',
+            window.location.search || '',
+            window.location.hash || '',
+          )
+        : { tab: 'dashboard' as ActiveTab, station: '', compare: '' },
+    [],
+  );
+
   // Start in LIGHT MODE by default per user request
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    typeof window !== 'undefined'
-      ? parseTabFromUrl(window.location.pathname, window.location.search)
-      : 'dashboard',
-  );
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialFilterState.tab);
   const initialCachedBikes = useMemo(
     () => readSwrCache<{ data: any; observedAt: string | null }>(FB_SWR_BIKES_KEY),
     [],
@@ -241,21 +336,11 @@ export default function App() {
   const [hasOpenedChat, setHasOpenedChat] = useState<boolean>(false);
 
   // Deep-linkable selected counter & comparison station state
-  const [selectedCounterId, setSelectedCounterId] = useState<string>(() =>
-    typeof window !== 'undefined'
-      ? sanitizeStationParam(new URLSearchParams(window.location.search).get('station'))
-      : '',
-  );
-  const [compareCounterId, setCompareCounterId] = useState<string>(() =>
-    typeof window !== 'undefined'
-      ? sanitizeStationParam(new URLSearchParams(window.location.search).get('compare'))
-      : '',
-  );
+  const [selectedCounterId, setSelectedCounterId] = useState<string>(initialFilterState.station);
+  const [compareCounterId, setCompareCounterId] = useState<string>(initialFilterState.compare);
   const [selectedCounterMeta, setSelectedCounterMeta] = useState<any>(null);
   const [showDetailsModal, setShowDetailsModal] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? Boolean(sanitizeStationParam(new URLSearchParams(window.location.search).get('station')))
-      : false,
+    Boolean(initialFilterState.station),
   );
   const [showInfoModal, setShowInfoModal] = useState<boolean>(false);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
@@ -342,21 +427,26 @@ export default function App() {
     };
   }, []);
 
-  // Sync URL on browser back/forward (popstate)
+  // Sync URL on browser back/forward (popstate) and hash navigation (hashchange)
   useEffect(() => {
-    const handlePopState = () => {
-      const nextTab = parseTabFromUrl(window.location.pathname, window.location.search);
-      const params = new URLSearchParams(window.location.search);
-      const nextStation = sanitizeStationParam(params.get('station'));
-      const nextCompare = sanitizeStationParam(params.get('compare'));
-      setActiveTab(nextTab);
-      setSelectedCounterId(nextStation);
-      setCompareCounterId(nextCompare);
-      setShowDetailsModal(Boolean(nextStation));
+    const syncFromLocation = () => {
+      const next = parseFilterStateFromUrl(
+        window.location.pathname || '',
+        window.location.search || '',
+        window.location.hash || '',
+      );
+      setActiveTab(next.tab);
+      setSelectedCounterId(next.station);
+      setCompareCounterId(next.compare);
+      setShowDetailsModal(Boolean(next.station));
     };
 
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
   }, []);
 
   const handleTabChange = useCallback(
@@ -1739,6 +1829,11 @@ export default function App() {
         ref={privacyDialogRef}
         aria-modal="true"
         aria-labelledby="fb-privacy-dialog-title"
+        onCancel={(e) => {
+          e.preventDefault();
+          closePrivacyDialog();
+        }}
+        onClose={() => setIsPrivacyOpen(false)}
         onClick={(e) => {
           if (e.target === privacyDialogRef.current) {
             closePrivacyDialog();

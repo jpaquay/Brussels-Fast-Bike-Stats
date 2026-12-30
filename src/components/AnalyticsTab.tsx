@@ -135,6 +135,126 @@ export function buildCommuterHourlySignature(
   }));
 }
 
+export function toFiniteNumber(value: unknown, fallback = 0): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : fallback;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return fallback;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  return fallback;
+}
+
+export function toNonNegativeFinite(value: unknown, fallback = 0): number {
+  const num = toFiniteNumber(value, fallback);
+  return num >= 0 ? num : fallback;
+}
+
+export function sanitizeAggregatedStats<T extends Record<string, any>>(
+  incoming: Record<string, any>,
+  fallback: T
+): T {
+  const projectedFullYear = toNonNegativeFinite(
+    incoming.projectedFullYear,
+    toNonNegativeFinite(fallback.projectedFullYear, 13510000)
+  ) || 13510000;
+
+  const rawScatter = Array.isArray(incoming.dottedScatterData) ? incoming.dottedScatterData : [];
+  const sanitizedScatter = rawScatter
+    .filter((row: unknown): row is Record<string, any> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
+    .map((row: Record<string, any>, idx: number) => {
+      const clean: Record<string, any> = {
+        ...row,
+        month: typeof row.month === 'string' && row.month ? row.month : MONTHS[idx % 12],
+        monthIdx:
+          typeof row.monthIdx === 'number' && Number.isFinite(row.monthIdx) && row.monthIdx >= 1 && row.monthIdx <= 12
+            ? Math.trunc(row.monthIdx)
+            : (idx % 12) + 1,
+      };
+      for (const yr of HISTORICAL_EXPORT_YEARS) {
+        const val = row[yr];
+        if (val === null || val === undefined) {
+          clean[yr] = null;
+        } else {
+          const parsed = toFiniteNumber(val, Number.NaN);
+          clean[yr] = Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+        }
+      }
+      return clean;
+    });
+
+  const rawPerYear = Array.isArray(incoming.perYearTotals) ? incoming.perYearTotals : [];
+  const sanitizedPerYear = rawPerYear
+    .filter((row: unknown): row is Record<string, any> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
+    .map((row: Record<string, any>) => {
+      const year = String(row.year ?? '').trim();
+      const total = toNonNegativeFinite(row.total, 0);
+      return {
+        ...row,
+        year,
+        total,
+        remainingProjected: year === '2026' ? Math.max(0, projectedFullYear - total) : 0,
+      };
+    })
+    .filter((row: { year: string }) => row.year.length > 0);
+
+  const rawDow = Array.isArray(incoming.dayOfWeekAverage) ? incoming.dayOfWeekAverage : [];
+  const sanitizedDow = rawDow
+    .filter(
+      (row: unknown): row is Record<string, any> =>
+        Boolean(row && typeof row === 'object' && !Array.isArray(row) && typeof (row as Record<string, unknown>).day === 'string')
+    )
+    .map((row: Record<string, any>) => ({
+      ...row,
+      count: toNonNegativeFinite(row.count, 0),
+    }));
+
+  const rawRecords = Array.isArray(incoming.topRecordDays) ? incoming.topRecordDays : [];
+  const sanitizedRecords = rawRecords
+    .filter(
+      (row: unknown): row is Record<string, any> =>
+        Boolean(row && typeof row === 'object' && !Array.isArray(row) && typeof (row as Record<string, unknown>).date === 'string')
+    )
+    .map((row: Record<string, any>) => ({
+      ...row,
+      count: toNonNegativeFinite(row.count, 0),
+    }));
+
+  const weekdayAvg = toFiniteNumber(incoming.weekdayAvg, fallback.weekdayAvg);
+  const weekendAvg = toFiniteNumber(incoming.weekendAvg, fallback.weekendAvg);
+  const ytdTotal = toNonNegativeFinite(incoming.ytdTotal, fallback.ytdTotal);
+  const currentMonthFullPace = toNonNegativeFinite(incoming.currentMonthFullPace, fallback.currentMonthFullPace);
+  const rawMonthIdx = incoming.currentMonthIdx;
+  const currentMonthIdx =
+    typeof rawMonthIdx === 'number' && Number.isFinite(rawMonthIdx) && rawMonthIdx >= 0 && rawMonthIdx <= 11
+      ? Math.trunc(rawMonthIdx)
+      : fallback.currentMonthIdx;
+  const rawDay = incoming.currentDay;
+  const currentDay =
+    typeof rawDay === 'number' && Number.isFinite(rawDay) && rawDay >= 1 && rawDay <= 31
+      ? Math.trunc(rawDay)
+      : fallback.currentDay;
+
+  return {
+    ...fallback,
+    ...incoming,
+    dottedScatterData: sanitizedScatter.length > 0 ? sanitizedScatter : fallback.dottedScatterData,
+    perYearTotals: sanitizedPerYear.length > 0 ? sanitizedPerYear : fallback.perYearTotals,
+    dayOfWeekAverage: sanitizedDow.length > 0 ? sanitizedDow : fallback.dayOfWeekAverage,
+    topRecordDays: sanitizedRecords.length > 0 ? sanitizedRecords : fallback.topRecordDays,
+    weekdayAvg: weekdayAvg > 0 ? weekdayAvg : fallback.weekdayAvg,
+    weekendAvg: weekendAvg > 0 ? weekendAvg : fallback.weekendAvg,
+    ytdTotal,
+    projectedFullYear,
+    currentMonthFullPace: currentMonthFullPace > 0 ? currentMonthFullPace : fallback.currentMonthFullPace,
+    currentMonthIdx,
+    currentDay,
+  };
+}
+
 /**
  * Compute Weekday vs. Weekend commuter signature summary KPIs.
  */
@@ -150,10 +270,13 @@ export function computeCommuterSignatureMetrics(
   const weeklyWeekendTotal = safeWeekend * 2;
   const weeklyTotal = weeklyWeekdayTotal + weeklyWeekendTotal;
   const weekdaySharePct = weeklyTotal > 0 ? Math.round((weeklyWeekdayTotal / weeklyTotal) * 1000) / 10 : 81.7;
-  const peakDay = dayOfWeekAverage.reduce(
-    (best, cur) => (cur.count > best.count ? cur : best),
-    dayOfWeekAverage[0] || { day: 'Tue', count: 45210 }
+  const validDays = dayOfWeekAverage.filter(
+    (entry) => entry && typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0
   );
+  const peakDay =
+    validDays.length > 0
+      ? validDays.reduce((best, cur) => (cur.count > best.count ? cur : best), validDays[0])
+      : { day: 'Tue', count: 45210 };
 
   return {
     commuterRatio,
@@ -175,11 +298,14 @@ export function buildHistoricalSeriesCsv(
   const lines: string[] = [headers.map((h) => escapeCsvField(h)).join(',')];
 
   for (const row of dottedScatterData) {
+    if (!row || typeof row !== 'object') continue;
     const cells = [
       escapeCsvField(row.month ?? ''),
       ...HISTORICAL_EXPORT_YEARS.map((yr) => {
         const val = row[yr];
-        return val === null || val === undefined ? '' : escapeCsvField(Number(val));
+        if (val === null || val === undefined) return '';
+        const parsed = toFiniteNumber(val, Number.NaN);
+        return Number.isFinite(parsed) ? escapeCsvField(parsed) : '';
       }),
     ];
     lines.push(cells.join(','));
@@ -189,7 +315,8 @@ export function buildHistoricalSeriesCsv(
   const totalsByYear = new Map<string, number>();
   if (Array.isArray(perYearTotals)) {
     for (const item of perYearTotals) {
-      totalsByYear.set(String(item.year), Number(item.total) || 0);
+      if (!item || typeof item !== 'object') continue;
+      totalsByYear.set(String(item.year), toNonNegativeFinite(item.total, 0));
     }
   }
   const totalCells = [
@@ -198,7 +325,10 @@ export function buildHistoricalSeriesCsv(
       if (totalsByYear.has(yr)) {
         return escapeCsvField(totalsByYear.get(yr));
       }
-      const sum = dottedScatterData.reduce((acc, r) => acc + (typeof r[yr] === 'number' ? r[yr] : 0), 0);
+      const sum = dottedScatterData.reduce((acc, r) => {
+        const v = r && typeof r === 'object' ? r[yr] : null;
+        return acc + (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+      }, 0);
       return escapeCsvField(sum);
     }),
   ];
@@ -374,64 +504,65 @@ export interface TemperatureVolumeImpact {
  * Pure temperature-to-cycling-volume impact curve for the Brussels sensitivity simulator.
  */
 export function computeTemperatureVolumeImpact(temp: number): TemperatureVolumeImpact {
-  if (temp < 0) {
-    const drop = Math.min(50, Math.round(15 + Math.abs(temp) * 2.2));
+  const safeTemp = Number.isFinite(temp) ? temp : 21;
+  if (safeTemp < 0) {
+    const drop = Math.min(50, Math.round(15 + Math.abs(safeTemp) * 2.2));
     return {
       pct: `-${drop}%`,
       color: 'text-blue-600 dark:text-blue-400',
       badgeKey: 'tempBadgeFreezing',
-      badgeVars: { temp },
+      badgeVars: { temp: safeTemp },
     };
   }
-  if (temp <= 9) {
-    const drop = Math.round(14 - temp * 1.2);
+  if (safeTemp <= 9) {
+    const drop = Math.round(14 - safeTemp * 1.2);
     return {
       pct: `-${drop}%`,
       color: 'text-blue-700 dark:text-blue-400',
       badgeKey: 'tempBadgeCold',
     };
   }
-  if (temp <= 18) {
-    const gain = Math.round(12 + (temp - 10) * 1.5);
+  if (safeTemp <= 18) {
+    const gain = Math.round(12 + (safeTemp - 10) * 1.5);
     return {
       pct: `+${gain}%`,
       color: 'text-emerald-600 dark:text-emerald-400',
       badgeKey: 'tempBadgeMild',
     };
   }
-  if (temp <= 28) {
-    const gain = Math.round(25 + (temp - 19) * 0.9);
+  if (safeTemp <= 28) {
+    const gain = Math.round(25 + (safeTemp - 19) * 0.9);
     return {
       pct: `+${gain}%`,
       color: 'text-emerald-600 dark:text-emerald-400',
       badgeKey: 'tempBadgeOptimal',
     };
   }
-  if (temp <= 34) {
-    const gain = Math.round(33 - (temp - 28) * 1.5);
+  if (safeTemp <= 34) {
+    const gain = Math.round(33 - (safeTemp - 28) * 1.5);
     return {
       pct: `+${gain}%`,
       color: 'text-amber-600 dark:text-amber-400',
       badgeKey: 'tempBadgeSummer',
     };
   }
-  if (temp <= 37) {
-    const gain = Math.round(24 - (temp - 34) * 4);
+  if (safeTemp <= 37) {
+    const gain = Math.round(24 - (safeTemp - 34) * 4);
     return {
       pct: `+${gain}%`,
       color: 'text-orange-500 dark:text-orange-400',
       badgeKey: 'tempBadgeHot',
     };
   }
-  if (temp <= 42) {
-    const drop = Math.round(6 + (temp - 37) * 4.5);
+  if (safeTemp <= 42) {
+    const drop = Math.round(6 + (safeTemp - 37) * 4.5);
     return {
       pct: `-${drop}%`,
       color: 'text-orange-600 dark:text-orange-400',
       badgeKey: 'tempBadgeHeatwave',
     };
   }
-  const severeDrop = Math.min(75, Math.round(30 + (temp - 42) * 2.5));
+  const severeDrop = Math.min(75, Math.round(30 + (safeTemp - 42) * 2.5));
   return {
     pct: `-${severeDrop}%`,
     color: 'text-red-600 dark:text-red-400',
@@ -519,18 +650,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           data.schemaVersion === 'v2-verified-2026' &&
           Array.isArray(data.dottedScatterData)
         ) {
-          const enrichedPerYear = (data.perYearTotals || []).map((row: any) => ({
-            ...row,
-            remainingProjected: row.year === '2026' ? Math.max(0, (data.projectedFullYear || 13510000) - row.total) : 0
-          }));
-          setAggStats(prev => ({
-            ...prev,
-            ...data,
-            perYearTotals: enrichedPerYear,
-            dayOfWeekAverage: Array.isArray(data.dayOfWeekAverage) ? data.dayOfWeekAverage : prev.dayOfWeekAverage,
-            weekdayAvg: data.weekdayAvg || prev.weekdayAvg,
-            weekendAvg: data.weekendAvg || prev.weekendAvg
-          }));
+          setAggStats(prev => sanitizeAggregatedStats(data, prev));
         }
       })
       .catch((err) => {
@@ -566,22 +686,28 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       })
       .then(json => {
         if (!controller.signal.aborted && json && Array.isArray(json.corridors) && json.corridors.length > 0) {
-          const items: CorridorShareItem[] = json.corridors.map((c: any, idx: number) => ({
-            id: String(c.id || `corridor-${idx}`),
-            name: String(c.name || 'Brussels Corridor'),
-            description: String(c.description || ''),
-            activeStations: Number(c.activeStations) || 0,
-            totalStations: Number(c.totalStations) || 0,
-            totalDayCount: Number(c.totalDayCount) || 0,
-            totalHourCount: Number(c.totalHourCount) || 0,
-            shareOfRegionPct: Number(c.shareOfRegionPct) || 0,
-            color: CORRIDOR_COLORS[idx % CORRIDOR_COLORS.length],
-          }));
-          setApiCorridors({
-            source: String(json.source || 'live'),
-            regionalDayCount: Number(json.regionalTotals?.dayCount) || items.reduce((s, c) => s + c.totalDayCount, 0),
-            corridors: items,
-          });
+          const items: CorridorShareItem[] = json.corridors
+            .filter((c: unknown): c is Record<string, any> => Boolean(c && typeof c === 'object'))
+            .map((c: Record<string, any>, idx: number) => ({
+              id: String(c.id || `corridor-${idx}`),
+              name: String(c.name || 'Brussels Corridor'),
+              description: String(c.description || ''),
+              activeStations: toNonNegativeFinite(c.activeStations, 0),
+              totalStations: toNonNegativeFinite(c.totalStations, 0),
+              totalDayCount: toNonNegativeFinite(c.totalDayCount, 0),
+              totalHourCount: toNonNegativeFinite(c.totalHourCount, 0),
+              shareOfRegionPct: toNonNegativeFinite(c.shareOfRegionPct, 0),
+              color: CORRIDOR_COLORS[idx % CORRIDOR_COLORS.length],
+            }));
+          if (items.length > 0) {
+            setApiCorridors({
+              source: String(json.source || 'live'),
+              regionalDayCount:
+                toNonNegativeFinite(json.regionalTotals?.dayCount, 0) ||
+                items.reduce((s, c) => s + c.totalDayCount, 0),
+              corridors: items,
+            });
+          }
         }
       })
       .catch((err) => {
@@ -621,7 +747,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         let bestDate = end.toISOString().slice(0, 10);
 
         entries.forEach((item: any) => {
-          const c = typeof item?.count === 'number' ? item.count : 0;
+          const c = typeof item?.count === 'number' && Number.isFinite(item.count) ? item.count : 0;
           const dStr = item?.count_date || item?.date || '';
           if (c > 0) {
             sum += c;
@@ -954,6 +1080,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             isDark ? 'bg-slate-950/80 border-white/10' : 'bg-slate-50 border-slate-200'
           }`}
         >
+          {localizedScatterData.length === 0 ? (
+            <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+              {t('ecoUnavailable')}
+            </div>
+          ) : (
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={localizedScatterData} margin={SCATTER_CHART_MARGIN}>
               <CartesianGrid strokeDasharray="2 4" stroke={chartStyles.scatterGridStroke} />
@@ -962,7 +1093,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 stroke={chartStyles.axisStroke}
                 fontSize={11}
                 domain={[0, 1600000]}
-                tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
               />
               <Tooltip
                 contentStyle={chartStyles.scatterTooltip}
@@ -970,19 +1101,23 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   if (value === null || value === undefined) {
                     return [t('analyticsUpcomingMonth'), name];
                   }
+                  const numVal = toFiniteNumber(value, Number.NaN);
+                  if (!Number.isFinite(numVal)) {
+                    return ['—', name];
+                  }
                   const rowMonthIdx = typeof props?.payload?.monthIdx === 'number' ? props.payload.monthIdx - 1 : -1;
                   if (name === "2026" && rowMonthIdx === currentMonthIdxActive) {
-                    const pace = aggStats.currentMonthFullPace || REFERENCE_2026_FULL_MONTHS[currentMonthIdxActive] || 1410000;
+                    const pace = toNonNegativeFinite(aggStats.currentMonthFullPace, 0) || REFERENCE_2026_FULL_MONTHS[currentMonthIdxActive] || 1410000;
                     return [
                       t('analyticsMtdTooltip', {
-                        count: formatNumber(Number(value)),
+                        count: formatNumber(numVal),
                         month: getMonthShort(rowMonthIdx),
                         pace: formatNumber(pace),
                       }),
                       name,
                     ];
                   }
-                  return [`${formatNumber(Number(value))} ${t('bikesUnit')}`, name];
+                  return [`${formatNumber(numVal)} ${t('bikesUnit')}`, name];
                 }}
               />
               {visibleScatterYears.map(yr => {
@@ -1007,6 +1142,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 })}
             </LineChart>
           </ResponsiveContainer>
+          )}
         </div>
         <table className="sr-only">
           <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel1Title')}</caption>
@@ -1019,14 +1155,20 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </tr>
           </thead>
           <tbody>
-            {localizedScatterData.map((row: Record<string, any>) => (
-              <tr key={row.month}>
-                <td>{row.monthLabel}</td>
-                <td>{row['2024'] != null ? formatNumber(Number(row['2024'])) : '—'}</td>
-                <td>{row['2025'] != null ? formatNumber(Number(row['2025'])) : '—'}</td>
-                <td>{row['2026'] != null ? formatNumber(Number(row['2026'])) : '—'}</td>
-              </tr>
-            ))}
+            {localizedScatterData.map((row: Record<string, any>) => {
+              const fmtCell = (val: unknown) => {
+                const n = toFiniteNumber(val, Number.NaN);
+                return Number.isFinite(n) ? formatNumber(n) : '—';
+              };
+              return (
+                <tr key={row.month}>
+                  <td>{row.monthLabel}</td>
+                  <td>{fmtCell(row['2024'])}</td>
+                  <td>{fmtCell(row['2025'])}</td>
+                  <td>{fmtCell(row['2026'])}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1046,6 +1188,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           </div>
 
           <div className="h-[260px] sm:h-[280px] w-full" role="region" aria-label={t('analyticsPanel2Title')}>
+            {localizedScatterData.length === 0 ? (
+              <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                {t('ecoUnavailable')}
+              </div>
+            ) : (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={localizedScatterData} margin={GROUPED_BAR_MARGIN}>
                 <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
@@ -1054,12 +1201,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   stroke={chartStyles.axisStroke}
                   fontSize={10}
                   domain={[0, 1600000]}
-                  tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                  tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
                 />
                 <Tooltip
                   contentStyle={chartStyles.standardTooltip}
                   formatter={(val: any, name: any) => [
-                    `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                    `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
                     name,
                   ]}
                 />
@@ -1068,6 +1215,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 ))}
               </BarChart>
             </ResponsiveContainer>
+            )}
           </div>
         </div>
 
@@ -1080,6 +1228,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <p className={`text-xs mt-0.5 ${descTextClass}`}>{t('analyticsPanel3Subtitle')}</p>
 
             <div className="h-[220px] w-full mt-4" role="region" aria-label={t('analyticsPanel3Title')}>
+              {aggStats.perYearTotals.length === 0 ? (
+                <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                  {t('ecoUnavailable')}
+                </div>
+              ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={aggStats.perYearTotals} margin={ANNUAL_BAR_MARGIN}>
                   <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
@@ -1088,12 +1241,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     stroke={chartStyles.axisStroke}
                     fontSize={10}
                     domain={[0, 15000000]}
-                    tickFormatter={(v) => `${(v / 1000000).toFixed(0)}M`}
+                    tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000000).toFixed(0)}M`}
                   />
                   <Tooltip
                     contentStyle={chartStyles.standardTooltip}
                     formatter={(val: any, name: any) => [
-                      `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                      `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
                       name === "remainingProjected"
                         ? t('analyticsProjectedRemaining')
                         : t('analyticsRecordedTotalYtd'),
@@ -1103,6 +1256,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   <Bar dataKey="remainingProjected" stackId="annual" fill="#34d39966" radius={BAR_ANNUAL_RADIUS} />
                 </BarChart>
               </ResponsiveContainer>
+              )}
             </div>
           </div>
 
@@ -1111,7 +1265,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               {t('analyticsRecord2025')} <strong>13.45M {t('bikesUnit')}</strong>
             </span>
             <span className={descTextClass}>
-              2026 YTD: <strong>{(aggStats.ytdTotal / 1000000).toFixed(2)}M</strong> (
+              2026 YTD: <strong>{(toNonNegativeFinite(aggStats.ytdTotal, 0) / 1000000).toFixed(2)}M</strong> (
               {t('analyticsProjShort')} <strong>13.51M</strong>)
             </span>
           </div>
@@ -1142,6 +1296,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </div>
 
             <div className="h-[220px] w-full" role="region" aria-label={t('analyticsPanel4Title')}>
+              {corridorShareData.corridors.length === 0 ? (
+                <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                  {t('ecoUnavailable')}
+                </div>
+              ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={corridorShareData.corridors}
@@ -1153,7 +1312,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     type="number"
                     stroke={chartStyles.axisStroke}
                     fontSize={10}
-                    tickFormatter={(v) => `${v}%`}
+                    tickFormatter={(v) => `${toNonNegativeFinite(v, 0)}%`}
                   />
                   <YAxis
                     dataKey="localizedName"
@@ -1166,8 +1325,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   <Tooltip
                     contentStyle={chartStyles.standardTooltip}
                     formatter={(val: any, _name: any, props: any) => [
-                      `${val}% (${t('analyticsBikesPerDay', {
-                        count: formatNumber(props?.payload?.totalDayCount || 0),
+                      `${toNonNegativeFinite(val, 0)}% (${t('analyticsBikesPerDay', {
+                        count: formatNumber(toNonNegativeFinite(props?.payload?.totalDayCount, 0)),
                       })})`,
                       t('analyticsRegionalShareTooltip'),
                     ]}
@@ -1179,6 +1338,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
+              )}
             </div>
           </div>
 
@@ -1196,7 +1356,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     <span className="truncate">{corridor.localizedName}</span>
                   </span>
                   <span className="font-black text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
-                    {corridor.shareOfRegionPct.toFixed(1)}%
+                    {toNonNegativeFinite(corridor.shareOfRegionPct, 0).toFixed(1)}%
                   </span>
                 </div>
                 <div className={`flex justify-between text-[11px] tabular-nums ${descTextClass}`}>
@@ -1290,16 +1450,21 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 >
                   <ResponsiveContainer width="100%" height="100%">
                     {commuterViewMode === 'daily' ? (
+                      localizedDayOfWeekData.length === 0 ? (
+                        <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+                          {t('ecoUnavailable')}
+                        </div>
+                      ) : (
                       <BarChart data={localizedDayOfWeekData} margin={DAILY_BAR_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                         <XAxis dataKey="dayLabel" stroke={chartStyles.axisStroke} fontSize={11} />
-                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
+                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`} />
                         <Tooltip
                           contentStyle={chartStyles.standardTooltip}
                           formatter={(val: any, _name: any, props: any) => {
                             const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
                             return [
-                              `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                              `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
                               isWeekend ? t('analyticsWeekendLeisureAvg') : t('analyticsWeekdayCommuterAvg'),
                             ];
                           }}
@@ -1313,15 +1478,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                           ))}
                         </Bar>
                       </BarChart>
+                      )
                     ) : (
                       <AreaChart data={hourlySignatureData} margin={HOURLY_AREA_MARGIN}>
                         <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                         <XAxis dataKey="hour" stroke={chartStyles.axisStroke} fontSize={10} interval={2} />
-                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(1)}k`} />
+                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(1)}k`} />
                         <Tooltip
                           contentStyle={chartStyles.standardTooltip}
                           formatter={(val: any, name: any) => [
-                            `${formatNumber(Number(val) || 0)} ${t('duelBikesPerHourUnit')}`,
+                            `${formatNumber(toNonNegativeFinite(val, 0))} ${t('duelBikesPerHourUnit')}`,
                             name === 'weekday' ? t('analyticsWeekdayCommuterShort') : t('analyticsWeekendLeisureShort'),
                           ]}
                         />
@@ -1383,6 +1549,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         </div>
 
         <div className="h-[260px] w-full" role="region" aria-label={t('analyticsPanel6Title')}>
+          {aggStats.topRecordDays.length === 0 ? (
+            <div role="status" className={`h-full w-full flex items-center justify-center text-xs ${descTextClass}`}>
+              {t('ecoUnavailable')}
+            </div>
+          ) : (
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={aggStats.topRecordDays} layout="vertical" margin={TOP_RECORDS_MARGIN}>
               <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.recordGridStroke} />
@@ -1391,7 +1562,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 stroke={chartStyles.axisStrong}
                 fontSize={11}
                 tick={chartStyles.recordTick}
-                tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
+                tickFormatter={(v) => `${(toFiniteNumber(v, 0) / 1000).toFixed(0)}k`}
               />
               <YAxis
                 dataKey="date"
@@ -1403,13 +1574,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               <Tooltip
                 contentStyle={chartStyles.boldTooltip}
                 formatter={(val: any) => [
-                  `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
+                  `${formatNumber(toNonNegativeFinite(val, 0))} ${t('bikesUnit')}`,
                   t('analyticsRecordCountTooltip'),
                 ]}
               />
               <Bar dataKey="count" fill="#8b5cf6" radius={BAR_RECORD_RADIUS} />
             </BarChart>
           </ResponsiveContainer>
+          )}
         </div>
       </div>
 
@@ -1476,13 +1648,20 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   {t('analyticsLiveTodayCount')}
                 </p>
                 <p className="text-base font-black text-blue-600 dark:text-blue-400 mt-0.5">
-                  {formatNumber(liveStationMap[selectedIsolatedCounter]?.day_cnt || stationBackfillStats.avg30d)}{' '}
+                  {formatNumber(
+                    toNonNegativeFinite(liveStationMap[selectedIsolatedCounter]?.day_cnt, Number.NaN) > 0
+                      ? toNonNegativeFinite(liveStationMap[selectedIsolatedCounter]?.day_cnt, stationBackfillStats.avg30d)
+                      : stationBackfillStats.avg30d
+                  )}{' '}
                   {t('bikesUnit')}
                 </p>
                 <p className={`text-[10px] ${descTextClass}`}>
                   {t('counterPastHour')}:{' '}
                   {formatNumber(
-                    liveStationMap[selectedIsolatedCounter]?.hour_cnt ?? Math.round(stationBackfillStats.avg30d / 11)
+                    toNonNegativeFinite(
+                      liveStationMap[selectedIsolatedCounter]?.hour_cnt,
+                      Math.round(stationBackfillStats.avg30d / 11)
+                    )
                   )}{' '}
                   {t('duelBikesPerHourUnit')}
                 </p>
