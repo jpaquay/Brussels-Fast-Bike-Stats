@@ -68,6 +68,9 @@ export function formatAxisTick(value: unknown): string {
   }
 
   if (abs < 1e15) {
+    const scaled = abs / 1_000_000_000_000;
+    const rounded = scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+    if (rounded >= 1_000) return `${sign}${(1e15).toExponential(1).replace(/\.0e/, 'e')}`;
     return `${sign}${formatScaledUnit(abs, 1_000_000_000_000, 'T')}`;
   }
 
@@ -86,16 +89,18 @@ export function formatPercentAxisTick(
   value: unknown,
   options: PercentTickOptions = {},
 ): string {
-  const min = Number.isFinite(options.min) ? (options.min as number) : 0;
-  const max = Number.isFinite(options.max) && (options.max as number) >= min
-    ? (options.max as number)
+  const opts = options ?? {};
+  const min = Number.isFinite(opts.min) ? (opts.min as number) : 0;
+  const max = Number.isFinite(opts.max) && (opts.max as number) >= min
+    ? (opts.max as number)
     : Math.max(min, 100);
 
   const finite = toAxisFinite(value);
   if (finite === null) return `${normalizeZero(min)}%`;
 
   const clamped = Math.min(max, Math.max(min, finite));
-  const rounded = normalizeZero(Math.round(clamped * 10) / 10);
+  const scaled = clamped * 10;
+  const rounded = normalizeZero(Number.isFinite(scaled) ? Math.round(scaled) / 10 : clamped);
   const label = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
   return `${label}%`;
 }
@@ -134,14 +139,17 @@ export function computeSafeAxisUpperBound(
   values: readonly unknown[],
   options: AxisUpperBoundOptions = {},
 ): number {
+  const opts = options ?? {};
   const minMax =
-    Number.isFinite(options.minMax) && (options.minMax as number) > 0
-      ? (options.minMax as number)
+    Number.isFinite(opts.minMax) && (opts.minMax as number) > 0
+      ? (opts.minMax as number)
       : 10;
   const headroomRatio =
-    Number.isFinite(options.headroomRatio) && (options.headroomRatio as number) >= 0
-      ? (options.headroomRatio as number)
+    Number.isFinite(opts.headroomRatio) && (opts.headroomRatio as number) >= 0
+      ? (opts.headroomRatio as number)
       : 0.15;
+
+  if (!Array.isArray(values) || values.length === 0) return minMax;
 
   let maxVal = 0;
   for (const raw of values) {
