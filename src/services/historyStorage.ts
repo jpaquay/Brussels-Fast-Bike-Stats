@@ -96,6 +96,8 @@ export function pruneCacheDirIfNeeded(
   return removed;
 }
 
+let atomicWriteSeq = 0;
+
 function writeFileAtomic(
   filePath: string,
   serialized: string,
@@ -105,7 +107,9 @@ function writeFileAtomic(
   const doWrite = () => {
     let tmpPath: string | null = null;
     try {
-      tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.mkdirSync(dirPath, { recursive: true });
+      atomicWriteSeq = (atomicWriteSeq + 1) % 1_000_000;
+      tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
       fs.writeFileSync(tmpPath, serialized, 'utf-8');
       fs.renameSync(tmpPath, filePath);
       tmpPath = null;
@@ -307,6 +311,18 @@ function toNonNegFinite(val: unknown): number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
 }
 
+function addSafeNonNeg(sum: number, val: number): number {
+  const safeSum = Number.isFinite(sum) && sum > 0 ? sum : 0;
+  const safeVal = Number.isFinite(val) && val > 0 ? val : 0;
+  const next = safeSum + safeVal;
+  return Number.isFinite(next) ? next : safeSum;
+}
+
+function normalizeRoundedCount(val: number): number {
+  const rounded = Math.round(val);
+  return rounded === 0 ? 0 : rounded;
+}
+
 function isPlainRecord(val: unknown): val is Record<string, any> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
@@ -345,8 +361,8 @@ export function sanitizeHistoryRecords(
       // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
       const cleanSeries = entry
         .slice(0, MAX_HISTORY_RECORDS)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0)
-        .map((v) => Math.round(v));
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_SNAPSHOT_DAY_COUNT)
+        .map((v) => normalizeRoundedCount(v));
       if (cleanSeries.length > 0) {
         clean[key] = cleanSeries;
         kept++;
@@ -358,7 +374,7 @@ export function sanitizeHistoryRecords(
     if (typeof entry.count_date !== 'string' || !isValidIsoCalendarDate(entry.count_date)) continue;
 
     const rawCount = entry.count;
-    if (typeof rawCount !== 'number' || !Number.isFinite(rawCount) || rawCount < 0) continue;
+    if (typeof rawCount !== 'number' || !Number.isFinite(rawCount) || rawCount < 0 || rawCount > MAX_SNAPSHOT_DAY_COUNT) continue;
 
     const featureID =
       typeof entry.featureID === 'string' && VALID_COUNTERS.has(entry.featureID)
@@ -368,7 +384,7 @@ export function sanitizeHistoryRecords(
     clean[key] = {
       featureID,
       count_date: entry.count_date,
-      count: Math.round(rawCount)
+      count: normalizeRoundedCount(rawCount)
     };
     kept++;
   }
@@ -530,9 +546,22 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
 
   let yearSum = 0;
   let daySum = 0;
+  const cleanCounters: Record<string, { year_cnt: number; day_cnt: number; hour_cnt: number; cnt_time?: string }> = {};
   for (const key of Object.keys(liveDataMap)) {
-    yearSum += toNonNegFinite(liveDataMap[key]?.year_cnt);
-    daySum += toNonNegFinite(liveDataMap[key]?.day_cnt);
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    const entry = liveDataMap[key];
+    if (!isPlainRecord(entry)) continue;
+    const yearCnt = toNonNegFinite(entry.year_cnt);
+    const dayCnt = toNonNegFinite(entry.day_cnt);
+    const hourCnt = toNonNegFinite(entry.hour_cnt);
+    yearSum = addSafeNonNeg(yearSum, yearCnt);
+    daySum = addSafeNonNeg(daySum, dayCnt);
+    cleanCounters[key] = {
+      year_cnt: yearCnt,
+      day_cnt: dayCnt,
+      hour_cnt: hourCnt,
+      ...(typeof entry.cnt_time === 'string' && entry.cnt_time.length > 0 ? { cnt_time: entry.cnt_time } : {})
+    };
   }
   if (yearSum === 0) return;
 
@@ -541,7 +570,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
     capturedAt: new Date().toISOString(),
     totalYearCnt: yearSum,
     totalDayCnt: daySum,
-    counters: liveDataMap
+    counters: cleanCounters
   };
 
   let persisted = false;
@@ -585,8 +614,9 @@ export function computeReconciledStats(
   let liveHourSum = 0;
   if (isPlainRecord(liveDataMap)) {
     for (const k of Object.keys(liveDataMap)) {
-      liveTodaySum += toNonNegFinite(liveDataMap[k]?.day_cnt);
-      liveHourSum += toNonNegFinite(liveDataMap[k]?.hour_cnt);
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      liveTodaySum = addSafeNonNeg(liveTodaySum, toNonNegFinite(liveDataMap[k]?.day_cnt));
+      liveHourSum = addSafeNonNeg(liveHourSum, toNonNegFinite(liveDataMap[k]?.hour_cnt));
     }
   }
 
@@ -595,14 +625,14 @@ export function computeReconciledStats(
   const completedDaysInMonth = Math.max(0, currentDay - 1);
   const hourOfDayUtc = now.getUTCHours() + now.getUTCMinutes() / 60;
   const intradayFallback = Math.round(dailyPace * Math.min(1, Math.max(0.15, hourOfDayUtc / 22)));
-  const effectiveTodayCount = liveTodaySum > 0 ? liveTodaySum : intradayFallback;
+  const effectiveTodayCount = liveTodaySum > 0 && liveTodaySum <= MAX_SNAPSHOT_DAY_COUNT ? liveTodaySum : intradayFallback;
 
-  const currentMonthMtd = completedDaysInMonth * dailyPace + effectiveTodayCount;
+  const currentMonthMtd = addSafeNonNeg(completedDaysInMonth * dailyPace, effectiveTodayCount);
   const completedMonthsSum = REFERENCE_2026_FULL_MONTHS
     .slice(0, currentMonthIdx)
     .reduce((acc, v) => acc + v, 0);
 
-  const ytdTotal = completedMonthsSum + currentMonthMtd;
+  const ytdTotal = addSafeNonNeg(completedMonthsSum, currentMonthMtd);
   const fullMonthCurrentYearSeries: Array<number | null> = REFERENCE_2026_FULL_MONTHS.map((fullVal, idx) => {
     if (idx < currentMonthIdx) return fullVal;
     if (idx === currentMonthIdx) return currentMonthMtd;
@@ -663,8 +693,8 @@ export function computeReconciledStats(
     // ignore fs read errors
   }
 
-  // Also include today's live aggregate count if available
-  if (liveTodaySum > 0) {
+  // Also include today's live aggregate count if available and within sanity bounds
+  if (liveTodaySum > 0 && liveTodaySum <= MAX_SNAPSHOT_DAY_COUNT) {
     snapshotDays.push({ date: now.toISOString().slice(0, 10), count: liveTodaySum });
   }
 
@@ -692,7 +722,7 @@ export function computeReconciledStats(
 
   const topRecordDays = Array.from(recordMap.entries())
     .map(([date, count]) => ({ date, count }))
-    .sort((a, b) => b.count - a.count)
+    .sort((a, b) => b.count - a.count || b.date.localeCompare(a.date))
     .slice(0, 10);
 
   // Average Number of Cyclists by Day of Week (reconciled baseline + dynamic snapshot blending)
@@ -848,10 +878,23 @@ export async function getAggregatedStats(
         parsed.currentMonthName === currentMonthName &&
         Array.isArray(parsed.dottedScatterData) &&
         parsed.dottedScatterData.length === 12 &&
+        parsed.dottedScatterData.every(isPlainRecord) &&
         Array.isArray(parsed.perYearTotals) &&
         parsed.perYearTotals.length > 0 &&
+        parsed.perYearTotals.every((e) => isPlainRecord(e) && Number.isFinite(e.total)) &&
         Array.isArray(parsed.topRecordDays) &&
+        parsed.topRecordDays.every(
+          (e) =>
+            isPlainRecord(e) &&
+            typeof e.date === 'string' &&
+            isValidIsoCalendarDate(e.date) &&
+            Number.isFinite(e.count) &&
+            e.count >= 0 &&
+            e.count <= MAX_SNAPSHOT_DAY_COUNT
+        ) &&
         Array.isArray(parsed.dayOfWeekAverage) &&
+        parsed.dayOfWeekAverage.length === 7 &&
+        parsed.dayOfWeekAverage.every((e) => isPlainRecord(e) && Number.isFinite(e.count)) &&
         Number.isFinite(parsed.ytdTotal) &&
         Number.isFinite(parsed.projectedFullYear) &&
         Number.isFinite(parsed.currentMonthMtd) &&

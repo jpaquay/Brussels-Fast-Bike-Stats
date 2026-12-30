@@ -49,6 +49,13 @@ function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
+function addSafeCount(sum: number, count: number): number {
+  const safeSum = Number.isFinite(sum) && sum >= 0 ? sum : 0;
+  const safeCount = Number.isFinite(count) && count >= 0 ? count : 0;
+  const next = safeSum + safeCount;
+  return Number.isFinite(next) ? normalizeZero(next) : safeSum;
+}
+
 function roundTo(value: number, factor: number): number {
   if (!Number.isFinite(value)) return 0;
   const scaled = value * factor;
@@ -244,9 +251,9 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
       return String(a.stationId ?? '').localeCompare(String(b.stationId ?? ''));
     });
 
-    const totalDayCount = members.reduce((sum, s) => sum + sanitizeCount(s.liveDayCount), 0);
-    const totalHourCount = members.reduce((sum, s) => sum + sanitizeCount(s.liveHourCount), 0);
-    const baselineDayCount = members.reduce((sum, s) => sum + sanitizeCount(s.baselineDayCount), 0);
+    const totalDayCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.liveDayCount)), 0);
+    const totalHourCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.liveHourCount)), 0);
+    const baselineDayCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.baselineDayCount)), 0);
     const activeStationCount = members.filter(
       (s) => sanitizeCount(s.liveDayCount) > 0 || sanitizeCount(s.liveHourCount) > 0
     ).length;
@@ -283,9 +290,13 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
   }).sort((a, b) => {
     const totalCmp = compareDescFinite(a.totalDayCount, b.totalDayCount);
     if (totalCmp !== 0) return totalCmp;
-    const nameCmp = (CORRIDOR_MAP[a.corridor]?.name ?? a.corridor).localeCompare(
-      CORRIDOR_MAP[b.corridor]?.name ?? b.corridor
-    );
+    const nameA = Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, a.corridor)
+      ? CORRIDOR_MAP[a.corridor].name
+      : a.corridor;
+    const nameB = Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, b.corridor)
+      ? CORRIDOR_MAP[b.corridor].name
+      : b.corridor;
+    const nameCmp = nameA.localeCompare(nameB);
     if (nameCmp !== 0) return nameCmp;
     return a.corridor.localeCompare(b.corridor);
   });
@@ -347,9 +358,9 @@ export function computeCorridorIntelligence(
   const corridors = computeCorridorRollups(stations);
   const topMovers = getTopMovers(stations, options?.topMoversLimit ?? 5);
 
-  const dayCount = stations.reduce((sum, s) => sum + s.liveDayCount, 0);
-  const hourCount = stations.reduce((sum, s) => sum + s.liveHourCount, 0);
-  const baselineDayCount = stations.reduce((sum, s) => sum + s.baselineDayCount, 0);
+  const dayCount = stations.reduce((sum, s) => addSafeCount(sum, s.liveDayCount), 0);
+  const hourCount = stations.reduce((sum, s) => addSafeCount(sum, s.liveHourCount), 0);
+  const baselineDayCount = stations.reduce((sum, s) => addSafeCount(sum, s.baselineDayCount), 0);
   const activeStations = stations.filter((s) => s.liveDayCount > 0 || s.liveHourCount > 0).length;
   const deltaPct = computeDeltaPct(dayCount, baselineDayCount);
 
@@ -376,9 +387,19 @@ export function computeCorridorIntelligence(
  * 4. RFC-4180 CSV & JSON Open-Data Export with Formula-Injection Neutralization
  * Prefixes spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'`.
  */
+function safeToString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'symbol') return '';
+  try {
+    return String(value);
+  } catch {
+    return '';
+  }
+}
+
 export function neutralizeCsvFormula(raw: string): string {
   if (raw === null || raw === undefined) return '';
-  const str = typeof raw === 'string' ? raw : String(raw);
+  const str = safeToString(raw);
   if (str.length === 0) return '';
   if (FORMULA_TRIGGER_RE.test(str)) {
     return `'${str}`;
@@ -398,7 +419,7 @@ export function escapeCsvField(value: unknown): string {
   } else if (typeof value === 'boolean') {
     str = value ? 'true' : 'false';
   } else {
-    str = neutralizeCsvFormula(String(value));
+    str = neutralizeCsvFormula(safeToString(value));
   }
 
   if (/[",\r\n]/.test(str)) {
@@ -491,9 +512,15 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
     : [];
 
   const rows = safeCorridors.map((c) => {
-    const eco = c.ecoImpact && typeof c.ecoImpact === 'object'
-      ? c.ecoImpact
-      : calculateEcologicalImpact(c.totalDayCount);
+    const eco =
+      c.ecoImpact &&
+      typeof c.ecoImpact === 'object' &&
+      !Array.isArray(c.ecoImpact) &&
+      Number.isFinite(c.ecoImpact.estimatedKmCycled) &&
+      Number.isFinite(c.ecoImpact.co2AvoidedKg) &&
+      Number.isFinite(c.ecoImpact.carCommutesAvoided)
+        ? c.ecoImpact
+        : calculateEcologicalImpact(c.totalDayCount);
     return [
       c.corridor ?? '',
       c.name ?? '',
