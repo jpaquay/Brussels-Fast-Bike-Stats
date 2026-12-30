@@ -196,6 +196,19 @@ function isPlainRecord(val: unknown): val is Record<string, any> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const year = parseInt(value.slice(0, 4), 10);
+  const month = parseInt(value.slice(5, 7), 10) - 1;
+  const day = parseInt(value.slice(8, 10), 10);
+  const parsed = new Date(Date.UTC(year, month, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month &&
+    parsed.getUTCDate() === day
+  );
+}
+
 /**
  * Retrieve historical count data with local disk + GCS persistent caching
  */
@@ -457,8 +470,7 @@ export function computeReconciledStats(
           if (
             isPlainRecord(snap) &&
             typeof snap.date === 'string' &&
-            /^\d{4}-\d{2}-\d{2}$/.test(snap.date) &&
-            Number.isFinite(Date.parse(`${snap.date}T12:00:00Z`)) &&
+            isValidIsoCalendarDate(snap.date) &&
             typeof snap.totalDayCnt === 'number' &&
             Number.isFinite(snap.totalDayCnt) &&
             snap.totalDayCnt > 0
