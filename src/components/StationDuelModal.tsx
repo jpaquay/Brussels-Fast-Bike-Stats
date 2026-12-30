@@ -83,17 +83,51 @@ export interface DuelSummary {
 const DEFAULT_STATION_A = 'CB1142';
 const DEFAULT_STATION_B = 'CB1101';
 
+function normalizeCounterId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+}
+
+function safeNonNegativeFinite(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : fallback;
+}
+
+function fallbackExecCopy(text: string): boolean {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return false;
+  }
+  let textarea: HTMLTextAreaElement | null = null;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select?.();
+    const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
+    return typeof exec === 'function' ? Boolean(exec.call(document, 'copy')) : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea && textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
 /**
  * Pick a deterministic default rival station that differs from `primaryId`.
  */
 export function pickDefaultRivalStation(primaryId: string): string {
-  if (primaryId !== DEFAULT_STATION_B && isValidCounterId(DEFAULT_STATION_B)) {
+  const normalized = normalizeCounterId(primaryId);
+  if (normalized !== DEFAULT_STATION_B && isValidCounterId(DEFAULT_STATION_B)) {
     return DEFAULT_STATION_B;
   }
-  if (primaryId !== DEFAULT_STATION_A && isValidCounterId(DEFAULT_STATION_A)) {
+  if (normalized !== DEFAULT_STATION_A && isValidCounterId(DEFAULT_STATION_A)) {
     return DEFAULT_STATION_A;
   }
-  return STATIONS.find((s) => s.id !== primaryId)?.id ?? STATIONS[0].id;
+  return STATIONS.find((s) => s.id !== normalized)?.id ?? STATIONS[0]?.id ?? DEFAULT_STATION_B;
 }
 
 /**
@@ -193,25 +227,32 @@ export function compareValues(valueA: number, valueB: number): DuelMetricCompari
 }
 
 export function resolveLiveReading(
-  station: StationMetadata,
+  station: StationMetadata | null | undefined,
   reading?: LiveCounterReading | null
 ): Required<Pick<LiveCounterReading, 'day_cnt' | 'hour_cnt' | 'year_cnt'>> & {
   cnt_time?: string;
 } {
+  const fallbackDay = Math.round(safeNonNegativeFinite(station?.peakDayBikes));
+  const fallbackHour = Math.round(safeNonNegativeFinite(station?.peakHourBikes));
   const day_cnt =
     typeof reading?.day_cnt === 'number' && Number.isFinite(reading.day_cnt)
       ? Math.max(0, Math.round(reading.day_cnt))
-      : station.peakDayBikes;
+      : fallbackDay;
   const hour_cnt =
     typeof reading?.hour_cnt === 'number' && Number.isFinite(reading.hour_cnt)
       ? Math.max(0, Math.round(reading.hour_cnt))
-      : station.peakHourBikes;
+      : fallbackHour;
   const year_cnt =
     typeof reading?.year_cnt === 'number' && Number.isFinite(reading.year_cnt)
       ? Math.max(0, Math.round(reading.year_cnt))
-      : Math.round(station.peakDayBikes * 185);
+      : Math.round(fallbackDay * 185);
 
-  return { day_cnt, hour_cnt, year_cnt, cnt_time: reading?.cnt_time };
+  return {
+    day_cnt,
+    hour_cnt,
+    year_cnt,
+    cnt_time: typeof reading?.cnt_time === 'string' ? reading.cnt_time : undefined
+  };
 }
 
 /**
@@ -224,27 +265,29 @@ export function computeDuelSummary(
   liveB?: LiveCounterReading | null,
   asOfDate?: Date
 ): DuelSummary {
-  const resolvedA = resolveLiveReading(stationA, liveA);
-  const resolvedB = resolveLiveReading(stationB, liveB);
+  const safeStationA = stationA ?? STATIONS[0];
+  const safeStationB = stationB ?? STATIONS[1] ?? STATIONS[0];
+  const resolvedA = resolveLiveReading(safeStationA, liveA);
+  const resolvedB = resolveLiveReading(safeStationB, liveB);
 
-  const momentumA = computeStationMomentum(stationA, resolvedA, { asOfDate });
-  const momentumB = computeStationMomentum(stationB, resolvedB, { asOfDate });
+  const momentumA = computeStationMomentum(safeStationA, resolvedA, { asOfDate });
+  const momentumB = computeStationMomentum(safeStationB, resolvedB, { asOfDate });
 
   return {
     day: compareValues(resolvedA.day_cnt, resolvedB.day_cnt),
     hour: compareValues(resolvedA.hour_cnt, resolvedB.hour_cnt),
     ytd: compareValues(resolvedA.year_cnt, resolvedB.year_cnt),
     speed: compareValues(
-      Number.isFinite(stationA.avgSpeedKmh) ? Math.max(0, stationA.avgSpeedKmh) : 0,
-      Number.isFinite(stationB.avgSpeedKmh) ? Math.max(0, stationB.avgSpeedKmh) : 0
+      safeNonNegativeFinite(safeStationA?.avgSpeedKmh),
+      safeNonNegativeFinite(safeStationB?.avgSpeedKmh)
     ),
     peakHour: compareValues(
-      Number.isFinite(stationA.peakHourBikes) ? Math.max(0, stationA.peakHourBikes) : 0,
-      Number.isFinite(stationB.peakHourBikes) ? Math.max(0, stationB.peakHourBikes) : 0
+      safeNonNegativeFinite(safeStationA?.peakHourBikes),
+      safeNonNegativeFinite(safeStationB?.peakHourBikes)
     ),
     peakDay: compareValues(
-      Number.isFinite(stationA.peakDayBikes) ? Math.max(0, stationA.peakDayBikes) : 0,
-      Number.isFinite(stationB.peakDayBikes) ? Math.max(0, stationB.peakDayBikes) : 0
+      safeNonNegativeFinite(safeStationA?.peakDayBikes),
+      safeNonNegativeFinite(safeStationB?.peakDayBikes)
     ),
     surgeA: momentumA.status,
     surgeB: momentumB.status,
@@ -382,15 +425,17 @@ export function StationDuelModal({
 }: StationDuelModalProps) {
   const { t, formatNumber, localizeCorridor, localizeCommune, localizeMomentum } = useI18n();
 
+  const normInitA = normalizeCounterId(initialStationA);
+  const normInitB = normalizeCounterId(initialStationB);
   const safeInitA =
-    initialStationA && isValidCounterId(initialStationA)
-      ? initialStationA
+    normInitA && isValidCounterId(normInitA)
+      ? normInitA
       : DEFAULT_STATION_A;
   const safeInitB =
-    initialStationB &&
-    isValidCounterId(initialStationB) &&
-    initialStationB !== safeInitA
-      ? initialStationB
+    normInitB &&
+    isValidCounterId(normInitB) &&
+    normInitB !== safeInitA
+      ? normInitB
       : pickDefaultRivalStation(safeInitA);
 
   const [stationAId, setStationAId] = useState<string>(safeInitA);
@@ -399,10 +444,21 @@ export function StationDuelModal({
   const [historySeries, setHistorySeries] = useState<DuelHistoryPoint[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
+  const [copyFailed, setCopyFailed] = useState<boolean>(false);
   const [selectionAnnouncement, setSelectionAnnouncement] = useState<string>('');
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isOpenRef = useRef<boolean>(isOpen);
+  const isMountedRef = useRef<boolean>(true);
+  isOpenRef.current = isOpen;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -411,6 +467,7 @@ export function StationDuelModal({
         copyTimerRef.current = null;
       }
       setCopiedShare(false);
+      setCopyFailed(false);
       setSelectionAnnouncement('');
     }
     return () => {
@@ -430,15 +487,17 @@ export function StationDuelModal({
   // Sync initial props whenever modal opens with new targets
   useEffect(() => {
     if (!isOpen) return;
+    const rawA = normalizeCounterId(initialStationA);
+    const rawB = normalizeCounterId(initialStationB);
     const nextA =
-      initialStationA && isValidCounterId(initialStationA)
-        ? initialStationA
+      rawA && isValidCounterId(rawA)
+        ? rawA
         : DEFAULT_STATION_A;
     const nextB =
-      initialStationB &&
-      isValidCounterId(initialStationB) &&
-      initialStationB !== nextA
-        ? initialStationB
+      rawB &&
+      isValidCounterId(rawB) &&
+      rawB !== nextA
+        ? rawB
         : pickDefaultRivalStation(nextA);
     setStationAId(nextA);
     setStationBId(nextB);
@@ -483,7 +542,7 @@ export function StationDuelModal({
     [stationAId]
   );
   const stationB = useMemo(
-    () => getStationById(stationBId) ?? STATIONS[1],
+    () => getStationById(stationBId) ?? STATIONS[1] ?? STATIONS[0],
     [stationBId]
   );
 
@@ -585,18 +644,45 @@ export function StationDuelModal({
       compare_station_id: stationB.id,
       action: 'share_link'
     });
+    let didCopy = false;
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
         await navigator.clipboard.writeText(shareUrl);
-        setCopiedShare(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopiedShare(false);
-        }, 2200);
+        didCopy = true;
       }
     } catch {
-      // Clipboard unavailable in restricted context
+      didCopy = false;
+    }
+
+    if (!didCopy) {
+      didCopy = fallbackExecCopy(shareUrl);
+    }
+
+    if (!isMountedRef.current || !isOpenRef.current) return;
+
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+
+    if (didCopy) {
+      setCopiedShare(true);
+      setCopyFailed(false);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopiedShare(false);
+        }
+      }, 2200);
+    } else {
+      setCopiedShare(false);
+      setCopyFailed(true);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopyFailed(false);
+        }
+      }, 4000);
     }
   };
 
@@ -643,12 +729,14 @@ export function StationDuelModal({
 
   const liveAnnouncement = copiedShare
     ? t('duelCopiedLink')
-    : isLoadingHistory
-      ? t('duelLoadingHistory', {
-          stationA: stationA.id,
-          stationB: stationB.id
-        })
-      : selectionAnnouncement;
+    : copyFailed
+      ? shareUrl
+      : isLoadingHistory
+        ? t('duelLoadingHistory', {
+            stationA: stationA.id,
+            stationB: stationB.id
+          })
+        : selectionAnnouncement;
 
   if (!isOpen) return null;
 
@@ -718,6 +806,18 @@ export function StationDuelModal({
                 </button>
               </div>
             </div>
+            {copyFailed && (
+              <p
+                data-testid="duel-copy-fallback"
+                className={`mt-3 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border ${
+                  isDark
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
+                {shareUrl}
+              </p>
+            )}
 
             {/* Station A vs Station B Selector Bar */}
             <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-center my-5">
@@ -746,6 +846,7 @@ export function StationDuelModal({
                       value={stationA.id}
                       onChange={(e) => {
                         const nextId = e.target.value;
+                        if (!isValidCounterId(nextId)) return;
                         setStationAId(nextId);
                         setSelectionAnnouncement(`${nextId} ${t('mapVsLabel')} ${stationB.id}`);
                         trackEvent('station_duel', {
@@ -822,6 +923,7 @@ export function StationDuelModal({
                       value={stationB.id}
                       onChange={(e) => {
                         const nextId = e.target.value;
+                        if (!isValidCounterId(nextId)) return;
                         setStationBId(nextId);
                         setSelectionAnnouncement(`${stationA.id} ${t('mapVsLabel')} ${nextId}`);
                         trackEvent('station_duel', {
@@ -1119,7 +1221,7 @@ export function StationDuelModal({
                 <div className="flex justify-between items-baseline tabular-nums">
                   <div>
                     <p className="text-base font-black text-emerald-700 dark:text-emerald-400">
-                      {formatNumber(stationA.peakHourBikes)} {t('duelPerHourUnit')}
+                      {formatNumber(summary.peakHour.valueA)} {t('duelPerHourUnit')}
                     </p>
                     <p className="text-[10px] text-slate-600 dark:text-slate-400">{stationA.peakHourTime}</p>
                   </div>
@@ -1128,7 +1230,7 @@ export function StationDuelModal({
                   </span>
                   <div className="text-right">
                     <p className="text-base font-black text-blue-700 dark:text-blue-400">
-                      {formatNumber(stationB.peakHourBikes)} {t('duelPerHourUnit')}
+                      {formatNumber(summary.peakHour.valueB)} {t('duelPerHourUnit')}
                     </p>
                     <p className="text-[10px] text-slate-600 dark:text-slate-400">{stationB.peakHourTime}</p>
                   </div>
@@ -1148,13 +1250,13 @@ export function StationDuelModal({
                 </div>
                 <div className="flex justify-between items-baseline tabular-nums">
                   <span className="text-lg font-black text-emerald-700 dark:text-emerald-400">
-                    {formatNumber(stationA.peakDayBikes)}
+                    {formatNumber(summary.peakDay.valueA)}
                   </span>
                   <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">
                     {formatSigned(summary.peakDay.delta)}
                   </span>
                   <span className="text-lg font-black text-blue-700 dark:text-blue-400">
-                    {formatNumber(stationB.peakDayBikes)}
+                    {formatNumber(summary.peakDay.valueB)}
                   </span>
                 </div>
                 {onSelectStation && (

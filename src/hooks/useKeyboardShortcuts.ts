@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { getActiveFocusTrapDepth } from './useFocusTrap';
 
 export type ShortcutTab = 'dashboard' | 'hotspots' | 'analytics' | 'help' | 'docs';
 
@@ -25,12 +26,13 @@ const KEY_TO_TAB: Readonly<Record<string, ShortcutTab>> = {
 };
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-const EDITABLE_ROLES = new Set(['textbox', 'combobox', 'searchbox']);
+const EDITABLE_ROLES = new Set(['textbox', 'combobox', 'searchbox', 'spinbutton']);
 const EDITABLE_SELECTOR =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"]';
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
 
 export interface KeyboardEventLike {
   key: string;
+  keyCode?: number;
   defaultPrevented?: boolean;
   isComposing?: boolean;
   repeat?: boolean;
@@ -39,11 +41,13 @@ export interface KeyboardEventLike {
   altKey?: boolean;
   shiftKey?: boolean;
   target?: EventTarget | null;
+  composedPath?: () => EventTarget[];
 }
 
 interface ElementLike {
   tagName?: string;
   isContentEditable?: boolean;
+  parentElement?: EventTarget | null;
   getAttribute?: (name: string) => string | null;
   closest?: (selector: string) => unknown;
 }
@@ -53,51 +57,75 @@ interface ElementLike {
  * region, or ARIA text-entry widget where single-key shortcuts must not fire.
  */
 export function isEditableTarget(target: EventTarget | null | undefined): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as ElementLike;
+  let current: EventTarget | null | undefined = target;
+  const visited = new Set<object>();
 
-  if (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
-    return true;
-  }
-  if (el.isContentEditable === true) {
-    return true;
-  }
-  if (typeof el.getAttribute === 'function') {
-    const contentEditable = el.getAttribute('contenteditable');
-    if (contentEditable !== null) {
-      const normalized = contentEditable.trim().toLowerCase();
-      if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+  while (current && typeof current === 'object') {
+    if (visited.has(current)) return false;
+    visited.add(current);
+
+    const el = current as ElementLike;
+
+    if (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
+      return true;
+    }
+    if (el.isContentEditable === true) {
+      return true;
+    }
+    if (typeof el.getAttribute === 'function') {
+      const contentEditable = el.getAttribute('contenteditable');
+      if (contentEditable !== null) {
+        const normalized = contentEditable.trim().toLowerCase();
+        if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+          return true;
+        }
+      }
+      const role = el.getAttribute('role');
+      if (role !== null && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
         return true;
       }
     }
-    const role = el.getAttribute('role');
-    if (role !== null && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
-      return true;
+    if (typeof el.closest === 'function') {
+      try {
+        if (el.closest(EDITABLE_SELECTOR)) return true;
+      } catch {
+        // Ignore selector errors in synthetic DOM mocks
+      }
+      return false;
     }
+    // Walk up parentElement for non-Element nodes (e.g. Text nodes without closest())
+    current = el.parentElement;
   }
-  if (typeof el.closest === 'function') {
-    try {
-      if (el.closest(EDITABLE_SELECTOR)) return true;
-    } catch {
-      // Ignore selector errors in synthetic DOM mocks
-    }
-  }
+
   return false;
 }
 
 /**
  * Guard helper for single-key shortcuts so browser combos, IME composition,
- * repeated keys, already-handled events, and text inputs are never hijacked.
+ * repeated keys, already-handled events, Shadow DOM inputs, and text inputs
+ * are never hijacked.
  */
 export function shouldIgnoreShortcutEvent(
-  event: KeyboardEventLike,
+  event: KeyboardEventLike | null | undefined,
   options?: { allowShift?: boolean },
 ): boolean {
+  if (!event || typeof event !== 'object') return true;
   if (event.defaultPrevented) return true;
-  if (event.isComposing) return true;
+  if (event.isComposing || event.keyCode === 229) return true;
   if (event.repeat) return true;
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
   if (!options?.allowShift && event.shiftKey) return true;
+
+  if (typeof event.composedPath === 'function') {
+    try {
+      const origin = event.composedPath()[0];
+      if (origin && origin !== event.target && isEditableTarget(origin)) {
+        return true;
+      }
+    } catch {
+      // Ignore composedPath errors in synthetic DOM mocks
+    }
+  }
   return isEditableTarget(event.target);
 }
 
@@ -146,6 +174,7 @@ export function useAppKeyboardShortcuts({
     if (!enabled || typeof window === 'undefined') return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (getActiveFocusTrapDepth() > 0) return;
       const action = resolveAppShortcut(event);
       if (!action) return;
       event.preventDefault();
