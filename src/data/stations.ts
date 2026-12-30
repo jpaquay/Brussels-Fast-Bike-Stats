@@ -423,7 +423,7 @@ export const STATION_DAILY_BASELINES: Record<string, number> = STATIONS.reduce(
 );
 
 export function getStationById(id: string): StationMetadata | undefined {
-  return STATION_MAP[id];
+  return Object.prototype.hasOwnProperty.call(STATION_MAP, id) ? STATION_MAP[id] : undefined;
 }
 
 export function getStationsByCorridor(corridor: CorridorId): StationMetadata[] {
