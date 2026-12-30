@@ -45,23 +45,64 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 const FORMULA_TRIGGER_RE =
   /^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/;
 
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function roundTo(value: number, factor: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const scaled = value * factor;
+  if (!Number.isFinite(scaled)) return normalizeZero(value);
+  return normalizeZero(Math.round(scaled) / factor);
+}
+
 function round1(value: number): number {
-  return Math.round(value * 10) / 10;
+  return roundTo(value, 10);
 }
 
 function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+  return roundTo(value, 100);
 }
 
 function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
+  return roundTo(value, 1000);
 }
 
 function sanitizeCount(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return 0;
   }
-  return Math.round(value);
+  return normalizeZero(Math.round(value));
+}
+
+function sanitizeBaseline(raw: unknown, seasonalFactor: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return 1;
+  }
+  const scaled = raw * seasonalFactor;
+  if (!Number.isFinite(scaled) || scaled <= 0) {
+    return 1;
+  }
+  return Math.max(1, Math.round(scaled));
+}
+
+function computeDeltaPct(live: number, baseline: number): number {
+  if (!Number.isFinite(live) || !Number.isFinite(baseline) || baseline <= 0) {
+    return 0;
+  }
+  const raw = ((live - baseline) / baseline) * 100;
+  return Number.isFinite(raw) ? round1(raw) : 0;
+}
+
+function toFiniteMetric(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
+}
+
+function compareDescFinite(a: number, b: number): number {
+  const safeA = toFiniteMetric(a);
+  const safeB = toFiniteMetric(b);
+  if (safeA === safeB) return 0;
+  return safeB > safeA ? 1 : -1;
 }
 
 /**
@@ -114,8 +155,8 @@ export function computeStationMomentum(
   options?: MomentumOptions
 ): StationMomentum {
   const seasonalFactor = resolveSeasonalFactor(options);
-  const baselineDayCount = Math.max(1, Math.round(station.peakDayBikes * seasonalFactor));
-  const baselineHourCount = Math.max(1, Math.round(station.peakHourBikes * seasonalFactor));
+  const baselineDayCount = sanitizeBaseline(station.peakDayBikes, seasonalFactor);
+  const baselineHourCount = sanitizeBaseline(station.peakHourBikes, seasonalFactor);
 
   const hasDay = typeof reading?.day_cnt === 'number' && Number.isFinite(reading.day_cnt) && reading.day_cnt >= 0;
   const hasHour = typeof reading?.hour_cnt === 'number' && Number.isFinite(reading.hour_cnt) && reading.hour_cnt >= 0;
@@ -123,8 +164,8 @@ export function computeStationMomentum(
   const liveDayCount = hasDay ? sanitizeCount(reading?.day_cnt) : 0;
   const liveHourCount = hasHour ? sanitizeCount(reading?.hour_cnt) : 0;
 
-  const dayDeltaPct = round1(((liveDayCount - baselineDayCount) / baselineDayCount) * 100);
-  const hourDeltaPct = round1(((liveHourCount - baselineHourCount) / baselineHourCount) * 100);
+  const dayDeltaPct = computeDeltaPct(liveDayCount, baselineDayCount);
+  const hourDeltaPct = computeDeltaPct(liveHourCount, baselineHourCount);
 
   let compositeDeltaPct: number;
   if (hasDay && hasHour) {
@@ -185,7 +226,9 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
   for (const corridor of CORRIDORS) {
     byCorridor.set(corridor.id, []);
   }
-  for (const station of stations) {
+  const safeStations = Array.isArray(stations) ? stations : [];
+  for (const station of safeStations) {
+    if (!station || typeof station !== 'object') continue;
     const bucket = byCorridor.get(station.corridor);
     if (bucket) {
       bucket.push(station);
@@ -194,22 +237,30 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
 
   return CORRIDORS.map((meta) => {
     const members = (byCorridor.get(meta.id) ?? []).slice().sort((a, b) => {
-      if (b.liveDayCount !== a.liveDayCount) return b.liveDayCount - a.liveDayCount;
-      if (b.compositeDeltaPct !== a.compositeDeltaPct) return b.compositeDeltaPct - a.compositeDeltaPct;
-      return a.stationId.localeCompare(b.stationId);
+      const dayCmp = compareDescFinite(sanitizeCount(a.liveDayCount), sanitizeCount(b.liveDayCount));
+      if (dayCmp !== 0) return dayCmp;
+      const deltaCmp = compareDescFinite(a.compositeDeltaPct, b.compositeDeltaPct);
+      if (deltaCmp !== 0) return deltaCmp;
+      return String(a.stationId ?? '').localeCompare(String(b.stationId ?? ''));
     });
 
-    const totalDayCount = members.reduce((sum, s) => sum + s.liveDayCount, 0);
-    const totalHourCount = members.reduce((sum, s) => sum + s.liveHourCount, 0);
-    const baselineDayCount = members.reduce((sum, s) => sum + s.baselineDayCount, 0);
-    const activeStationCount = members.filter((s) => s.liveDayCount > 0 || s.liveHourCount > 0).length;
+    const totalDayCount = members.reduce((sum, s) => sum + sanitizeCount(s.liveDayCount), 0);
+    const totalHourCount = members.reduce((sum, s) => sum + sanitizeCount(s.liveHourCount), 0);
+    const baselineDayCount = members.reduce((sum, s) => sum + sanitizeCount(s.baselineDayCount), 0);
+    const activeStationCount = members.filter(
+      (s) => sanitizeCount(s.liveDayCount) > 0 || sanitizeCount(s.liveHourCount) > 0
+    ).length;
 
-    const deltaPct =
-      baselineDayCount > 0 ? round1(((totalDayCount - baselineDayCount) / baselineDayCount) * 100) : 0;
+    const deltaPct = computeDeltaPct(totalDayCount, baselineDayCount);
 
     const avgSpeedKmh =
       members.length > 0
-        ? round1(members.reduce((sum, s) => sum + (SPEED_BY_STATION_ID.get(s.stationId) ?? 0), 0) / members.length)
+        ? round1(
+            members.reduce((sum, s) => {
+              const speed = SPEED_BY_STATION_ID.get(s.stationId);
+              return sum + (typeof speed === 'number' && Number.isFinite(speed) && speed >= 0 ? speed : 0);
+            }, 0) / members.length
+          )
         : 0;
 
     return {
@@ -230,8 +281,13 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
       stations: members
     };
   }).sort((a, b) => {
-    if (b.totalDayCount !== a.totalDayCount) return b.totalDayCount - a.totalDayCount;
-    return (CORRIDOR_MAP[a.corridor]?.name ?? a.corridor).localeCompare(CORRIDOR_MAP[b.corridor]?.name ?? b.corridor);
+    const totalCmp = compareDescFinite(a.totalDayCount, b.totalDayCount);
+    if (totalCmp !== 0) return totalCmp;
+    const nameCmp = (CORRIDOR_MAP[a.corridor]?.name ?? a.corridor).localeCompare(
+      CORRIDOR_MAP[b.corridor]?.name ?? b.corridor
+    );
+    if (nameCmp !== 0) return nameCmp;
+    return a.corridor.localeCompare(b.corridor);
   });
 }
 
@@ -239,17 +295,18 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
  * Return top-moving stations ranked by composite `%` delta descending (tie-broken by live daily volume).
  */
 export function getTopMovers(stations: readonly StationMomentum[], limit = 5): StationMomentum[] {
+  if (!Array.isArray(stations) || stations.length === 0) return [];
   const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 5;
+  if (safeLimit === 0) return [];
   return stations
+    .filter((s): s is StationMomentum => Boolean(s && typeof s === 'object'))
     .slice()
     .sort((a, b) => {
-      if (b.compositeDeltaPct !== a.compositeDeltaPct) {
-        return b.compositeDeltaPct - a.compositeDeltaPct;
-      }
-      if (b.liveDayCount !== a.liveDayCount) {
-        return b.liveDayCount - a.liveDayCount;
-      }
-      return a.stationId.localeCompare(b.stationId);
+      const deltaCmp = compareDescFinite(a.compositeDeltaPct, b.compositeDeltaPct);
+      if (deltaCmp !== 0) return deltaCmp;
+      const dayCmp = compareDescFinite(sanitizeCount(a.liveDayCount), sanitizeCount(b.liveDayCount));
+      if (dayCmp !== 0) return dayCmp;
+      return String(a.stationId ?? '').localeCompare(String(b.stationId ?? ''));
     })
     .slice(0, safeLimit);
 }
@@ -294,8 +351,7 @@ export function computeCorridorIntelligence(
   const hourCount = stations.reduce((sum, s) => sum + s.liveHourCount, 0);
   const baselineDayCount = stations.reduce((sum, s) => sum + s.baselineDayCount, 0);
   const activeStations = stations.filter((s) => s.liveDayCount > 0 || s.liveHourCount > 0).length;
-  const deltaPct =
-    baselineDayCount > 0 ? round1(((dayCount - baselineDayCount) / baselineDayCount) * 100) : 0;
+  const deltaPct = computeDeltaPct(dayCount, baselineDayCount);
 
   return {
     generatedAt: asOf.toISOString(),
