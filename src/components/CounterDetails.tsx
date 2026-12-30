@@ -23,7 +23,9 @@ import {
 import {
   STATIONS,
   CORRIDOR_MAP,
-  getStationById
+  BRUSSELS_CENTER,
+  getStationById,
+  isValidCoordinate
 } from '../data/stations';
 import { escapeCsvField } from '../services/corridorIntelligence';
 import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
@@ -430,7 +432,11 @@ export function CounterDetails({
 
                 {/* Direct Google Maps Deep Link */}
                 <a
-                  href={`https://www.google.com/maps/search/?api=1&query=${station.coordinates.lat},${station.coordinates.lng}`}
+                  href={`https://www.google.com/maps/search/?api=1&query=${
+                    isValidCoordinate(station.coordinates)
+                      ? `${station.coordinates.lat},${station.coordinates.lng}`
+                      : `${BRUSSELS_CENTER.lat},${BRUSSELS_CENTER.lng}`
+                  }`}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() =>

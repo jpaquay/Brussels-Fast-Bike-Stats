@@ -1565,14 +1565,52 @@ export function normalizeLang(input: unknown): SupportedLang {
   return DEFAULT_LANG;
 }
 
+function hasOwn(obj: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function resolveLangDict<T>(table: Record<SupportedLang, T>, lang: unknown): T {
+  if (typeof lang === 'string' && hasOwn(table, lang)) {
+    return table[lang as SupportedLang];
+  }
+  return table[DEFAULT_LANG];
+}
+
+function resolveLocalizedString(
+  table: Record<SupportedLang, Record<string, string>>,
+  lang: unknown,
+  key: unknown,
+): string {
+  if (typeof key !== 'string') return '';
+  const dict = resolveLangDict(table, lang);
+  if (hasOwn(dict, key)) {
+    const val = dict[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val;
+    }
+  }
+  const fallbackDict = table[DEFAULT_LANG];
+  if (hasOwn(fallbackDict, key)) {
+    const fallbackVal = fallbackDict[key];
+    if (typeof fallbackVal === 'string' && fallbackVal.trim().length > 0) {
+      return fallbackVal;
+    }
+  }
+  return key;
+}
+
 export function interpolate(
   template: string,
   vars?: Record<string, string | number>,
 ): string {
-  if (!vars) return template;
+  if (typeof template !== 'string') return '';
+  if (!vars || typeof vars !== 'object') return template;
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
+    if (!hasOwn(vars, key)) return `{${key}}`;
     const val = vars[key];
-    return val !== undefined ? String(val) : `{${key}}`;
+    if (val === undefined || val === null) return `{${key}}`;
+    if (typeof val === 'number' && !Number.isFinite(val)) return `{${key}}`;
+    return String(val);
   });
 }
 
@@ -1581,34 +1619,44 @@ export function translate(
   key: TranslationKey,
   vars?: Record<string, string | number>,
 ): string {
-  const dict = TRANSLATIONS[lang] ?? TRANSLATIONS[DEFAULT_LANG];
-  const raw = dict[key] ?? TRANSLATIONS[DEFAULT_LANG][key] ?? key;
-  return interpolate(raw, vars);
+  const dict = resolveLangDict(TRANSLATIONS, lang);
+  const defaultDict = TRANSLATIONS[DEFAULT_LANG];
+  let raw: string | undefined;
+  if (typeof key === 'string' && hasOwn(dict, key)) {
+    const candidate = dict[key];
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      raw = candidate;
+    }
+  }
+  if (raw === undefined && typeof key === 'string' && hasOwn(defaultDict, key)) {
+    const fallback = defaultDict[key];
+    if (typeof fallback === 'string' && fallback.trim().length > 0) {
+      raw = fallback;
+    }
+  }
+  return interpolate(raw ?? (typeof key === 'string' ? key : ''), vars);
 }
 
 export function localizeCorridorForLang(lang: SupportedLang, id: string): string {
-  const dict = CORRIDOR_NAMES[lang] ?? CORRIDOR_NAMES[DEFAULT_LANG];
-  return (dict as Record<string, string>)[id] ?? id;
+  return resolveLocalizedString(CORRIDOR_NAMES as Record<SupportedLang, Record<string, string>>, lang, id);
 }
 
 export function localizeCommuneForLang(lang: SupportedLang, commune: string): string {
-  const dict = COMMUNE_NAMES[lang] ?? COMMUNE_NAMES[DEFAULT_LANG];
-  return dict[commune] ?? commune;
+  return resolveLocalizedString(COMMUNE_NAMES, lang, commune);
 }
 
 export function localizeDayShortForLang(lang: SupportedLang, dayKey: string): string {
-  const dict = DAY_SHORT_LABELS[lang] ?? DAY_SHORT_LABELS[DEFAULT_LANG];
-  return dict[dayKey] ?? dayKey;
+  return resolveLocalizedString(DAY_SHORT_LABELS, lang, dayKey);
 }
 
 export function localizeMonthFullForLang(lang: SupportedLang, monthIdx: number): string {
-  const months = MONTH_FULL_LABELS[lang] ?? MONTH_FULL_LABELS[DEFAULT_LANG];
-  return months[monthIdx] ?? '';
+  if (!Number.isInteger(monthIdx) || monthIdx < 0) return '';
+  const months = resolveLangDict(MONTH_FULL_LABELS, lang);
+  return monthIdx < months.length ? months[monthIdx] : '';
 }
 
 export function localizeWeatherConditionForLang(lang: SupportedLang, condition: string): string {
-  const dict = WEATHER_CONDITION_LABELS[lang] ?? WEATHER_CONDITION_LABELS[DEFAULT_LANG];
-  return dict[condition] ?? condition;
+  return resolveLocalizedString(WEATHER_CONDITION_LABELS, lang, condition);
 }
 
 export function localizeMomentumForLang(lang: SupportedLang, status: SurgeStatus | string): string {
@@ -1626,7 +1674,8 @@ export function localizeMomentumForLang(lang: SupportedLang, status: SurgeStatus
 }
 
 export function localizeGearTipForLang(lang: SupportedLang, tip: string): string {
-  if (lang === 'en' || !tip) return tip;
+  if (typeof tip !== 'string' || !tip) return '';
+  if (lang !== 'fr' && lang !== 'nl') return tip;
 
   if (tip.startsWith('Pack a waterproof rain shell')) {
     return lang === 'fr'
