@@ -5,7 +5,7 @@
 | **Module** | `Apps/fb.netdev.be` |
 | **Primary Region** | `europe-west1` |
 | **Author Identity** | `Jerome CG Paquay (@jpaquay) <jpaquay+github@gmail.com>` |
-| **Last Audited** | `2026-12-24` |
+| **Last Audited** | `2026-12-30` |
 
 ---
 
@@ -38,3 +38,10 @@
 - **Keep Vite Frontend Dependencies Out of Production `dependencies`**: `Dockerfile` runs `npm prune --omit=dev` and copies `node_modules` into distroless. Keeping `recharts`/`react`/`leaflet` in `dependencies` bloats the Cloud Run image and pulls frontend-only transitive advisories (`es-toolkit`) into `npm audit --omit=dev`.
 - **Cloud Run `deploy.sh` Must Preserve SA, VPC Egress & GCS Env Vars**: `historyStorage.ts` disables GCS persistence silently when `GCP_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`, and `GCS_HISTORY_BUCKET` are all unset; always pass explicit `--service-account`, Direct VPC Egress flags, `--cpu-boost`, and GCS env vars in `deploy.sh`.
 - **Focus-Trap Roving Tabs, Synchronous Modal Unmount & Swagger SVG Hash**: `useFocusTrap` must exclude `tabIndex < 0` roving tabs so `Tab` cannot escape when trailing controls are disabled; modals must unmount synchronously on `Escape` (avoid `AnimatePresence` exit delays); and `swagger-ui-standalone-preset.js` injects one inline SVG `<style>` (`'sha256-RL3ie0nH+Lzz2YNqQN83mnU0J1ot4QL7b99vMdIX99w='`) plus its own `<main>` landmark, and requires `validatorUrl: null` to prevent third-party `validator.swagger.io` badge calls.
+
+## 5. Wave 6 Hardening & Release Hygiene Learnings (`2026-12-30`)
+
+- **Ignore Runtime Aggregated Cache & Atomic Temp Files**: `getAggregatedStats()` triggers fire-and-forget `persistCache('aggregated-stats-v2.json', ...)`, which can outlive test `afterEach` cleanup and leave an untracked JSON file inside `data/history/`. Exclude `data/history/aggregated-stats-v2.json` and `data/history/*.tmp*` in both `.gitignore` and `.dockerignore` (guarded by `tests/evalFlywheel.test.ts`) so local test runs and `gcloud builds submit` stay clean while keeping the fixture `data/history/CB1101_20260701_20260728.json` tracked.
+- **Auto-Restore Sanitized `.firebaserc` in `deploy.sh`**: `firebase target:apply` rewrites `.firebaserc` with the concrete project ID. Snapshotting `.firebaserc` before `target:apply` and restoring it inside a `trap cleanup_firebaserc EXIT` handler guarantees the working tree stays clean even if a build or deploy fails midway.
+- **Apply Security Headers Before Express Body Parsing**: Registering `express.json()` before the security-header middleware causes malformed JSON (`400`), unsupported encoding/charset (`415`), and oversized payload (`413`) responses to return without `CSP`/`HSTS`/`nosniff`/`DENY`. Always mount the security-header & method allow-list middleware first.
+- **Monotonic Suffixes in Atomic Disk Writes**: Concurrent disk cache writes within the same millisecond collide if temp filenames rely solely on `Date.now()`. Combine a monotonic sequence counter (`atomicWriteSeq`) with `fs.mkdirSync(..., { recursive: true })` inside `writeFileAtomic()` to prevent ENOENT and clobbered temp files.

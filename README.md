@@ -29,7 +29,7 @@
    - Live-grounded conversational cycling expert powered by **Gemini Flash** (`ThinkingLevel.LOW`, grounded with live Brussels counter totals, top 3 stations, live weather, and active `EN`/`FR`/`NL` language), `AbortController` timeout/cancellation & `isError` retry hygiene (`src/components/GracqChatDrawer.tsx`), hardened `ReactMarkdown` links/images (`http:`/`https:`/`mailto:` only with `rel="noopener noreferrer"`), Google Maps grounding (`/api/maps-chat`), and cycling image generation (`/api/image`).
    - **Gracq Voice 2.0**: Bidirectional 16kHz/24kHz PCM voice streaming over WebSockets (`/live?lang=...`, discovered via `/api/voice-config`, default model `gemini-live-1`) using off-main-thread **`AudioWorkletNode`** capture (`public/pcm-capture-worklet.js`), a gapless 24kHz PCM playback queue with barge-in interruption, and automatic `goAway` session rotation.
 6. **PWA Offline Support, Privacy-First GA4 Consent Telemetry & `$0`-API-Cost Verification Flywheel**
-   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js` `v4` with bounded API cache and `/nd-analytics.js` + `/sw.js` bypass), **Basic Consent Mode v2** default-deny analytics with LCP-safe deferred boot (`public/nd-analytics.js` v4.3 + typed zero-PII `src/services/analytics.ts`), `React.lazy` route/modal code-splitting, and **108 offline tests across 23 suites** covering security/CSP/PWA/ARIA (`tests/securityPwaA11y.test.ts`), WCAG 2.1 AA (`tests/accessibilityAudit.test.ts`), OpenAPI 3.0 parity (`tests/openapiParity.test.ts`), BFF/CSV/chat/modal/storage/weather/voice resilience (`tests/server.test.ts`, `tests/corridorIntelligence.test.ts`, `tests/gracqChatDrawer.test.ts`, `tests/historyStorage.test.ts`, `tests/weatherEngine.test.ts`, `tests/modalsAndFocusTrap.test.ts`, `tests/useLiveVoice.test.ts`), live-audit CLI (`tests/auditLiveSite.test.ts`), E2E (`tests/e2eIntegration.test.ts`), i18n/GA4 (`tests/i18nAndAnalytics.test.ts`), and eval flywheel (`tests/evalFlywheel.test.ts`).
+   - Installable Progressive Web App (`public/manifest.webmanifest` + `public/sw.js` `v4` with bounded API cache and `/nd-analytics.js` + `/sw.js` bypass), **Basic Consent Mode v2** default-deny analytics with LCP-safe deferred boot (`public/nd-analytics.js` v4.3 + typed zero-PII `src/services/analytics.ts`), `React.lazy` route/modal code-splitting, and **624 offline tests across 155 suites (50 test files)** covering security/CSP/PWA/ARIA, WCAG 2.2 AA & focus-trap navigation, OpenAPI 3.0 parity, BFF/storage/weather/corridor/fetch/voice/SW resilience & edge-case hardening, live-audit CLI (`scripts/audit_live_site.ts`), E2E integration, i18n/GA4, and the eval flywheel (`tests/evalFlywheel.test.ts`, 8/8 checks).
 
 ---
 
@@ -125,7 +125,7 @@ cp .env.example .env.local
 # Run TypeScript type check
 npm run lint
 
-# Run all offline ($0 API cost) unit, BFF, CSP/PWA/a11y, WCAG 2.1 AA, OpenAPI parity, E2E & eval tests (108/108)
+# Run all offline ($0 API cost) unit, BFF, CSP/PWA/a11y, WCAG 2.2 AA, OpenAPI parity, E2E & eval tests (624 tests / 155 suites)
 npm test
 npm run test:eval
 
@@ -139,12 +139,32 @@ npm run dev
 ### 2. Production Deployment (`${FIREBASE_PROJECT_ID}` / `europe-west1`)
 Production deployments are automated via [`deploy.sh`](./deploy.sh), which:
 1. Runs `npm run lint` and builds both the Vite SPA bundle (`dist/`) and the esbuild Node 22 CJS server bundle (`dist-server/server.cjs`, isolated from Firebase Hosting).
-2. Builds and deploys the container image to **Google Cloud Run** (`bbbc-backend` in `europe-west1`) with secrets mounted from **Google Cloud Secret Manager** (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
-3. Deploys static assets and CDN rewrites to **Firebase Hosting** target `bbbc` (`https://bigbbc.web.app` / custom domain **`https://fb.netdev.be`**).
+2. Snapshots and automatically restores the sanitized `.firebaserc` template via an `EXIT` trap so deployments never leave project IDs in the working tree.
+3. Builds and deploys the container image to **Google Cloud Run** (`bbbc-backend` in `europe-west1`) with secrets mounted from **Google Cloud Secret Manager** (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest,...`).
+4. Deploys static assets and CDN rewrites to **Firebase Hosting** multisite target `hosting:bbbc` (`https://bigbbc.web.app` / custom domain **`https://fb.netdev.be`**).
 
 ```bash
+# Preview deployment commands without making changes
+FIREBASE_PROJECT_ID="your-firebase-project-id" ./deploy.sh --dry-run
+
+# Execute full production deployment
 FIREBASE_PROJECT_ID="your-firebase-project-id" ./deploy.sh
+
+# Verify live security headers, API health, SW/analytics caching, and exposure checks
+npx tsx scripts/audit_live_site.ts --base-url https://fb.netdev.be --markdown
 ```
+
+---
+
+## 📚 Documentation Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [`docs/ARCHITECTURE_REVIEW.md`](./docs/ARCHITECTURE_REVIEW.md) | System topology, security matrix (`SEC-01`–`SEC-04`), FinOps model, and Wave 1–6 hardening history. |
+| [`docs/RELEASE_CHECKLIST.md`](./docs/RELEASE_CHECKLIST.md) | Pre-deploy verification gate, manual/scripted deployment commands, live smoke checks, and rollback runbook. |
+| [`docs/LEARNINGS.md`](./docs/LEARNINGS.md) | Engineering learnings, caching/security invariants, and release hygiene gotchas. |
+| [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Local dev setup, how to add a Brussels Mobility station, security/FinOps rules, and PR checklist. |
+| [`SECURITY.md`](./SECURITY.md) | Supported versions, security baseline, and private vulnerability reporting process. |
 
 ---
 
@@ -165,7 +185,7 @@ FIREBASE_PROJECT_ID="your-firebase-project-id" ./deploy.sh
 
 This project, its documentation, curated station metadata, and visual assets are licensed under the **[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (`CC BY-NC-SA 4.0`)](./LICENSE.md)**.
 
-You are free to **Share** (copy and redistribute) and **Adapt** (remix, transform, and build upon) this work for any purpose, even commercially, provided you give appropriate credit (**Attribution**) and distribute your contributions under the same license (**ShareAlike**). See [`LICENSE`](./LICENSE.md) for the full legal text.
+You are free to **Share** (copy and redistribute) and **Adapt** (remix, transform, and build upon) this work for **non-commercial purposes**, provided you give appropriate credit (**Attribution**) and distribute your contributions under the same license (**ShareAlike**). See [`LICENSE.md`](./LICENSE.md) for the full terms.
 
 ---
 

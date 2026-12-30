@@ -6,7 +6,7 @@
 | **Cloud Run Service** | `bbbc-backend` (`europe-west1`) |
 | **Firebase Hosting Target** | `hosting:bbbc` -> site resource `bigbbc` |
 | **Artifact Registry** | `europe-west1-docker.pkg.dev/${FIREBASE_PROJECT_ID}/cloud-run-source-deploy/bbbc-backend` |
-| **Last Updated** | `2026-12-29` |
+| **Last Updated** | `2026-12-30` |
 
 ---
 
@@ -21,9 +21,9 @@ npm ci
 # 2. TypeScript type-check (zero errors)
 npm run lint
 
-# 3. Offline ($0 API cost) unit, BFF, security/CSP, WCAG 2.1 AA, OpenAPI parity, E2E & eval suites (108 tests / 23 suites)
+# 3. Offline ($0 API cost) unit, BFF, security/CSP, WCAG 2.2 AA, OpenAPI parity, E2E & eval suites (624 tests / 155 suites / 50 test files)
 npm test
-npm run test:eval
+npm run test:eval   # 8/8 asset, CSP, secret, manifest, SW, deploy.sh & ignore-file checks
 
 # 4. Production Vite SPA + Node 22 CJS server bundle build
 npm run build
@@ -36,19 +36,22 @@ git status -sb
 ```
 
 ### Pre-Deploy Configuration Audit
-- [ ] `server.ts` disables Express fingerprinting (`app.disable("x-powered-by")` + `res.removeHeader("X-Powered-By")`), serves JSON `200` on `/api/healthz` (`Cache-Control: no-store`), and returns safe JSON error payloads (`400`/`413`/`500`/`502`/`504`, never HTML or stack traces).
-- [ ] Security, CSP & PWA regressions pass in `tests/securityPwaA11y.test.ts` (`CSP` without `unsafe-eval`, `HSTS`, `COOP`, `CORP`, `nosniff`, `DENY`, Swagger `validatorUrl: null`, `public/manifest.webmanifest` icon/shortcut integrity, ARIA/keyboard hooks).
-- [ ] WCAG 2.1 AA accessibility & keyboard navigation suite passes in `tests/accessibilityAudit.test.ts` (`#main-content` skip link, landmarks, ARIA live regions, `:focus-visible`, `prefers-reduced-motion`, labeled icon buttons).
+- [ ] `server.ts` disables Express fingerprinting (`app.disable("x-powered-by")` + `res.removeHeader("X-Powered-By")`), applies full security headers **before** `express.json()` so `400`/`405`/`413`/`415` JSON errors never lack headers, serves JSON `200` on `/api/healthz` (`Cache-Control: no-store`), and returns safe JSON error payloads (never HTML or stack traces).
+- [ ] Security, CSP & PWA regressions pass in `tests/securityPwaA11y.test.ts` and `tests/serverSwWeatherHardening.test.ts` (`CSP` without `unsafe-eval`, `HSTS`, `COOP`, `CORP`, `nosniff`, `DENY`, Swagger `validatorUrl: null`, `public/manifest.webmanifest` icon/shortcut integrity, SW `v4` cache recovery, ARIA/keyboard hooks).
+- [ ] WCAG 2.2 AA accessibility & keyboard navigation suites pass (`tests/accessibilityAudit.test.ts`, `tests/useFocusTrap.test.ts`, `tests/modalsShortcutsA11yHardening.test.ts`).
 - [ ] OpenAPI 3.0 parity suite passes in `tests/openapiParity.test.ts` covering all 16 documented routes in `src/data/swaggerDocs.ts` (including `/api/bike-history`, `/api/image`, `/api/voice-config`, and `GET /api/admin/backfill` returning `405 Method Not Allowed` with `Allow: POST`).
-- [ ] Resilience suites pass for `server.ts`, `src/services/corridorIntelligence.ts` (CSV formula neutralization), `src/components/GracqChatDrawer.tsx`, `src/services/historyStorage.ts`, `src/services/weatherEngine.ts`, `src/services/analytics.ts`, `src/hooks/useFocusTrap.ts`, `src/hooks/useLiveVoice.ts`, `src/components/ShareSnapshotModal.tsx`, and `src/components/StationDuelModal.tsx`.
+- [ ] Resilience suites pass for `server.ts`, `src/services/corridorIntelligence.ts` (CSV formula neutralization & overflow guards), `src/components/GracqChatDrawer.tsx`, `src/services/historyStorage.ts` (atomic writes & cache recovery), `src/services/fetchWithRetry.ts`, `src/services/weatherEngine.ts`, `src/services/analytics.ts`, `src/hooks/useFocusTrap.ts`, `src/hooks/useLiveVoice.ts`, `src/components/ShareSnapshotModal.tsx`, and `src/components/StationDuelModal.tsx`.
+- [ ] Runtime cache artifacts (`data/history/aggregated-stats-v2.json` and `data/history/*.tmp*`) are excluded in both `.gitignore` and `.dockerignore` (verified by `tests/evalFlywheel.test.ts`).
+- [ ] `deploy.sh` snapshots and restores the sanitized `.firebaserc` template via an `EXIT` trap (`cleanup_firebaserc`) so deploys never leave project IDs in the working tree.
 - [ ] Backend bundle builds to `dist-server/server.cjs` (isolated from Firebase Hosting's `dist/` public directory); `firebase.json` ignores `server.cjs`, `server.cjs.map`, and `**/*.map` and serves self-hosted `public/vendor/swagger-ui/`.
 - [ ] `firebase.json` rewrites `/api/healthz` and `/api/**` to Cloud Run service `bbbc-backend` (`europe-west1`) **before** the `** -> /index.html` SPA catch-all.
-- [ ] `firebase.json` serves `/sw.js` (`no-cache, must-revalidate`) and `/nd-analytics.js` (`public, max-age=300, s-maxage=600, stale-while-revalidate=86400`) without `immutable`.
+- [ ] `firebase.json` serves `/sw.js` (`no-cache, must-revalidate`), `/manifest.webmanifest` (`Content-Type: application/manifest+json; charset=utf-8`, `public, max-age=3600, s-maxage=86400`), and `/nd-analytics.js` (`public, max-age=300, s-maxage=600, stale-while-revalidate=86400`) without `immutable`.
 - [ ] Required secrets exist in Google Cloud Secret Manager (`GEMINI_API_KEY`, `ADMIN_API_TOKEN`, `GOOGLE_MAPS_API_KEY`) and are never hardcoded in `.env` or source files.
-- [ ] Dry-run deployment commands first:
+- [ ] Verify active `gcloud` credentials (e.g., `gcloud auth print-access-token >/dev/null` or `gcloud auth login`) and dry-run deployment commands first:
   ```bash
   FIREBASE_PROJECT_ID="<project-id>" ./deploy.sh --dry-run
   ```
+  > If using a local per-repo `.agents/gcloud.env` context file, source it before invoking `deploy.sh` rather than running global `gcloud config set` commands.
 
 ---
 
@@ -124,6 +127,11 @@ npx tsx scripts/audit_live_site.ts --base-url https://fb.netdev.be --markdown
 
 # Machine-readable JSON (for CI / automated gates; exits non-zero on any failure)
 npx tsx scripts/audit_live_site.ts --base-url https://fb.netdev.be --json
+
+# Targeted endpoint & header checks
+curl -fsS https://fb.netdev.be/api/voice-config
+curl -fsSI https://fb.netdev.be/manifest.webmanifest | grep -iE '^(HTTP|content-type|cache-control)'
+curl -fsS https://fb.netdev.be/api-docs/swagger-init.js | grep -n "validatorUrl"
 ```
 
 ### Required Post-Deploy Assertions (Exit Code `0`)

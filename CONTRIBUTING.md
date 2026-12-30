@@ -48,14 +48,14 @@ Open **`http://localhost:3000`** in your browser. Direct SPA routes (`/dashboard
 
 When Brussels Mobility installs a new counting totem or relocates an existing station, update the following 3 files:
 
-1. **Station Metadata & Street-Level Photo ([`src/data/counterPhotos.ts`](./src/data/counterPhotos.ts))**
-   - Add the new station code (e.g., `CBxxxx`) with its GPS coordinates (`lat`, `lng`), street caption, district, typical speed average (`speedAvg`), peak hour (`peakHour`), and peak daily flow (`peakDay`).
-   - Add optimized `.webp` (and fallback `.jpg`) photography under `public/images/counters/<STATION_ID>.webp`.
-2. **Allowlist & Baseline Synthesis ([`src/services/historyStorage.ts`](./src/services/historyStorage.ts))**
-   - Add the station ID to the `VALID_COUNTERS` set so `/api/bike-history-query` accepts and caches historical queries for that sensor.
-   - Add a realistic daily baseline in `generateSyntheticHistory()` so offline/fallback rendering remains accurate if the upstream Brussels Mobility API times out.
-3. **Short Labels in Dashboard Dropdown ([`src/App.tsx`](./src/App.tsx))**
-   - Add `<STATION_ID>: '<STATION_ID> — Street Name, Postal Code'` to `SHORT_STATION_LABELS`.
+1. **Canonical Station Registry ([`src/data/stations.ts`](./src/data/stations.ts))**
+   - Add the new station entry (e.g., `CBxxxx`) to `STATIONS` with its GPS coordinates, corridor ID, commune/district, street label, and daily baseline.
+   - `STATION_MAP`, `VALID_COUNTERS`, `SHORT_STATION_LABELS`, and `STATION_DAILY_BASELINES` are all derived automatically from `STATIONS` and consumed by both `src/services/historyStorage.ts` and `src/App.tsx`.
+2. **Street-Level Photography & Card Metadata ([`src/data/counterPhotos.ts`](./src/data/counterPhotos.ts))**
+   - Add the matching station key with its `photo` path, street `caption`, `district`, `speedAvg`, `peakHour`, `peakDay`, `lat`, and `lng`.
+   - Add an optimized `.webp` asset under `public/images/counters/<STATION_ID>.webp`.
+3. **Verification Fixtures ([`tests/evalFlywheel.test.ts`](./tests/evalFlywheel.test.ts))**
+   - Add the new station ID to `EXPECTED_COUNTER_IDS` and update the expected WebP count so `npm test` and `npm run test:eval` validate asset integrity and registry parity.
 
 ---
 
@@ -80,6 +80,8 @@ To keep **Brussels Fast Bike Stats (`fb.netdev.be`)** 100% free, fast, and resil
 
 Before opening a Pull Request, please verify:
 - [ ] `npm run lint` (`tsc --noEmit`) completes with **zero errors**
-- [ ] `npm run build` cleanly compiles both the Vite frontend bundle (`dist/`) and the Node 22 CJS server bundle (`dist/server.cjs`)
-- [ ] No API keys or `.env.local` values appear in `git status` or `git diff`
-- [ ] Any new data sources or photography include proper attribution in `README.md` and `LICENSE`
+- [ ] `npm test` and `npm run test:eval` pass cleanly (`$0` API cost)
+- [ ] `npm run build` cleanly compiles both the Vite frontend bundle (`dist/`) and the Node 22 CJS server bundle (`dist-server/server.cjs`)
+- [ ] If modifying deployment config, `FIREBASE_PROJECT_ID="your-firebase-project-id" ./deploy.sh --dry-run` succeeds cleanly
+- [ ] No API keys, `.env.local` values, or runtime cache files appear in `git status` or `git diff`
+- [ ] Any new data sources or photography include proper attribution in `README.md` and remain compatible with `CC BY-NC-SA 4.0` (`LICENSE.md`)

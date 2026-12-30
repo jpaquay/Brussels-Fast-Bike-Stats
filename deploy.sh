@@ -89,10 +89,26 @@ run_cmd npm run lint
 run_cmd npm run build
 
 # 2. Firebase Multisite Target Enforcement (explicit --project, no global mutation)
+# Preserve the sanitized .firebaserc template across deploys (including on failure).
+FIREBASERC_PATH="$(pwd)/.firebaserc"
+FIREBASERC_BACKUP=""
+cleanup_firebaserc() {
+  if [[ -n "${FIREBASERC_BACKUP}" && -f "${FIREBASERC_BACKUP}" ]]; then
+    cp "${FIREBASERC_BACKUP}" "${FIREBASERC_PATH}"
+    rm -f "${FIREBASERC_BACKUP}"
+    FIREBASERC_BACKUP=""
+  fi
+}
+trap cleanup_firebaserc EXIT
+
 echo "--> 2. Configuring Firebase Hosting multisite target (hosting:${SITE_ID})..."
 if [[ "${DRY_RUN}" == "true" ]]; then
   run_cmd firebase target:clear hosting "${SITE_ID}" --project "${PROJECT_ID}"
 else
+  if [[ -f "${FIREBASERC_PATH}" ]]; then
+    FIREBASERC_BACKUP="$(mktemp)"
+    cp "${FIREBASERC_PATH}" "${FIREBASERC_BACKUP}"
+  fi
   firebase target:clear hosting "${SITE_ID}" --project "${PROJECT_ID}" || true
 fi
 run_cmd firebase target:apply hosting "${SITE_ID}" "${HOSTING_RESOURCE}" --project "${PROJECT_ID}"

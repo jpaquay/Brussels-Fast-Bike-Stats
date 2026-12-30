@@ -1,6 +1,6 @@
 # Architecture, Security, FinOps & Reliability Review — Brussels Fast Bike Stats (`fb.netdev.be`)
 
-> **Review Date:** December 29, 2026 (Updated post Wave 5 & Track 4 PRs #11–#15 Security, Accessibility, OpenAPI Parity & Resilience Hardening; reviewed by Jerome CG Paquay (@jpaquay))
+> **Review Date:** December 30, 2026 (Updated post Wave 6 hardening PRs #16–#48 & release hygiene fixes; reviewed by Jerome CG Paquay (@jpaquay))
 > **Target Portal:** `https://fb.netdev.be` (Firebase Hosting site `bbbc` / `bigbbc` → Cloud Run service `bbbc-backend` in `europe-west1`)
 > **Repository:** `https://github.com/jpaquay/Brussels-Fast-Bike-Stats` (formerly `jpaquay/fb.netdev.be`)
 > **License:** Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (`CC BY-NC-SA 4.0`)
@@ -125,4 +125,31 @@ Subsequent to Wave 5, direct Live Voice WS routing (`5bbeabd`: `/api/voice-confi
    - **`src/hooks/useFocusTrap.ts`** (`tests/modalsAndFocusTrap.test.ts`): Tracks stacked nested modals (`activeTrapStack`, `getActiveFocusTrapDepth()`), excludes `[inert]` / `[aria-hidden="true"]` descendants, guards `event.defaultPrevented` and IME `event.isComposing`, wraps focus calls in `safeFocus()`, and cancels pending focus-restore `requestAnimationFrame` callbacks (`restoreRafRef`).
    - **`src/hooks/useLiveVoice.ts`** (`tests/useLiveVoice.test.ts`): Avoids permanently caching transient `/api/voice-config` failures, guards `window` access, clamps `NaN`/`Infinity` PCM samples to `0` in `float32ToPcm16()`/`pcmToBase64()`, catches malformed payloads in `base64ToPcmFloat32()`, and sanitizes non-finite inputs in `computeNextPlayTime()`.
    - **`src/components/ShareSnapshotModal.tsx` & `src/components/StationDuelModal.tsx`** (`tests/modalsAndFocusTrap.test.ts`): Adds finite-number guards (`safeFinite`, safe `50%` split when combined daily volume is `0`), copy-feedback timer cleanup on close/unmount, deferred `URL.revokeObjectURL` (`1000ms` in `finally`), `controller.signal.aborted` race guards on async fetches, and corrupt-payload resilience in `extractDailyMap()`, `buildFallbackSeries()`, and chart tooltips.
-6. **Current Offline Verification Baseline**: `npm test` executes **`108/108` passing tests across `23` suites** (`$0` external API cost), alongside `npm run lint`, `npm run test:eval`, and `npm run build` (matching `.github/workflows/ci.yml`).
+6. **PR #15 Offline Verification Milestone**: At the PR #15 milestone, `npm test` executed `108/108` passing tests across `23` suites (`$0` external API cost), matching `.github/workflows/ci.yml`. See Section 7 for the current PR #48 baseline (`624/624` across `155` suites / `50` test files).
+
+---
+
+## 7. Wave 6 Resilience, Accessibility, Performance & Edge-Case Hardening (PRs #16–#48, `2026-12-29–30`)
+
+Building on PRs #11–#15, PRs #16–#48 systematically hardened every layer of the frontend, service worker, and BFF with deterministic unit/integration coverage:
+
+1. **New Resilience Primitives**:
+   - `src/components/ErrorBoundary.tsx` — graceful runtime error fallback isolating UI crashes.
+   - `src/services/fetchWithRetry.ts` — bounded retry, `AbortController` timeout/cancellation isolation, body cleanup after transient `503` responses, and `maxDelayMs` capping.
+   - `src/services/chartAxis.ts` — finite axis tick bounds handling empty, single-point, and extreme datasets safely.
+   - `src/hooks/useKeyboardShortcuts.ts` — guarded global keyboard shortcuts respecting input focus and layered modals.
+2. **Server Headers, SW `v4`, Manifest & Edge Security**:
+   - **`server.ts`** (PR #47): Moved security header middleware **ahead of `express.json()`** so `400`/`405`/`413`/`415` error payloads (including unsupported charset/encoding and aborted requests) always emit full security headers; tightened Fastly IPv6 CIDR matching; added `parsePositiveIntEnv()`, `toSafeNonNegativeCount()`, and explicit `X-Data-Source`/`Cache-Control`/`Retry-After` response headers.
+   - **`public/sw.js` (`v4`) & `firebase.json`**: Added offline/eviction recovery, expired-entry pruning, `no-store`/`private`/`Set-Cookie`/`Vary: *` cache bypasses, and explicit `/manifest.webmanifest` headers (`Content-Type: application/manifest+json; charset=utf-8`, `public, max-age=3600, s-maxage=86400`).
+3. **Data Integrity, Concurrency & Prototype-Pollution Safety**:
+   - **Single-flight coalescing & ETag/SWR recovery** across API and history storage (`tests/cacheEtagDataHardening.test.ts`).
+   - **`src/services/historyStorage.ts`** (PRs #41, #48): Added monotonic `atomicWriteSeq` and `fs.mkdirSync(..., { recursive: true })` inside `writeFileAtomic()`, overflow-safe `addSafeNonNeg()` / `normalizeRoundedCount()`, `MAX_SNAPSHOT_DAY_COUNT` (`10_000_000`) bounds, prototype-pollution key stripping (`__proto__`, `constructor`, `prototype`), and deep inner-element validation for `aggregated-stats-v2.json`.
+   - **`src/services/corridorIntelligence.ts`** (PRs #42, #48): Overflow-safe `addSafeCount()`, own-property `CORRIDOR_MAP` lookups, `Symbol`/null-prototype-safe CSV escaping, and `ecoImpact` validation.
+   - **`src/services/weatherEngine.ts`** (PRs #40, #47): Sparse hourly index alignment and bounded rideability/forecast parsing.
+4. **Accessibility (WCAG 2.2 AA), i18n & Audio/Chat Polish**:
+   - Focus-trap guards (`:disabled`, `Ctrl/Alt/Meta+Tab`, nested out-of-order unmount, `rAF` restore cancellation), ARIA live-region announcements, safe external link checks, FR/NL/EN fuzzy search & i18n prototype safety, and `useLiveVoice` / `pcm-capture-worklet.js` cleanup, close idempotency, and PCM sample clamping.
+5. **Release & Repository Hygiene (`2026-12-30`)**:
+   - Excluded runtime `data/history/aggregated-stats-v2.json` and `data/history/*.tmp*` in both `.gitignore` and `.dockerignore` (guarded by `tests/evalFlywheel.test.ts`).
+   - Added an `EXIT` trap (`cleanup_firebaserc`) in `deploy.sh` to automatically restore the sanitized `.firebaserc` template after `firebase target:apply`.
+   - Aligned `package.json` `"license"` to `"CC-BY-NC-SA-4.0"` matching `LICENSE.md`.
+6. **Current Offline Verification Baseline (`2026-12-30`)**: `npm test` executes **`624/624` passing tests across `155` suites (`50` test files)** alongside `npm run test:eval` (`8/8` passing), `npm run lint` (`0` errors), `npm run build`, and `npm audit` (`0` vulnerabilities) at `$0` external API cost.

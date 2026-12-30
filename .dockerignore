@@ -5,6 +5,8 @@ coverage
 .firebase
 .agents
 data/snapshots
+data/history/aggregated-stats-v2.json
+data/history/*.tmp*
 .env*
 !.env.example
 .git

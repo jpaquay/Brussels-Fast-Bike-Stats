@@ -245,4 +245,14 @@ test('deploy.sh enforces explicit --project, Artifact Registry, multisite target
   assert.match(script, /-docker\.pkg\.dev\/\$\{PROJECT_ID\}\/\$\{AR_REPO\}\/\$\{SERVICE_NAME\}/, 'deploy.sh must target regional Artifact Registry');
   assert.match(script, /hosting:\$\{SITE_ID\}/, 'deploy.sh must enforce Firebase multisite target hosting:${SITE_ID}');
   assert.match(script, /--dry-run/, 'deploy.sh must support --dry-run');
+  assert.match(script, /trap\s+cleanup_firebaserc\s+EXIT/, 'deploy.sh must register an EXIT trap to restore .firebaserc');
+});
+
+test('.gitignore and .dockerignore exclude runtime aggregated-stats cache and temp files', () => {
+  const gitignore = fs.readFileSync(path.join(ROOT_DIR, '.gitignore'), 'utf8');
+  const dockerignore = fs.readFileSync(path.join(ROOT_DIR, '.dockerignore'), 'utf8');
+  assert.match(gitignore, /^data\/history\/aggregated-stats-v2\.json$/m, '.gitignore must exclude data/history/aggregated-stats-v2.json');
+  assert.match(gitignore, /^data\/history\/\*\.tmp\*$/m, '.gitignore must exclude data/history/*.tmp*');
+  assert.match(dockerignore, /^data\/history\/aggregated-stats-v2\.json$/m, '.dockerignore must exclude data/history/aggregated-stats-v2.json');
+  assert.match(dockerignore, /^data\/history\/\*\.tmp\*$/m, '.dockerignore must exclude data/history/*.tmp*');
 });
