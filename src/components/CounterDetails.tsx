@@ -9,7 +9,8 @@ import {
   Clock,
   ExternalLink,
   Download,
-  Swords
+  Swords,
+  RefreshCw
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -118,6 +119,8 @@ export function CounterDetails({
   const [dailyData, setDailyData] = useState<DailyHistoryRow[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [historyError, setHistoryError] = useState<boolean>(false);
+  const [retrySeq, setRetrySeq] = useState<number>(0);
+  const [statusAnnouncement, setStatusAnnouncement] = useState<string>('');
   const [showDuelModal, setShowDuelModal] = useState<boolean>(false);
   const [records, setRecords] = useState<{
     bestDay: { date: string | null; count: number };
@@ -304,7 +307,7 @@ export function CounterDetails({
 
     fetchHistoryData();
     return () => controller.abort();
-  }, [safeCounterId, startDate, endDate, station.peakDayBikes]);
+  }, [safeCounterId, startDate, endDate, station.peakDayBikes, retrySeq]);
 
   const bestMonthDisplay = useMemo(() => {
     if (!records.bestMonth.monthKey || !/^\d{4}-\d{2}$/.test(records.bestMonth.monthKey)) {
@@ -346,10 +349,16 @@ export function CounterDetails({
     start.setDate(start.getDate() - days);
     setStartDate(formatDateStr(start));
     setEndDate(formatDateStr(end));
+    setStatusAnnouncement(`${t('counterBackfillTitle')}: ${presetLabel(preset)}`);
     trackEvent('station_history_range', {
       station_id: station.id,
       date_range: preset
     });
+  };
+
+  const handleRetryHistory = () => {
+    setStatusAnnouncement(`${t('counterBackfillTitle')}: ${t('counterLoadingHistory')}`);
+    setRetrySeq((seq) => seq + 1);
   };
 
   const handleDownloadCsv = () => {
@@ -727,9 +736,11 @@ export function CounterDetails({
                     {(['7d', '30d', '90d'] as const).map((preset, idx, arr) => (
                       <button
                         key={preset}
+                        id={`counter-preset-tab-${preset}`}
                         type="button"
                         role="tab"
                         aria-selected={activePreset === preset}
+                        aria-controls="counter-history-panel"
                         tabIndex={activePreset === preset ? 0 : -1}
                         onKeyDown={(e) => {
                           if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -778,12 +789,29 @@ export function CounterDetails({
               </div>
             </div>
 
+            <div
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="counter-details-live-region"
+              className="sr-only"
+            >
+              {statusAnnouncement}
+            </div>
+
             {/* Daily Breakdown Chart */}
             <div
               className="flex-1 min-h-[260px] mb-6"
               role="region"
               aria-label={`${t('counterBackfillTitle')} — ${station.id}`}
             >
+              <div
+                id="counter-history-panel"
+                role="tabpanel"
+                aria-labelledby={`counter-preset-tab-${activePreset}`}
+                aria-busy={isLoading}
+                className="h-full"
+              >
               {isLoading ? (
                 <div
                   role="status"
@@ -796,9 +824,17 @@ export function CounterDetails({
                 <div
                   role="alert"
                   aria-live="assertive"
-                  className="h-64 flex items-center justify-center text-rose-700 dark:text-rose-300 text-xs rounded-2xl border border-dashed border-rose-500/40 bg-rose-500/5 px-4 text-center"
+                  className="h-64 flex flex-col items-center justify-center gap-3 text-rose-700 dark:text-rose-300 text-xs rounded-2xl border border-dashed border-rose-500/40 bg-rose-500/5 px-4 text-center"
                 >
-                  {t('ecoUnavailable')}
+                  <span>{t('ecoUnavailable')}</span>
+                  <button
+                    type="button"
+                    onClick={handleRetryHistory}
+                    className="px-3 py-1.5 min-h-[32px] rounded-xl text-xs font-bold bg-rose-700 hover:bg-rose-800 text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    {t('errorBoundaryRetry')}
+                  </button>
                 </div>
               ) : dailyData.length === 0 ? (
                 <div
@@ -852,6 +888,7 @@ export function CounterDetails({
                   </table>
                 </>
               )}
+              </div>
             </div>
           </motion.div>
         </motion.div>
