@@ -183,6 +183,7 @@ function createDocsHarness(initialLang: SupportedLang = DEFAULT_LANG) {
     }
   ).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
 
+  const states: unknown[] = [];
   const refs: Array<{ current: unknown }> = [];
   const effects: EffectRecord[] = [];
   let cursor = 0;
@@ -199,6 +200,19 @@ function createDocsHarness(initialLang: SupportedLang = DEFAULT_LANG) {
 
     internals.H = {
       useContext: () => ctxValue,
+      useState: <T,>(initial: T | (() => T)) => {
+        const idx = cursor++;
+        if (!(idx in states)) {
+          states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial;
+        }
+        const setState = (next: T | ((prev: T) => T)) => {
+          states[idx] =
+            typeof next === 'function'
+              ? (next as (prev: T) => T)(states[idx] as T)
+              : next;
+        };
+        return [states[idx] as T, setState] as const;
+      },
       useRef: <T,>(initial: T) => {
         const idx = cursor++;
         if (!(idx in refs)) {

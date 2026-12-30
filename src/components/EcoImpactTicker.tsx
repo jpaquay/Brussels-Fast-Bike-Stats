@@ -11,25 +11,44 @@ const SURGE_STATUS_RANK: Readonly<Record<SurgeStatus, number>> = {
   quiet: 0,
 };
 
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\(\s*[\d.\s,%/-]+\)|[a-zA-Z]{3,24})$/;
+
+function toNonNegativeFinite(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
+  return value === 0 ? 0 : value;
+}
+
+function toFiniteOrZero(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return value === 0 ? 0 : value;
+}
+
+export function toSafeCssColor(raw: unknown, fallback = '#10b981'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed || !SAFE_CSS_COLOR_RE.test(trimmed)) return fallback;
+  return trimmed;
+}
+
 /**
  * Prioritize surging & elevated corridors first, then highest daily volume,
  * without mutating the source array.
  */
 export function rankHighlightedCorridors(
-  corridors: readonly CorridorRollup[],
+  corridors: readonly CorridorRollup[] | null | undefined,
   limit = 6,
 ): CorridorRollup[] {
   const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 6;
-  if (safeLimit === 0 || corridors.length === 0) return [];
-  return [...corridors]
+  if (!Array.isArray(corridors) || safeLimit === 0 || corridors.length === 0) return [];
+  return corridors
+    .filter((c): c is CorridorRollup => Boolean(c && typeof c === 'object' && typeof c.corridor === 'string'))
     .sort((a, b) => {
       const diff = (SURGE_STATUS_RANK[b.status] ?? 0) - (SURGE_STATUS_RANK[a.status] ?? 0);
       if (diff !== 0) return diff;
-      const volDiff =
-        (Number.isFinite(b.totalDayCount) ? b.totalDayCount : 0) -
-        (Number.isFinite(a.totalDayCount) ? a.totalDayCount : 0);
+      const volDiff = toNonNegativeFinite(b.totalDayCount) - toNonNegativeFinite(a.totalDayCount);
       if (volDiff !== 0) return volDiff;
-      return a.corridor.localeCompare(b.corridor);
+      return String(a.corridor ?? '').localeCompare(String(b.corridor ?? ''));
     })
     .slice(0, safeLimit);
 }
@@ -69,7 +88,9 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
   onOpenShare,
 }) => {
   const { t, formatNumber, localizeCorridor, localizeMomentum } = useI18n();
-  const { ecoImpact, networkTotals, corridors } = report;
+  const ecoImpact = report?.ecoImpact;
+  const networkTotals = report?.networkTotals;
+  const corridors = Array.isArray(report?.corridors) ? report.corridors : [];
 
   // Prioritize surging & elevated corridors first, then highest daily volume (memoized before early return)
   const highlightedCorridors = useMemo(() => rankHighlightedCorridors(corridors, 6), [corridors]);
@@ -78,6 +99,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
     return (
       <section
         aria-label={t('ecoTitle')}
+        aria-busy={isLoading ? true : undefined}
         className={`rounded-3xl border p-4 sm:p-5 transition-colors flex flex-col justify-between gap-4 min-h-[336px] ${
           isDark
             ? 'bg-gradient-to-r from-emerald-950/35 via-slate-900/70 to-teal-950/35 border-emerald-500/25 text-white'
@@ -93,7 +115,11 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider">
                 {t('ecoTitle')}
               </h2>
-              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              <p
+                role="status"
+                aria-live="polite"
+                className="text-[11px] text-slate-600 dark:text-slate-300"
+              >
                 {isLoading ? t('ecoLoading') : t('ecoUnavailable')}
               </p>
             </div>
@@ -121,14 +147,28 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
     );
   }
 
+  const safeActiveStations = Math.round(toNonNegativeFinite(networkTotals?.activeStations));
+  const safeTotalStations = Math.round(toNonNegativeFinite(networkTotals?.totalStations));
+  const safeEstimatedKm = toNonNegativeFinite(ecoImpact?.estimatedKmCycled);
+  const safeCo2Kg = toNonNegativeFinite(ecoImpact?.co2AvoidedKg);
+  const rawCo2Tonnes = ecoImpact?.co2AvoidedTonnes;
+  const safeCo2Tonnes =
+    typeof rawCo2Tonnes === 'number' && Number.isFinite(rawCo2Tonnes) && rawCo2Tonnes >= 0
+      ? rawCo2Tonnes
+      : safeCo2Kg / 1000;
+  const safeCarCommutes = Math.round(toNonNegativeFinite(ecoImpact?.carCommutesAvoided));
+  const safeObservedAt =
+    typeof observedAt === 'string' && observedAt.trim().length > 0 ? observedAt.trim() : '—';
+
   const co2Display =
-    ecoImpact.co2AvoidedKg >= 1000
-      ? `${formatNumber(ecoImpact.co2AvoidedTonnes, { maximumFractionDigits: 2 })} t`
-      : `${formatNumber(Math.round(ecoImpact.co2AvoidedKg))} kg`;
+    safeCo2Kg >= 1000
+      ? `${formatNumber(safeCo2Tonnes, { maximumFractionDigits: 2 })} t`
+      : `${formatNumber(Math.round(safeCo2Kg))} kg`;
 
   return (
     <section
       aria-label={t('ecoTitle')}
+      aria-busy={isLoading ? true : undefined}
       className={`rounded-3xl border p-4 sm:p-5 transition-colors flex flex-col justify-between gap-4 min-h-[336px] ${
         isDark
           ? 'bg-gradient-to-r from-emerald-950/35 via-slate-900/70 to-teal-950/35 border-emerald-500/25 text-white'
@@ -147,21 +187,21 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
             </h2>
             <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
               {t('ecoSubtitle', {
-                active: networkTotals.activeStations,
-                total: networkTotals.totalStations,
+                active: safeActiveStations,
+                total: safeTotalStations,
               })}
             </p>
           </div>
         </div>
 
-        {onOpenShare && (
+        {typeof onOpenShare === 'function' && (
           <button
             type="button"
             onClick={() => {
               trackEvent('cta_click', { cta_id: 'eco_share_card', tab_name: 'dashboard' });
               onOpenShare();
             }}
-            className="px-3 py-1.5 min-h-[32px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            className="px-3 py-1.5 min-h-[32px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
           >
             <Share2 size={13} aria-hidden="true" /> {t('shareCardCta')}
           </button>
@@ -183,7 +223,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               {t('kmCycledLabel')}
             </p>
             <p className="text-xl sm:text-2xl font-black tracking-tight tabular-nums">
-              {formatNumber(Math.round(ecoImpact.estimatedKmCycled))}{' '}
+              {formatNumber(Math.round(safeEstimatedKm))}{' '}
               <span className="text-xs font-bold text-slate-600 dark:text-slate-300">km</span>
             </p>
           </div>
@@ -220,7 +260,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               {t('carTripsDisplacedLabel')}
             </p>
             <p className="text-xl sm:text-2xl font-black tracking-tight tabular-nums">
-              {formatNumber(ecoImpact.carCommutesAvoided)}
+              {formatNumber(safeCarCommutes)}
             </p>
           </div>
         </div>
@@ -233,25 +273,30 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
         </p>
         <div className="flex items-center gap-2 flex-wrap">
           {highlightedCorridors.length === 0 ? (
-            <p role="status" className="text-xs text-slate-600 dark:text-slate-300">
+            <p role="status" aria-live="polite" className="text-xs text-slate-600 dark:text-slate-300">
               {t('ecoUnavailable')}
             </p>
           ) : (
             highlightedCorridors.map((corridor) => {
-              const safeDelta = Number.isFinite(corridor.deltaPct) ? corridor.deltaPct : 0;
-              const safeDayCount = Number.isFinite(corridor.totalDayCount) ? corridor.totalDayCount : 0;
+              const safeDelta = toFiniteOrZero(corridor.deltaPct);
+              const safeDayCount = toNonNegativeFinite(corridor.totalDayCount);
               const sign = safeDelta > 0 ? '+' : '';
               const isSurge = corridor.status === 'surge' || corridor.status === 'elevated';
-              const topId = corridor.topStation?.stationId;
-              const canSelect = Boolean(topId && onSelectStation);
+              const topId =
+                typeof corridor.topStation?.stationId === 'string' &&
+                corridor.topStation.stationId.trim().length > 0
+                  ? corridor.topStation.stationId.trim()
+                  : undefined;
+              const canSelect = Boolean(topId && typeof onSelectStation === 'function');
               const corridorName = localizeCorridor(corridor.corridor);
+              const dotColor = toSafeCssColor(corridor.color);
               return (
                 <button
                   key={corridor.corridor}
                   type="button"
                   disabled={!canSelect}
-                  onClick={() => topId && onSelectStation?.(topId)}
-                  className={`px-2.5 py-1.5 min-h-[32px] rounded-xl border text-xs font-semibold flex items-center gap-2 transition-all ${
+                  onClick={() => topId && typeof onSelectStation === 'function' && onSelectStation(topId)}
+                  className={`px-2.5 py-1.5 min-h-[32px] rounded-xl border text-xs font-semibold flex items-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400 ${
                     canSelect ? 'cursor-pointer' : 'cursor-default opacity-90'
                   } ${
                     isDark
@@ -263,7 +308,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
                   <span
                     aria-hidden="true"
                     className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: corridor.color }}
+                    style={{ backgroundColor: dotColor }}
                   />
                   <span className="font-bold">{corridorName}</span>
                   <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
@@ -297,7 +342,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
                   : dataSource === 'fallback'
                     ? t('sourceFallback')
                     : t('sourceLive'),
-            time: observedAt || '—',
+            time: safeObservedAt,
           })}
         </span>
         <span>{t('ecoMethodologyNote')}</span>
