@@ -112,7 +112,7 @@ export async function fetchWithRetry(
 
   const maxRetries = Math.floor(clampFinite(safeOptions.retries, 1, 0, MAX_RETRIES));
   const maxDelayMs = clampFinite(safeOptions.maxDelayMs, MAX_RETRY_DELAY_MS, 0, MAX_RETRY_DELAY_MS);
-  const baseDelayMs = clampFinite(safeOptions.retryDelayMs, 250, 0, maxDelayMs);
+  const baseDelayMs = Math.min(maxDelayMs, clampFinite(safeOptions.retryDelayMs, 250, 0, maxDelayMs));
   const timeoutMs =
     typeof safeOptions.timeoutMs === 'number' && Number.isFinite(safeOptions.timeoutMs) && safeOptions.timeoutMs > 0
       ? Math.min(MAX_TIMEOUT_MS, safeOptions.timeoutMs)
