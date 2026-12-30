@@ -52,11 +52,37 @@ async function trimApiCache(cache) {
 
 function isFreshEnough(response) {
   const cachedAtHeader = response.headers.get('x-sw-cached-at');
-  if (!cachedAtHeader) return true;
+  if (!cachedAtHeader || !cachedAtHeader.trim()) return false;
   const cachedAt = Number(cachedAtHeader);
   if (!Number.isFinite(cachedAt) || cachedAt <= 0) return false;
   const age = Date.now() - cachedAt;
   return age >= -60_000 && age <= API_CACHE_MAX_AGE_MS;
+}
+
+function isCacheableBasicResponse(response) {
+  return Boolean(
+    response &&
+      response.ok &&
+      response.type === 'basic' &&
+      response.status !== 204 &&
+      response.status !== 205 &&
+      response.status !== 206,
+  );
+}
+
+async function pruneExpiredApiEntries(cache) {
+  if (!cache) return;
+  try {
+    const keys = await cache.keys();
+    for (const key of keys) {
+      const cached = await cache.match(key);
+      if (cached && !isFreshEnough(cached)) {
+        await cache.delete(key).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore cache sweep failures during activation
+  }
 }
 
 function offlineResponse(message, isJson) {
@@ -96,13 +122,18 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
+      .catch(() => [])
+      .then(async (keys) => {
+        await Promise.all(
           keys
             .filter((key) => !CACHE_ALLOWLIST.includes(key))
-            .map((key) => caches.delete(key)),
-        ),
-      )
+            .map((key) => caches.delete(key).catch(() => false)),
+        );
+        if (keys.includes(API_CACHE)) {
+          const apiCache = await openCacheSafe(API_CACHE);
+          await pruneExpiredApiEntries(apiCache);
+        }
+      })
       .then(() => self.clients.claim()),
   );
 });
@@ -111,9 +142,11 @@ async function matchApiFallback(cache, request) {
   if (!cache) return null;
   try {
     const cached = await cache.match(request);
-    if (cached && isFreshEnough(cached)) {
+    if (!cached) return null;
+    if (isFreshEnough(cached)) {
       return cached;
     }
+    await cache.delete(request).catch(() => {});
   } catch {
     // Ignore cache read failures and fall through to 503
   }
@@ -125,9 +158,10 @@ async function networkFirstApi(request) {
   try {
     const response = await fetch(request);
     const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
-    const isCacheableStatus =
-      response && response.ok && response.status !== 204 && response.status !== 205;
-    if (cache && isCacheableStatus && response.type === 'basic' && !cacheControl.includes('no-store')) {
+    const hasNoStore = cacheControl.includes('no-store');
+    if (cache && hasNoStore) {
+      await cache.delete(request).catch(() => {});
+    } else if (cache && isCacheableBasicResponse(response)) {
       try {
         const headers = new Headers(response.headers);
         headers.set('x-sw-cached-at', String(Date.now()));
@@ -193,7 +227,8 @@ async function cacheFirstImmutable(request) {
   }
   try {
     const response = await fetch(request);
-    if (cache && response && response.ok && response.type === 'basic') {
+    const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+    if (cache && isCacheableBasicResponse(response) && !cacheControl.includes('no-store')) {
       await cache.put(request, response.clone()).catch(() => {});
     }
     return response;
@@ -214,7 +249,10 @@ async function staleWhileRevalidateStatic(request, event) {
   }
   const networkPromise = fetch(request)
     .then(async (response) => {
-      if (cache && response && response.ok && response.type === 'basic') {
+      const cacheControl = (response.headers.get('Cache-Control') || '').toLowerCase();
+      if (cache && cacheControl.includes('no-store')) {
+        await cache.delete(request).catch(() => {});
+      } else if (cache && isCacheableBasicResponse(response)) {
         await cache.put(request, response.clone()).catch(() => {});
       }
       return response;

@@ -653,10 +653,13 @@ function normalizeLang(raw: unknown): "en" | "fr" | "nl" {
  * escaping leading `=`, `+`, `-`, `@`, `\t`, `\r`, `\n` (including after leading ASCII/Unicode/zero-width whitespace or BOM).
  */
 export function sanitizeCsvCell(value: unknown): string {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return "";
+  }
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\t\r\n]|[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@])/.test(str)) {
+  if (/^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -1349,18 +1352,24 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   const header = ["feature_id", "corridor", "road_name", "day_cnt", "hour_cnt", "year_cnt", "cnt_time", "source"];
   const rows: string[] = [header.join(",")];
 
+  const toSafeExportCount = (value: unknown): number => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  };
+
   const sortedIds = Object.keys(effectiveData).sort();
   for (const featureID of sortedIds) {
-    const entry = effectiveData[featureID] || {};
+    const rawEntry = effectiveData[featureID];
+    const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
     const corridor = COUNTER_TO_CORRIDOR.get(featureID)?.name || "Brussels Region";
     const roadName = entry.road_name || deviceRoadNames.get(featureID) || corridor;
     const row = [
       sanitizeCsvCell(featureID),
       sanitizeCsvCell(corridor),
       sanitizeCsvCell(roadName),
-      sanitizeCsvCell(Math.max(0, Number(entry.day_cnt) || 0)),
-      sanitizeCsvCell(Math.max(0, Number(entry.hour_cnt) || 0)),
-      sanitizeCsvCell(Math.max(0, Number(entry.year_cnt) || 0)),
+      sanitizeCsvCell(toSafeExportCount(entry.day_cnt)),
+      sanitizeCsvCell(toSafeExportCount(entry.hour_cnt)),
+      sanitizeCsvCell(toSafeExportCount(entry.year_cnt)),
       sanitizeCsvCell(typeof entry.cnt_time === "string" ? entry.cnt_time : ""),
       sanitizeCsvCell(source),
     ];
