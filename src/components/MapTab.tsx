@@ -28,6 +28,7 @@ import {
   resolveLiveReading
 } from './StationDuelModal';
 import { useI18n } from '../i18n/useI18n';
+import { COMMUNE_NAMES, CORRIDOR_NAMES, SUPPORTED_LANGS } from '../i18n/translations';
 import { trackEvent } from '../services/analytics';
 import type {
   CorridorId,
@@ -152,13 +153,131 @@ export function computeMarkerIntensity(
 }
 
 /**
- * Filter canonical Brussels stations by corridor, commune, and instant search query.
+ * Normalize station search text across FR/NL/EN by stripping zero-width chars,
+ * diacritics, and punctuation while expanding common Latin ligatures.
+ */
+export function normalizeSearchText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/œ/g, 'oe')
+    .replace(/æ/g, 'ae')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Bounded Damerau-Levenshtein check (optimal string alignment) returning true
+ * when edit distance between `a` and `b` is at most `maxDist`.
+ */
+function isWithinEditDistance(a: string, b: string, maxDist: number): boolean {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return false;
+  if (a === b) return true;
+
+  let prevPrev = new Array<number>(lenB + 1).fill(0);
+  let prev = Array.from({ length: lenB + 1 }, (_, j) => j);
+  let curr = new Array<number>(lenB + 1).fill(0);
+
+  for (let i = 1; i <= lenA; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= lenB; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      let val = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+      if (
+        i > 1 &&
+        j > 1 &&
+        a.charCodeAt(i - 1) === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === b.charCodeAt(j - 1)
+      ) {
+        val = Math.min(val, prevPrev[j - 2] + 1);
+      }
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return false;
+    const tmp = prevPrev;
+    prevPrev = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  return prev[lenB] <= maxDist;
+}
+
+function buildStationSearchIndex(station: StationMetadata): {
+  text: string;
+  tokens: string[];
+} {
+  const parts: string[] = [
+    station.id,
+    station.shortLabel,
+    station.street,
+    station.caption,
+    station.commune,
+    station.district,
+    station.postalCode,
+    CORRIDOR_MAP[station.corridor]?.name ?? ''
+  ];
+
+  // Include localized corridor & commune labels in EN, FR, and NL regardless of active UI lang
+  for (const lang of SUPPORTED_LANGS) {
+    const localizedCorridor = CORRIDOR_NAMES[lang]?.[station.corridor];
+    if (localizedCorridor) parts.push(localizedCorridor);
+    const localizedCommune = COMMUNE_NAMES[lang]?.[station.commune];
+    if (localizedCommune) parts.push(localizedCommune);
+  }
+
+  // Also index apostrophe-collapsed forms so "lexposition" matches "l'Exposition"
+  for (const field of [station.shortLabel, station.street, station.caption]) {
+    if (/['’ʼ]/.test(field)) {
+      parts.push(field.replace(/['’ʼ]/g, ''));
+    }
+  }
+
+  const text = normalizeSearchText(parts.join(' '));
+  const tokens = Array.from(new Set(text.split(' ').filter(Boolean)));
+  return { text, tokens };
+}
+
+function queryTokenMatchesStation(
+  token: string,
+  index: { text: string; tokens: string[] }
+): boolean {
+  if (index.text.includes(token)) return true;
+
+  // Never fuzzy-match short fragments or numeric/ID tokens (e.g. "CB1199", "1099")
+  if (token.length < 4 || /\d/.test(token)) return false;
+
+  const maxDist = token.length >= 7 ? 2 : 1;
+  return index.tokens.some(
+    (candidate) =>
+      candidate.length >= 3 &&
+      !/\d/.test(candidate) &&
+      isWithinEditDistance(token, candidate, maxDist)
+  );
+}
+
+/**
+ * Filter canonical Brussels stations by corridor, commune, and accent-insensitive,
+ * multilingual (FR/NL/EN), typo-tolerant instant search query.
  */
 export function filterStations(
   stations: readonly StationMetadata[],
   criteria: StationFilterCriteria
 ): StationMetadata[] {
-  const normalizedQuery = criteria.query.trim().toLowerCase();
+  const normalizedQuery = normalizeSearchText(criteria?.query);
+  const queryTokens = normalizedQuery.length > 0 ? normalizedQuery.split(' ').filter(Boolean) : [];
 
   return stations.filter((station) => {
     if (criteria.corridor !== 'all' && station.corridor !== criteria.corridor) {
@@ -167,21 +286,9 @@ export function filterStations(
     if (criteria.commune !== 'all' && station.commune !== criteria.commune) {
       return false;
     }
-    if (normalizedQuery.length > 0) {
-      const corridorName = CORRIDOR_MAP[station.corridor]?.name ?? '';
-      const haystack = [
-        station.id,
-        station.shortLabel,
-        station.street,
-        station.caption,
-        station.commune,
-        station.district,
-        station.postalCode,
-        corridorName
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(normalizedQuery)) {
+    if (queryTokens.length > 0) {
+      const index = buildStationSearchIndex(station);
+      if (!queryTokens.every((token) => queryTokenMatchesStation(token, index))) {
         return false;
       }
     }

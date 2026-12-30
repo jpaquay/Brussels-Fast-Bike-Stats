@@ -42,7 +42,8 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
   0.76  // Dec
 ] as const;
 
-const FORMULA_TRIGGER_RE = /^(?:[\t\r\n]|[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@])/;
+const FORMULA_TRIGGER_RE =
+  /^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/;
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
