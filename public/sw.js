@@ -26,9 +26,9 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api-docs(\/|$)/i,
   /^\/api\/(ai|chat|maps-chat|image|stats-analysis|gemini|gracq|assistant)(\/|$)/i,
   /^\/api\/admin(\/|$)/i,
-  /^\/api\/healthz$/i,
-  /^\/api\/export\.csv$/i,
-  /^\/api\/maps-loader\.js$/i,
+  /^\/api\/healthz(\/|$)/i,
+  /^\/api\/export\.csv(\/|$)/i,
+  /^\/api\/maps-loader\.js(\/|$)/i,
   /^\/nd-analytics\.js$/i,
   /^\/sw\.js$/i,
 ];
@@ -36,9 +36,35 @@ const NEVER_CACHE_PATTERNS = [
 const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
+const NO_CACHE_DIRECTIVE_PATTERN = /\b(?:no-store|private)\b/i;
 
 function isBypassedPath(pathname) {
-  return NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(pathname));
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return true;
+  }
+  return (
+    NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(pathname)) ||
+    NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(decoded))
+  );
+}
+
+function shouldBypassCacheStorage(response) {
+  if (!response || !response.headers) return false;
+  const cacheControl = response.headers.get('Cache-Control') || '';
+  if (NO_CACHE_DIRECTIVE_PATTERN.test(cacheControl)) return true;
+  const setCookie = response.headers.get('Set-Cookie');
+  if (setCookie && setCookie.trim().length > 0) return true;
+  return false;
+}
+
+function hasVaryStar(response) {
+  const vary = response?.headers?.get('Vary') || '';
+  return vary
+    .split(',')
+    .some((token) => token.trim() === '*');
 }
 
 async function trimApiCache(cache) {
@@ -124,9 +150,8 @@ async function openCacheSafe(name) {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(STATIC_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
+    openCacheSafe(STATIC_CACHE)
+      .then((cache) => (cache ? cache.addAll(PRECACHE_ASSETS) : undefined))
       .then(() => self.skipWaiting()),
   );
 });
@@ -174,11 +199,9 @@ async function networkFirstApi(request) {
       const fallback = await matchApiFallback(cache, request);
       return fallback || offlineResponse('Offline and no cached data available.', true);
     }
-    const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
-    const hasNoStore = cacheControl.includes('no-store');
-    if (cache && hasNoStore) {
+    if (cache && shouldBypassCacheStorage(response)) {
       await cache.delete(request).catch(() => {});
-    } else if (cache && isCacheableBasicResponse(response)) {
+    } else if (cache && isCacheableBasicResponse(response) && !hasVaryStar(response)) {
       try {
         const headers = new Headers(response.headers);
         headers.set('x-sw-cached-at', String(Date.now()));
@@ -210,29 +233,60 @@ async function networkFirstApi(request) {
   }
 }
 
+async function matchShellFallback(cache) {
+  if (!cache) return null;
+  let shell = null;
+  try {
+    const shellUrl = new URL('/', self.location.origin).href;
+    shell = await cache.match(shellUrl);
+  } catch {
+    // Fall through to relative root shell key
+  }
+  if (!shell) {
+    try {
+      shell = await cache.match('/');
+    } catch {
+      // Ignore cache read failures
+    }
+  }
+  return shell || null;
+}
+
 async function networkFirstNavigate(request) {
   const cache = await openCacheSafe(STATIC_CACHE);
   try {
-    return await fetch(request);
-  } catch {
-    if (cache) {
-      let shell = null;
-      try {
-        const shellUrl = new URL('/', self.location.origin).href;
-        shell = await cache.match(shellUrl);
-      } catch {
-        // Fall through to relative root shell key
-      }
-      if (!shell) {
-        try {
-          shell = await cache.match('/');
-        } catch {
-          // Ignore cache read failures
-        }
-      }
+    const response = await fetch(request);
+    if (!response) {
+      const shell = await matchShellFallback(cache);
+      return shell || offlineResponse('Offline and no cached app shell available.', false);
+    }
+    if (response.status >= 500) {
+      const shell = await matchShellFallback(cache);
       if (shell) {
         return shell;
       }
+      return response;
+    }
+    const contentType = (response.headers?.get('Content-Type') || '').toLowerCase();
+    if (
+      cache &&
+      isCacheableBasicResponse(response) &&
+      !shouldBypassCacheStorage(response) &&
+      !hasVaryStar(response) &&
+      contentType.includes('text/html')
+    ) {
+      try {
+        const shellUrl = new URL('/', self.location.origin).href;
+        await cache.put(shellUrl, response.clone()).catch(() => {});
+      } catch {
+        // Ignore clone/storage errors; still return live navigation response.
+      }
+    }
+    return response;
+  } catch {
+    const shell = await matchShellFallback(cache);
+    if (shell) {
+      return shell;
     }
     return offlineResponse('Offline and no cached app shell available.', false);
   }
@@ -255,9 +309,17 @@ async function cacheFirstImmutable(request) {
     if (!response) {
       return offlineResponse('Offline and asset not cached.', false);
     }
-    const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
-    if (cache && isCacheableBasicResponse(response) && !cacheControl.includes('no-store')) {
-      await cache.put(request, response.clone()).catch(() => {});
+    if (
+      cache &&
+      isCacheableBasicResponse(response) &&
+      !shouldBypassCacheStorage(response) &&
+      !hasVaryStar(response)
+    ) {
+      try {
+        await cache.put(request, response.clone()).catch(() => {});
+      } catch {
+        // Ignore clone/storage errors; still return live asset response.
+      }
     }
     return response;
   } catch {
@@ -280,11 +342,14 @@ async function staleWhileRevalidateStatic(request, event) {
       if (!response) {
         return cached || offlineResponse('Offline and static asset not cached.', false);
       }
-      const cacheControl = (response.headers?.get('Cache-Control') || '').toLowerCase();
-      if (cache && cacheControl.includes('no-store')) {
+      if (cache && shouldBypassCacheStorage(response)) {
         await cache.delete(request).catch(() => {});
-      } else if (cache && isCacheableBasicResponse(response)) {
-        await cache.put(request, response.clone()).catch(() => {});
+      } else if (cache && isCacheableBasicResponse(response) && !hasVaryStar(response)) {
+        try {
+          await cache.put(request, response.clone()).catch(() => {});
+        } catch {
+          // Ignore clone/storage errors; still return live static response.
+        }
       }
       return response;
     })
@@ -302,6 +367,15 @@ self.addEventListener('fetch', (event) => {
 
   // Never cache POST, PUT, DELETE, or other non-GET methods
   if (request.method !== 'GET') {
+    return;
+  }
+
+  // Let browser handle partial byte-range requests directly
+  if (request.headers?.get('range')) {
+    return;
+  }
+
+  if (typeof request.url !== 'string' || !request.url) {
     return;
   }
 
