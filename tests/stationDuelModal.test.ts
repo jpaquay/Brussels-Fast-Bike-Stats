@@ -1019,6 +1019,7 @@ describe('StationDuelModal unit & accessibility tests', () => {
         async () => {
           const props = makeProps({ isOpen: true, liveData: {} });
           harness.mount(props);
+          await new Promise((r) => setTimeout(r, 300));
           await flushMicrotasks();
 
           assert.ok(requestedUrls.some((u) => u === '/api/bike-data'));

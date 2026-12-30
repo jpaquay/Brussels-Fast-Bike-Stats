@@ -892,13 +892,20 @@ describe('MapTab interactive controls, keyboard nav, and edge states', () => {
         params: { filter_type: 'search', filter_value: 'active' },
       });
 
-      // Clear search button appears and restores all stations
+      // Clear search button appears, restores all stations, and returns focus to search input
+      let searchFocused = 0;
+      const searchInputEl = getSearchInput(tree);
+      const searchRef = searchInputEl.props.ref as { current: unknown } | undefined;
+      if (searchRef && typeof searchRef === 'object') {
+        searchRef.current = { focus: () => { searchFocused += 1; } };
+      }
       const clearBtn = findElements(
         tree,
         (el) => el.type === 'button' && el.props['aria-label'] === translate('en', 'mapClearSearchAria'),
       )[0];
       assert.ok(clearBtn);
       (clearBtn.props.onClick as () => void)();
+      assert.equal(searchFocused, 1);
       tree = harness.render(props);
       assert.equal(findElements(tree, (el) => el.type === Marker).length, STATIONS.length);
       assert.deepEqual(spy.events.at(-1), {
@@ -1098,6 +1105,61 @@ describe('MapTab interactive controls, keyboard nav, and edge states', () => {
     const surgeIcon = capturedDivIcons.find((i) => i.html?.includes('CB1142'));
     assert.ok(surgeIcon?.html?.includes('animate-ping'));
     harness.unmount();
+  });
+
+  it('renders accessible empty-state fallback across EN/FR/NL and restores focus on reset', () => {
+    for (const lang of SUPPORTED_LANGS) {
+      const spy = makeTrackSpy();
+      const harness = createMapTabHarness(lang);
+      const props: MapTabProps = {
+        isDark: lang === 'en',
+        cardBgClass: 'bg-slate-900 border-white/10 text-white',
+        liveData: makeLiveData(),
+      };
+
+      withGlobals({ window: { location: { search: '' }, ndTrack: spy.ndTrack } }, () => {
+        let tree = harness.render(props, lang);
+        const searchInput = findElements(
+          tree,
+          (el) => el.type === 'input' && el.props.type === 'search',
+        )[0];
+        let focusCalls = 0;
+        const searchRef = searchInput.props.ref as { current: unknown } | undefined;
+        if (searchRef && typeof searchRef === 'object') {
+          searchRef.current = { focus: () => { focusCalls += 1; } };
+        }
+
+        // Trigger zero-result search
+        (searchInput.props.onChange as (e: unknown) => void)({ target: { value: 'no-match-zzz' } });
+        tree = harness.render(props, lang);
+
+        // Decorative map overlay is hidden from screen readers so status announcement is not duplicated
+        const overlays = findElements(tree, (el) => el.props['data-testid'] === 'map-empty-overlay');
+        assert.equal(overlays.length, 1);
+        assert.equal(overlays[0].props['aria-hidden'], 'true');
+
+        // Accessible status fallback inside #map-station-list announces empty state and exposes reset action
+        const quickSection = findElements(tree, (el) => el.props.id === 'map-station-list')[0];
+        const statusRegions = findElements(quickSection, (el) => el.props.role === 'status');
+        assert.equal(statusRegions.length, 1);
+        assert.equal(statusRegions[0].props['aria-live'], 'polite');
+        const statusText = extractText(statusRegions[0]);
+        assert.ok(statusText.includes(translate(lang, 'mapEmptyTitle')), `Missing mapEmptyTitle for ${lang}`);
+        assert.ok(statusText.includes(translate(lang, 'mapEmptyDesc')), `Missing mapEmptyDesc for ${lang}`);
+
+        // Reset button inside empty state clears filters and returns keyboard focus to search input
+        const emptyResetBtn = findElements(statusRegions[0], (el) => el.type === 'button')[0];
+        assert.ok(emptyResetBtn);
+        (emptyResetBtn.props.onClick as () => void)();
+        assert.equal(focusCalls, 1);
+
+        tree = harness.render(props, lang);
+        assert.equal(findElements(tree, (el) => el.type === Marker).length, STATIONS.length);
+        assert.equal(findElements(tree, (el) => el.props['data-testid'] === 'map-empty-overlay').length, 0);
+      });
+
+      harness.unmount();
+    }
   });
 });
 

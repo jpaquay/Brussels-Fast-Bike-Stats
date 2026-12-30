@@ -33,6 +33,7 @@ import {
 import { COUNTER_PHOTOS } from '../data/counterPhotos';
 import { getStationById } from '../data/stations';
 import { computeCorridorIntelligence, escapeCsvField } from '../services/corridorIntelligence';
+import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { useI18n } from '../i18n/useI18n';
 import type { TranslationKey } from '../i18n/translations';
 import { trackEvent } from '../services/analytics';
@@ -505,15 +506,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   // Fetch live-reconciled 6-hour SWR stats from backend (/api/aggregated-stats)
   // Guard with schemaVersion === 'v2-verified-2026' so legacy server revisions cannot overwrite verified data
   useEffect(() => {
-    let mounted = true;
-    fetch('/api/aggregated-stats')
+    const controller = new AbortController();
+    fetchWithRetry('/api/aggregated-stats', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
       .then(res => {
         const ct = res.headers.get('content-type') || '';
         return res.ok && ct.includes('application/json') ? res.json() : null;
       })
       .then(data => {
         if (
-          mounted &&
+          !controller.signal.aborted &&
           data &&
           data.schemaVersion === 'v2-verified-2026' &&
           Array.isArray(data.dottedScatterData)
@@ -532,36 +533,39 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           }));
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isAbortError(err)) return;
         // Keep verified calendar-aware local stats
       });
-    return () => { mounted = false; };
+    return () => { controller.abort(); };
   }, []);
 
   // Fetch live station telemetry (/api/bike-data) so Station Isolator displays real-time day/hour/year counts
   useEffect(() => {
-    let mounted = true;
-    fetch('/api/bike-data')
+    const controller = new AbortController();
+    fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
       .then(res => (res.ok ? res.json() : null))
       .then(json => {
-        if (mounted && json?.data && typeof json.data === 'object') {
+        if (!controller.signal.aborted && json?.data && typeof json.data === 'object') {
           setLiveStationMap(json.data);
         }
       })
-      .catch(() => {});
-    return () => { mounted = false; };
+      .catch((err) => {
+        if (isAbortError(err)) return;
+      });
+    return () => { controller.abort(); };
   }, []);
 
   // Fetch live Brussels corridor share breakdown (/api/corridors)
   useEffect(() => {
-    let mounted = true;
-    fetch('/api/corridors')
+    const controller = new AbortController();
+    fetchWithRetry('/api/corridors', { signal: controller.signal }, { retries: 1, timeoutMs: 8000 })
       .then(res => {
         const ct = res.headers.get('content-type') || '';
         return res.ok && ct.includes('application/json') ? res.json() : null;
       })
       .then(json => {
-        if (mounted && json && Array.isArray(json.corridors) && json.corridors.length > 0) {
+        if (!controller.signal.aborted && json && Array.isArray(json.corridors) && json.corridors.length > 0) {
           const items: CorridorShareItem[] = json.corridors.map((c: any, idx: number) => ({
             id: String(c.id || `corridor-${idx}`),
             name: String(c.name || 'Brussels Corridor'),
@@ -580,25 +584,35 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           });
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isAbortError(err)) return;
         // Deterministic local corridor intelligence fallback used automatically
       });
-    return () => { mounted = false; };
+    return () => { controller.abort(); };
   }, []);
 
   // Fetch 30-day historical backfill (/api/bike-history-query) whenever selectedIsolatedCounter changes
   useEffect(() => {
-    let mounted = true;
+    const controller = new AbortController();
     const end = new Date();
     const start = new Date();
     start.setDate(start.getDate() - 30);
     const fmt = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
     setStationBackfillStats(prev => ({ ...prev, loading: true }));
 
-    fetch(`/api/bike-history-query?featureID=${selectedIsolatedCounter}&startDate=${fmt(start)}&endDate=${fmt(end)}`)
+    fetchWithRetry(
+      `/api/bike-history-query?featureID=${selectedIsolatedCounter}&startDate=${fmt(start)}&endDate=${fmt(end)}`,
+      { signal: controller.signal },
+      { retries: 1, timeoutMs: 8000 },
+    )
       .then(res => (res.ok ? res.json() : null))
       .then(raw => {
-        if (!mounted || !raw) return;
+        if (controller.signal.aborted || !raw) {
+          if (!controller.signal.aborted) {
+            setStationBackfillStats(prev => ({ ...prev, loading: false }));
+          }
+          return;
+        }
         const dataObj = raw?.data || raw;
         const entries = Array.isArray(dataObj) ? dataObj : Object.values(dataObj || {});
         let sum = 0;
@@ -631,10 +645,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           setStationBackfillStats(prev => ({ ...prev, loading: false }));
         }
       })
-      .catch(() => {
-        if (mounted) setStationBackfillStats(prev => ({ ...prev, loading: false }));
+      .catch((err) => {
+        if (isAbortError(err)) return;
+        if (!controller.signal.aborted) setStationBackfillStats(prev => ({ ...prev, loading: false }));
       });
-    return () => { mounted = false; };
+    return () => { controller.abort(); };
   }, [selectedIsolatedCounter]);
 
   const corridorShareData = useMemo(() => {

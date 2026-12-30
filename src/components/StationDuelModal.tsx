@@ -29,6 +29,7 @@ import {
   isValidCounterId
 } from '../data/stations';
 import { computeStationMomentum } from '../services/corridorIntelligence';
+import { fetchWithRetry, isAbortError } from '../services/fetchWithRetry';
 import { useI18n } from '../i18n/useI18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { trackEvent } from '../services/analytics';
@@ -419,7 +420,7 @@ export function StationDuelModal({
   useEffect(() => {
     if (!isOpen || (liveData && Object.keys(liveData).length > 0)) return;
     const controller = new AbortController();
-    fetch('/api/bike-data', { signal: controller.signal })
+    fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1 })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (controller.signal.aborted) return;
@@ -428,7 +429,8 @@ export function StationDuelModal({
           setFetchedLiveData(candidate as LiveCounterMap);
         }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isAbortError(err)) return;
         // Fallback baselines used automatically
       });
     return () => controller.abort();
@@ -455,13 +457,15 @@ export function StationDuelModal({
 
     setIsLoadingHistory(true);
     Promise.all([
-      fetch(
+      fetchWithRetry(
         `/api/bike-history-query?featureID=${encodeURIComponent(stationA.id)}&startDate=${startParam}&endDate=${endParam}`,
-        { signal: controller.signal }
+        { signal: controller.signal },
+        { retries: 1 }
       ).then((r) => (r.ok ? r.json() : null)),
-      fetch(
+      fetchWithRetry(
         `/api/bike-history-query?featureID=${encodeURIComponent(stationB.id)}&startDate=${startParam}&endDate=${endParam}`,
-        { signal: controller.signal }
+        { signal: controller.signal },
+        { retries: 1 }
       ).then((r) => (r.ok ? r.json() : null))
     ])
       .then(([rawA, rawB]) => {
@@ -474,7 +478,7 @@ export function StationDuelModal({
         }
       })
       .catch((err) => {
-        if (err?.name !== 'AbortError') {
+        if (!isAbortError(err)) {
           setHistorySeries(buildFallbackSeries(stationA, stationB));
         }
       })

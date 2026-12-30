@@ -24,6 +24,7 @@ import type { BrusselsWeatherReport } from './services/weatherEngine';
 import { useI18n } from './i18n/useI18n';
 import { LANG_LABELS, SUPPORTED_LANGS, type SupportedLang } from './i18n/translations';
 import { setAnalyticsContext, trackEvent } from './services/analytics';
+import { fetchWithRetry, isAbortError } from './services/fetchWithRetry';
 import { useFocusTrap } from './hooks/useFocusTrap';
 
 const MapTab = lazy(() => import('./components/MapTab').then((m) => ({ default: m.MapTab })));
@@ -263,6 +264,8 @@ export default function App() {
 
   const infoModalRef = useRef<HTMLDivElement | null>(null);
   const privacyDialogRef = useRef<HTMLDialogElement>(null);
+  const weatherAbortRef = useRef<AbortController | null>(null);
+  const bikeAbortRef = useRef<AbortController | null>(null);
 
   const openPrivacyDialog = useCallback(() => {
     const dlg = privacyDialogRef.current;
@@ -379,20 +382,35 @@ export default function App() {
     [activeTab, lang, theme, selectedCounterId, compareCounterId],
   );
 
-  // Fetch Live Weather for Brussels
+  // Fetch Live Weather for Brussels (cancels any superseded in-flight request)
   const fetchLiveBrusselsWeather = useCallback(async () => {
+    weatherAbortRef.current?.abort();
+    const controller = new AbortController();
+    weatherAbortRef.current = controller;
     setIsWeatherLoading(true);
     try {
-      const res = await fetch('/api/weather');
+      const res = await fetchWithRetry(
+        '/api/weather',
+        { signal: controller.signal },
+        { retries: 1, timeoutMs: 8000 },
+      );
+      if (!res.ok) return;
       const data: BrusselsWeatherReport = await res.json();
+      if (controller.signal.aborted) return;
       setRealWeather(data);
       if (data && typeof data.temperature === 'number') {
         writeSwrCache(FB_SWR_WEATHER_KEY, data);
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to fetch Brussels weather', err);
     } finally {
-      setIsWeatherLoading(false);
+      if (weatherAbortRef.current === controller) {
+        weatherAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setIsWeatherLoading(false);
+      }
     }
   }, []);
 
@@ -405,10 +423,18 @@ export default function App() {
     fetchLiveBrusselsWeather();
   }, [fetchLiveBrusselsWeather, realWeather, activeTab]);
 
-  // Fetch Live Bike Data
+  // Fetch Live Bike Data (cancels any superseded in-flight request)
   const fetchBikeData = useCallback(async () => {
+    bikeAbortRef.current?.abort();
+    const controller = new AbortController();
+    bikeAbortRef.current = controller;
     try {
-      const res = await fetch('/api/bike-data');
+      const res = await fetchWithRetry(
+        '/api/bike-data',
+        { signal: controller.signal },
+        { retries: 1, timeoutMs: 8000 },
+      );
+      if (controller.signal.aborted) return;
       const srcHeader = res.headers.get('X-Data-Source');
       if (srcHeader) {
         setBikeDataSource(srcHeader);
@@ -416,6 +442,7 @@ export default function App() {
         setBikeDataSource('fallback');
       }
       const data = await res.json();
+      if (controller.signal.aborted) return;
       if (data?.data && typeof data.data === 'object') {
         setBikeData(data.data);
         const requestDate =
@@ -431,15 +458,25 @@ export default function App() {
         writeSwrCache(FB_SWR_BIKES_KEY, { data: data.data, observedAt: observed });
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to fetch bike data', err);
       setBikeDataSource('fallback');
     } finally {
-      setIsBikeLoading(false);
+      if (bikeAbortRef.current === controller) {
+        bikeAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setIsBikeLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     fetchLiveBrusselsWeather();
+    return () => {
+      weatherAbortRef.current?.abort();
+      weatherAbortRef.current = null;
+    };
   }, [fetchLiveBrusselsWeather]);
 
   // Initial mount fetch: prioritize critical telemetry first, defer /api/bike-devices until idle
@@ -447,14 +484,21 @@ export default function App() {
     fetchBikeData();
 
     let cancelled = false;
+    const devicesController = new AbortController();
     const fetchDevices = async () => {
       try {
-        const res = await fetch('/api/bike-devices');
+        const res = await fetchWithRetry(
+          '/api/bike-devices',
+          { signal: devicesController.signal },
+          { retries: 1, timeoutMs: 8000 },
+        );
+        if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled && data?.features) {
+        if (!cancelled && !devicesController.signal.aborted && data?.features) {
           setDevicesList(data.features);
         }
       } catch (err) {
+        if (isAbortError(err)) return;
         console.error('Failed to fetch bike devices', err);
       }
     };
@@ -470,6 +514,9 @@ export default function App() {
       }, { timeout: 1200 });
       return () => {
         cancelled = true;
+        devicesController.abort();
+        bikeAbortRef.current?.abort();
+        bikeAbortRef.current = null;
         idleWindow.cancelIdleCallback?.(idleId);
       };
     }
@@ -479,6 +526,9 @@ export default function App() {
     }, 300);
     return () => {
       cancelled = true;
+      devicesController.abort();
+      bikeAbortRef.current?.abort();
+      bikeAbortRef.current = null;
       window.clearTimeout(timerId);
     };
   }, [fetchBikeData]);
