@@ -34,6 +34,7 @@ import { COUNTER_PHOTOS } from '../data/counterPhotos';
 import { getStationById } from '../data/stations';
 import { computeCorridorIntelligence, escapeCsvField } from '../services/corridorIntelligence';
 import { useI18n } from '../i18n/useI18n';
+import type { TranslationKey } from '../i18n/translations';
 import { trackEvent } from '../services/analytics';
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -330,6 +331,145 @@ const SHORT_STATION_NAMES: { [key: string]: string } = {
   'CVT387': 'CVT387 — Rue de Hal, 1190'
 };
 
+const ALL_YEAR_KEYS = Object.keys(YEAR_DOT_COLORS);
+const YEAR_SELECTOR_ORDER = ['2026', '2025', '2024', '2023', '2022', '2021', '2020', '2019'] as const;
+const GROUPED_BAR_YEARS = ['2023', '2024', '2025', '2026'] as const;
+const SHORT_STATION_IDS = Object.keys(SHORT_STATION_NAMES);
+
+const SCATTER_CHART_MARGIN = { top: 15, right: 24, left: 6, bottom: 5 };
+const GROUPED_BAR_MARGIN = { top: 10, right: 10, left: -10, bottom: 0 };
+const ANNUAL_BAR_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
+const CORRIDOR_BAR_MARGIN = { top: 4, right: 24, left: 10, bottom: 4 };
+const DAILY_BAR_MARGIN = { top: 10, right: 10, left: -16, bottom: 0 };
+const HOURLY_AREA_MARGIN = { top: 10, right: 12, left: -16, bottom: 0 };
+const TOP_RECORDS_MARGIN = { top: 5, right: 30, left: 55, bottom: 5 };
+const BAR_TOP_RADIUS: [number, number, number, number] = [2, 2, 0, 0];
+const BAR_NONE_RADIUS: [number, number, number, number] = [0, 0, 0, 0];
+const BAR_ANNUAL_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
+const BAR_CORRIDOR_RADIUS: [number, number, number, number] = [0, 6, 6, 0];
+const BAR_DAILY_RADIUS: [number, number, number, number] = [6, 6, 0, 0];
+const BAR_RECORD_RADIUS: [number, number, number, number] = [0, 4, 4, 0];
+
+/**
+ * Filter chart series years against the user's active selection.
+ * An empty activeYears selection displays all candidate years.
+ */
+export function filterVisibleYears(
+  years: readonly string[],
+  activeYears: readonly string[]
+): string[] {
+  if (activeYears.length === 0) return [...years];
+  return years.filter((yr) => activeYears.includes(yr));
+}
+
+export interface TemperatureVolumeImpact {
+  pct: string;
+  color: string;
+  badgeKey: TranslationKey;
+  badgeVars?: Record<string, number>;
+}
+
+/**
+ * Pure temperature-to-cycling-volume impact curve for the Brussels sensitivity simulator.
+ */
+export function computeTemperatureVolumeImpact(temp: number): TemperatureVolumeImpact {
+  if (temp < 0) {
+    const drop = Math.min(50, Math.round(15 + Math.abs(temp) * 2.2));
+    return {
+      pct: `-${drop}%`,
+      color: 'text-blue-600 dark:text-blue-400',
+      badgeKey: 'tempBadgeFreezing',
+      badgeVars: { temp },
+    };
+  }
+  if (temp <= 9) {
+    const drop = Math.round(14 - temp * 1.2);
+    return {
+      pct: `-${drop}%`,
+      color: 'text-blue-700 dark:text-blue-400',
+      badgeKey: 'tempBadgeCold',
+    };
+  }
+  if (temp <= 18) {
+    const gain = Math.round(12 + (temp - 10) * 1.5);
+    return {
+      pct: `+${gain}%`,
+      color: 'text-emerald-600 dark:text-emerald-400',
+      badgeKey: 'tempBadgeMild',
+    };
+  }
+  if (temp <= 28) {
+    const gain = Math.round(25 + (temp - 19) * 0.9);
+    return {
+      pct: `+${gain}%`,
+      color: 'text-emerald-600 dark:text-emerald-400',
+      badgeKey: 'tempBadgeOptimal',
+    };
+  }
+  if (temp <= 34) {
+    const gain = Math.round(33 - (temp - 28) * 1.5);
+    return {
+      pct: `+${gain}%`,
+      color: 'text-amber-600 dark:text-amber-400',
+      badgeKey: 'tempBadgeSummer',
+    };
+  }
+  if (temp <= 37) {
+    const gain = Math.round(24 - (temp - 34) * 4);
+    return {
+      pct: `+${gain}%`,
+      color: 'text-orange-500 dark:text-orange-400',
+      badgeKey: 'tempBadgeHot',
+    };
+  }
+  if (temp <= 42) {
+    const drop = Math.round(6 + (temp - 37) * 4.5);
+    return {
+      pct: `-${drop}%`,
+      color: 'text-orange-600 dark:text-orange-400',
+      badgeKey: 'tempBadgeHeatwave',
+    };
+  }
+  const severeDrop = Math.min(75, Math.round(30 + (temp - 42) * 2.5));
+  return {
+    pct: `-${severeDrop}%`,
+    color: 'text-red-600 dark:text-red-400',
+    badgeKey: 'tempBadgeExtremeHeat',
+  };
+}
+
+/**
+ * Build reusable Recharts tooltip/axis/grid style objects keyed by theme polarity.
+ */
+export function buildAnalyticsChartStyles(isDark: boolean) {
+  const baseTooltip = {
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    borderColor: isDark ? '#1e293b' : '#cbd5e1',
+    color: isDark ? '#f8fafc' : '#0f172a',
+    borderRadius: '12px',
+  };
+  const axisStrong = isDark ? '#cbd5e1' : '#0f172a';
+  return {
+    gridStroke: isDark ? '#334155' : '#e2e8f0',
+    scatterGridStroke: isDark ? '#1e293b' : '#cbd5e1',
+    axisStroke: isDark ? '#94a3b8' : '#334155',
+    axisStrong,
+    recordGridStroke: isDark ? '#334155' : '#cbd5e1',
+    corridorTick: { fill: axisStrong, fontWeight: 600 },
+    recordTick: { fill: axisStrong, fontWeight: 'bold' as const },
+    standardTooltip: baseTooltip,
+    scatterTooltip: {
+      ...baseTooltip,
+      borderColor: isDark ? '#334155' : '#cbd5e1',
+      boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.25)',
+    },
+    boldTooltip: {
+      ...baseTooltip,
+      fontWeight: 'bold' as const,
+    },
+  };
+}
+
 export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass: string }) {
   const { t, formatNumber, getMonthShort, localizeCorridor, localizeDayShort } = useI18n();
 
@@ -604,72 +744,32 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     return YEAR_DOT_COLORS[yr] || '#10b981';
   };
 
-  const calculateVolumeImpact = (temp: number) => {
-    if (temp < 0) {
-      const drop = Math.min(50, Math.round(15 + Math.abs(temp) * 2.2));
-      return {
-        pct: `-${drop}%`,
-        color: 'text-blue-600 dark:text-blue-400',
-        badge: t('tempBadgeFreezing', { temp }),
-      };
-    }
-    if (temp <= 9) {
-      const drop = Math.round(14 - temp * 1.2);
-      return {
-        pct: `-${drop}%`,
-        color: 'text-blue-700 dark:text-blue-400',
-        badge: t('tempBadgeCold'),
-      };
-    }
-    if (temp <= 18) {
-      const gain = Math.round(12 + (temp - 10) * 1.5);
-      return {
-        pct: `+${gain}%`,
-        color: 'text-emerald-600 dark:text-emerald-400',
-        badge: t('tempBadgeMild'),
-      };
-    }
-    if (temp <= 28) {
-      const gain = Math.round(25 + (temp - 19) * 0.9);
-      return {
-        pct: `+${gain}%`,
-        color: 'text-emerald-600 dark:text-emerald-400',
-        badge: t('tempBadgeOptimal'),
-      };
-    }
-    if (temp <= 34) {
-      const gain = Math.round(33 - (temp - 28) * 1.5);
-      return {
-        pct: `+${gain}%`,
-        color: 'text-amber-600 dark:text-amber-400',
-        badge: t('tempBadgeSummer'),
-      };
-    }
-    if (temp <= 37) {
-      const gain = Math.round(24 - (temp - 34) * 4);
-      return {
-        pct: `+${gain}%`,
-        color: 'text-orange-500 dark:text-orange-400',
-        badge: t('tempBadgeHot'),
-      };
-    }
-    if (temp <= 42) {
-      const drop = Math.round(6 + (temp - 37) * 4.5);
-      return {
-        pct: `-${drop}%`,
-        color: 'text-orange-600 dark:text-orange-400',
-        badge: t('tempBadgeHeatwave'),
-      };
-    }
-    const severeDrop = Math.min(75, Math.round(30 + (temp - 42) * 2.5));
-    return {
-      pct: `-${severeDrop}%`,
-      color: 'text-red-600 dark:text-red-400',
-      badge: t('tempBadgeExtremeHeat'),
-    };
-  };
+  const visibleScatterYears = useMemo(
+    () => filterVisibleYears(ALL_YEAR_KEYS, activeYears),
+    [activeYears]
+  );
 
-  const tempImpact = calculateVolumeImpact(simulatedTemp);
+  const visibleBarYears = useMemo(
+    () => filterVisibleYears(GROUPED_BAR_YEARS, activeYears),
+    [activeYears]
+  );
+
+  const chartStyles = useMemo(() => buildAnalyticsChartStyles(isDark), [isDark]);
+
+  const tempImpactRaw = useMemo(
+    () => computeTemperatureVolumeImpact(simulatedTemp),
+    [simulatedTemp]
+  );
+
+  const tempImpact = useMemo(
+    () => ({
+      pct: tempImpactRaw.pct,
+      color: tempImpactRaw.color,
+      badge: t(tempImpactRaw.badgeKey, tempImpactRaw.badgeVars),
+    }),
+    [tempImpactRaw, t]
+  );
+
   const photoInfo = COUNTER_PHOTOS[selectedIsolatedCounter] || COUNTER_PHOTOS['CB1142'];
   const isolatedStationMeta = getStationById(selectedIsolatedCounter);
 
@@ -746,7 +846,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             <span className={`text-xs font-bold mr-1 flex items-center gap-1 ${labelTextClass}`}>
               <Filter size={14} aria-hidden="true" /> {t('analyticsCompareYears')}
             </span>
-            {["2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019"].map(yr => {
+            {YEAR_SELECTOR_ORDER.map(yr => {
               const isAct = activeYears.includes(yr);
               const color = getYearColor(yr);
               return (
@@ -817,7 +917,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-bold flex-wrap tabular-nums">
-            {Object.keys(YEAR_DOT_COLORS).map(yr => (
+            {ALL_YEAR_KEYS.map(yr => (
               <span key={yr} className="flex items-center gap-1">
                 <span
                   className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block"
@@ -837,23 +937,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           }`}
         >
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={localizedScatterData} margin={{ top: 15, right: 24, left: 6, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="2 4" stroke={isDark ? '#1e293b' : '#cbd5e1'} />
-              <XAxis dataKey="monthLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={12} />
+            <LineChart data={localizedScatterData} margin={SCATTER_CHART_MARGIN}>
+              <CartesianGrid strokeDasharray="2 4" stroke={chartStyles.scatterGridStroke} />
+              <XAxis dataKey="monthLabel" stroke={chartStyles.axisStroke} fontSize={12} />
               <YAxis
-                stroke={isDark ? '#94a3b8' : '#334155'}
+                stroke={chartStyles.axisStroke}
                 fontSize={11}
                 domain={[0, 1600000]}
                 tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
               />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                  borderColor: isDark ? '#334155' : '#cbd5e1',
-                  color: isDark ? '#f8fafc' : '#0f172a',
-                  borderRadius: '12px',
-                  boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.25)'
-                }}
+                contentStyle={chartStyles.scatterTooltip}
                 formatter={(value: any, name: any, props: any) => {
                   if (value === null || value === undefined) {
                     return [t('analyticsUpcomingMonth'), name];
@@ -873,9 +967,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   return [`${formatNumber(Number(value))} ${t('bikesUnit')}`, name];
                 }}
               />
-              {Object.keys(YEAR_DOT_COLORS)
-                .filter(yr => activeYears.length === 0 || activeYears.includes(yr))
-                .map(yr => {
+              {visibleScatterYears.map(yr => {
                   const lineColor = getYearColor(yr);
                   return (
                     <Line
@@ -937,32 +1029,25 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
           <div className="h-[260px] sm:h-[280px] w-full" role="region" aria-label={t('analyticsPanel2Title')}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={localizedScatterData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                <XAxis dataKey="monthLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
+              <BarChart data={localizedScatterData} margin={GROUPED_BAR_MARGIN}>
+                <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
+                <XAxis dataKey="monthLabel" stroke={chartStyles.axisStroke} fontSize={11} />
                 <YAxis
-                  stroke={isDark ? '#94a3b8' : '#334155'}
+                  stroke={chartStyles.axisStroke}
                   fontSize={10}
                   domain={[0, 1600000]}
                   tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
                 />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                    borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                    color: isDark ? '#f8fafc' : '#0f172a',
-                    borderRadius: '12px'
-                  }}
+                  contentStyle={chartStyles.standardTooltip}
                   formatter={(val: any, name: any) => [
                     `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
                     name,
                   ]}
                 />
-                {["2023", "2024", "2025", "2026"]
-                  .filter(yr => activeYears.length === 0 || activeYears.includes(yr))
-                  .map(yr => (
-                    <Bar key={yr} dataKey={yr} fill={getYearColor(yr)} radius={[2, 2, 0, 0]} />
-                  ))}
+                {visibleBarYears.map(yr => (
+                  <Bar key={yr} dataKey={yr} fill={getYearColor(yr)} radius={BAR_TOP_RADIUS} />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -978,22 +1063,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
             <div className="h-[220px] w-full mt-4" role="region" aria-label={t('analyticsPanel3Title')}>
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={aggStats.perYearTotals} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                  <XAxis dataKey="year" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} />
+                <BarChart data={aggStats.perYearTotals} margin={ANNUAL_BAR_MARGIN}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
+                  <XAxis dataKey="year" stroke={chartStyles.axisStroke} fontSize={10} />
                   <YAxis
-                    stroke={isDark ? '#94a3b8' : '#334155'}
+                    stroke={chartStyles.axisStroke}
                     fontSize={10}
                     domain={[0, 15000000]}
                     tickFormatter={(v) => `${(v / 1000000).toFixed(0)}M`}
                   />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                      borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                      color: isDark ? '#f8fafc' : '#0f172a',
-                      borderRadius: '12px'
-                    }}
+                    contentStyle={chartStyles.standardTooltip}
                     formatter={(val: any, name: any) => [
                       `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
                       name === "remainingProjected"
@@ -1001,8 +1081,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                         : t('analyticsRecordedTotalYtd'),
                     ]}
                   />
-                  <Bar dataKey="total" stackId="annual" fill="#10b981" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="remainingProjected" stackId="annual" fill="#34d39966" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="total" stackId="annual" fill="#10b981" radius={BAR_NONE_RADIUS} />
+                  <Bar dataKey="remainingProjected" stackId="annual" fill="#34d39966" radius={BAR_ANNUAL_RADIUS} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -1048,12 +1128,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 <BarChart
                   data={corridorShareData.corridors}
                   layout="vertical"
-                  margin={{ top: 4, right: 24, left: 10, bottom: 4 }}
+                  margin={CORRIDOR_BAR_MARGIN}
                 >
-                  <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
                   <XAxis
                     type="number"
-                    stroke={isDark ? '#94a3b8' : '#334155'}
+                    stroke={chartStyles.axisStroke}
                     fontSize={10}
                     tickFormatter={(v) => `${v}%`}
                   />
@@ -1061,17 +1141,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                     dataKey="localizedName"
                     type="category"
                     width={138}
-                    stroke={isDark ? '#cbd5e1' : '#0f172a'}
+                    stroke={chartStyles.axisStrong}
                     fontSize={10}
-                    tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 600 }}
+                    tick={chartStyles.corridorTick}
                   />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                      borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                      color: isDark ? '#f8fafc' : '#0f172a',
-                      borderRadius: '12px',
-                    }}
+                    contentStyle={chartStyles.standardTooltip}
                     formatter={(val: any, _name: any, props: any) => [
                       `${val}% (${t('analyticsBikesPerDay', {
                         count: formatNumber(props?.payload?.totalDayCount || 0),
@@ -1079,7 +1154,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       t('analyticsRegionalShareTooltip'),
                     ]}
                   />
-                  <Bar dataKey="shareOfRegionPct" radius={[0, 6, 6, 0]}>
+                  <Bar dataKey="shareOfRegionPct" radius={BAR_CORRIDOR_RADIUS}>
                     {corridorShareData.corridors.map((entry) => (
                       <Cell key={entry.id} fill={entry.color} />
                     ))}
@@ -1197,17 +1272,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 >
                   <ResponsiveContainer width="100%" height="100%">
                     {commuterViewMode === 'daily' ? (
-                      <BarChart data={localizedDayOfWeekData} margin={{ top: 10, right: 10, left: -16, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                        <XAxis dataKey="dayLabel" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={11} />
-                        <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
+                      <BarChart data={localizedDayOfWeekData} margin={DAILY_BAR_MARGIN}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
+                        <XAxis dataKey="dayLabel" stroke={chartStyles.axisStroke} fontSize={11} />
+                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                            color: isDark ? '#f8fafc' : '#0f172a',
-                            borderRadius: '12px'
-                          }}
+                          contentStyle={chartStyles.standardTooltip}
                           formatter={(val: any, _name: any, props: any) => {
                             const isWeekend = props?.payload?.day === 'Sat' || props?.payload?.day === 'Sun';
                             return [
@@ -1216,7 +1286,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                             ];
                           }}
                         />
-                        <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+                        <Bar dataKey="count" radius={BAR_DAILY_RADIUS}>
                           {localizedDayOfWeekData.map((entry: any) => (
                             <Cell
                               key={entry.day}
@@ -1226,17 +1296,12 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                         </Bar>
                       </BarChart>
                     ) : (
-                      <AreaChart data={hourlySignatureData} margin={{ top: 10, right: 12, left: -16, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#e2e8f0'} />
-                        <XAxis dataKey="hour" stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} interval={2} />
-                        <YAxis stroke={isDark ? '#94a3b8' : '#334155'} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(1)}k`} />
+                      <AreaChart data={hourlySignatureData} margin={HOURLY_AREA_MARGIN}>
+                        <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.gridStroke} />
+                        <XAxis dataKey="hour" stroke={chartStyles.axisStroke} fontSize={10} interval={2} />
+                        <YAxis stroke={chartStyles.axisStroke} fontSize={10} tickFormatter={(v) => `${(v / 1000).toFixed(1)}k`} />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                            color: isDark ? '#f8fafc' : '#0f172a',
-                            borderRadius: '12px'
-                          }}
+                          contentStyle={chartStyles.standardTooltip}
                           formatter={(val: any, name: any) => [
                             `${formatNumber(Number(val) || 0)} ${t('duelBikesPerHourUnit')}`,
                             name === 'weekday' ? t('analyticsWeekdayCommuterShort') : t('analyticsWeekendLeisureShort'),
@@ -1301,36 +1366,30 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
         <div className="h-[260px] w-full" role="region" aria-label={t('analyticsPanel6Title')}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={aggStats.topRecordDays} layout="vertical" margin={{ top: 5, right: 30, left: 55, bottom: 5 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#334155' : '#cbd5e1'} />
+            <BarChart data={aggStats.topRecordDays} layout="vertical" margin={TOP_RECORDS_MARGIN}>
+              <CartesianGrid strokeDasharray="3 3" stroke={chartStyles.recordGridStroke} />
               <XAxis
                 type="number"
-                stroke={isDark ? '#cbd5e1' : '#0f172a'}
+                stroke={chartStyles.axisStrong}
                 fontSize={11}
-                tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }}
+                tick={chartStyles.recordTick}
                 tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
               />
               <YAxis
                 dataKey="date"
                 type="category"
-                stroke={isDark ? '#cbd5e1' : '#0f172a'}
+                stroke={chartStyles.axisStrong}
                 fontSize={11}
-                tick={{ fill: isDark ? '#cbd5e1' : '#0f172a', fontWeight: 'bold' }}
+                tick={chartStyles.recordTick}
               />
               <Tooltip
-                contentStyle={{
-                  backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                  borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                  color: isDark ? '#f8fafc' : '#0f172a',
-                  borderRadius: '12px',
-                  fontWeight: 'bold'
-                }}
+                contentStyle={chartStyles.boldTooltip}
                 formatter={(val: any) => [
                   `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
                   t('analyticsRecordCountTooltip'),
                 ]}
               />
-              <Bar dataKey="count" fill="#8b5cf6" radius={[0, 4, 4, 0]} />
+              <Bar dataKey="count" fill="#8b5cf6" radius={BAR_RECORD_RADIUS} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -1363,7 +1422,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 }}
                 className={`px-3 py-1.5 min-h-[32px] text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-300' : 'bg-slate-100 border-slate-300 text-emerald-800'}`}
               >
-                {Object.keys(SHORT_STATION_NAMES).map(cId => (
+                {SHORT_STATION_IDS.map(cId => (
                   <option key={cId} value={cId}>{SHORT_STATION_NAMES[cId]}</option>
                 ))}
               </select>

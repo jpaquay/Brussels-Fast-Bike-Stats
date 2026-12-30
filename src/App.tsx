@@ -114,6 +114,27 @@ const TAB_TO_PATH: Record<ActiveTab, string> = {
 
 const VALID_STATION_IDS = VALID_COUNTERS;
 
+const FALLBACK_ACTIVE_DEVICES = [
+  { id: 'CB1101', properties: { device_name: 'CB1101', road_en: 'Avenue des Arts 26' } },
+  { id: 'CB1142', properties: { device_name: 'CB1142', road_en: 'Rue de la Loi 130' } },
+  { id: 'CB1143', properties: { device_name: 'CB1143', road_en: 'Rue de la Loi 145' } },
+  { id: 'CB2105', properties: { device_name: 'CB2105', road_en: 'Boulevard Poincaré 75' } },
+  { id: 'CAT17', properties: { device_name: 'CAT17', road_en: 'Quai de Veeweyde 11' } },
+  { id: 'CB02411', properties: { device_name: 'CB02411', road_en: 'Chaussée de Vilvorde' } },
+  { id: 'CB1599', properties: { device_name: 'CB1599', road_en: 'Avenue Franklin Roosevelt 48' } },
+  { id: 'CB1699', properties: { device_name: 'CB1699', road_en: 'Avenue Franklin Roosevelt 19' } },
+  { id: 'CEE016', properties: { device_name: 'CEE016', road_en: 'Avenue Général Jacques 210' } },
+  { id: 'CEK049', properties: { device_name: 'CEK049', road_en: 'Boulevard Général Jacques VUB' } },
+  { id: 'CEK18', properties: { device_name: 'CEK18', road_en: 'Avenue de Tervueren 28' } },
+  { id: 'CEK31', properties: { device_name: 'CEK31', road_en: 'Avenue des Nerviens 135' } },
+  { id: 'CEV011', properties: { device_name: 'CEV011', road_en: 'Avenue Léopold III' } },
+  { id: 'CJE181', properties: { device_name: 'CJE181', road_en: "Avenue de l'Exposition" } },
+  { id: 'CJM90', properties: { device_name: 'CJM90', road_en: 'Quai des Charbonnages 8' } },
+  { id: 'CLW239', properties: { device_name: 'CLW239', road_en: 'Boulevard de la Woluwe 34' } },
+  { id: 'COM205', properties: { device_name: 'COM205', road_en: 'Boulevard du Souverain 213' } },
+  { id: 'CVT387', properties: { device_name: 'CVT387', road_en: 'Rue de Hal 164' } },
+];
+
 function parseTabFromUrl(pathname: string, search: string): ActiveTab {
   const params = new URLSearchParams(search);
   const tabParam = params.get('tab')?.trim().toLowerCase();
@@ -650,29 +671,7 @@ export default function App() {
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
 
   // Fallback counter list
-  const activeDevices =
-    devicesList.length > 0
-      ? devicesList
-      : [
-          { id: 'CB1101', properties: { device_name: 'CB1101', road_en: 'Avenue des Arts 26' } },
-          { id: 'CB1142', properties: { device_name: 'CB1142', road_en: 'Rue de la Loi 130' } },
-          { id: 'CB1143', properties: { device_name: 'CB1143', road_en: 'Rue de la Loi 145' } },
-          { id: 'CB2105', properties: { device_name: 'CB2105', road_en: 'Boulevard Poincaré 75' } },
-          { id: 'CAT17', properties: { device_name: 'CAT17', road_en: 'Quai de Veeweyde 11' } },
-          { id: 'CB02411', properties: { device_name: 'CB02411', road_en: 'Chaussée de Vilvorde' } },
-          { id: 'CB1599', properties: { device_name: 'CB1599', road_en: 'Avenue Franklin Roosevelt 48' } },
-          { id: 'CB1699', properties: { device_name: 'CB1699', road_en: 'Avenue Franklin Roosevelt 19' } },
-          { id: 'CEE016', properties: { device_name: 'CEE016', road_en: 'Avenue Général Jacques 210' } },
-          { id: 'CEK049', properties: { device_name: 'CEK049', road_en: 'Boulevard Général Jacques VUB' } },
-          { id: 'CEK18', properties: { device_name: 'CEK18', road_en: 'Avenue de Tervueren 28' } },
-          { id: 'CEK31', properties: { device_name: 'CEK31', road_en: 'Avenue des Nerviens 135' } },
-          { id: 'CEV011', properties: { device_name: 'CEV011', road_en: 'Avenue Léopold III' } },
-          { id: 'CJE181', properties: { device_name: 'CJE181', road_en: "Avenue de l'Exposition" } },
-          { id: 'CJM90', properties: { device_name: 'CJM90', road_en: 'Quai des Charbonnages 8' } },
-          { id: 'CLW239', properties: { device_name: 'CLW239', road_en: 'Boulevard de la Woluwe 34' } },
-          { id: 'COM205', properties: { device_name: 'COM205', road_en: 'Boulevard du Souverain 213' } },
-          { id: 'CVT387', properties: { device_name: 'CVT387', road_en: 'Rue de Hal 164' } },
-        ];
+  const activeDevices = devicesList.length > 0 ? devicesList : FALLBACK_ACTIVE_DEVICES;
 
   const primaryCompareId = selectedCounterId || 'CB1142';
 

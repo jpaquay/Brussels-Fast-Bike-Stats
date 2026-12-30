@@ -313,6 +313,17 @@ function getSurgeBadgeClasses(status: SurgeStatus): string {
   }
 }
 
+const DUEL_CHART_MARGIN = { top: 10, right: 12, left: -12, bottom: 0 };
+const DUEL_LEGEND_STYLE = { fontSize: '12px' };
+const DUEL_CORRIDOR_COLORS: Readonly<Record<string, string>> = {
+  'eu-quarter': '#2563eb',
+  'canal-axis': '#0891b2',
+  pentagon: '#7c3aed',
+  'sonian-forest': '#059669',
+  'ixelles-ulb': '#d97706',
+};
+const DEFAULT_CORRIDOR_COLOR = '#dc2626';
+
 export function StationDuelModal({
   isOpen,
   onClose,
@@ -500,6 +511,21 @@ export function StationDuelModal({
     [stationA.id, stationB.id]
   );
 
+  const chartTheme = useMemo(
+    () => ({
+      gridStroke: isDark ? '#334155' : '#e2e8f0',
+      axisStroke: isDark ? '#cbd5e1' : '#475569',
+      tooltipStyle: {
+        backgroundColor: isDark ? '#0f172a' : '#ffffff',
+        borderColor: isDark ? '#1e293b' : '#cbd5e1',
+        color: isDark ? '#f8fafc' : '#0f172a',
+        borderRadius: '10px',
+        fontSize: '12px',
+      },
+    }),
+    [isDark]
+  );
+
   const handleCopyShareLink = async () => {
     trackEvent('station_duel', {
       station_id: stationA.id,
@@ -544,31 +570,8 @@ export function StationDuelModal({
   const sharePctA = daySum > 0 ? Math.round((summary.day.valueA / daySum) * 100) : 50;
   const sharePctB = 100 - sharePctA;
 
-  const corridorColorA =
-    stationA.corridor === 'eu-quarter'
-      ? '#2563eb'
-      : stationA.corridor === 'canal-axis'
-        ? '#0891b2'
-        : stationA.corridor === 'pentagon'
-          ? '#7c3aed'
-          : stationA.corridor === 'sonian-forest'
-            ? '#059669'
-            : stationA.corridor === 'ixelles-ulb'
-              ? '#d97706'
-              : '#dc2626';
-
-  const corridorColorB =
-    stationB.corridor === 'eu-quarter'
-      ? '#2563eb'
-      : stationB.corridor === 'canal-axis'
-        ? '#0891b2'
-        : stationB.corridor === 'pentagon'
-          ? '#7c3aed'
-          : stationB.corridor === 'sonian-forest'
-            ? '#059669'
-            : stationB.corridor === 'ixelles-ulb'
-              ? '#d97706'
-              : '#dc2626';
+  const corridorColorA = DUEL_CORRIDOR_COLORS[stationA.corridor] ?? DEFAULT_CORRIDOR_COLOR;
+  const corridorColorB = DUEL_CORRIDOR_COLORS[stationB.corridor] ?? DEFAULT_CORRIDOR_COLOR;
 
   const renderWinnerLabel = (winner: 'A' | 'B' | 'tie') => {
     if (winner === 'tie') return t('duelTie');
@@ -905,7 +908,7 @@ export function StationDuelModal({
                     <ResponsiveContainer width="100%" height={240}>
                       <AreaChart
                         data={historySeries}
-                        margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                        margin={DUEL_CHART_MARGIN}
                       >
                         <defs>
                           <linearGradient id="duelFillA" x1="0" y1="0" x2="0" y2="1">
@@ -919,25 +922,19 @@ export function StationDuelModal({
                         </defs>
                         <CartesianGrid
                           strokeDasharray="3 3"
-                          stroke={isDark ? '#334155' : '#e2e8f0'}
+                          stroke={chartTheme.gridStroke}
                         />
                         <XAxis
                           dataKey="date"
-                          stroke={isDark ? '#cbd5e1' : '#475569'}
+                          stroke={chartTheme.axisStroke}
                           fontSize={10}
                         />
                         <YAxis
-                          stroke={isDark ? '#cbd5e1' : '#475569'}
+                          stroke={chartTheme.axisStroke}
                           fontSize={10}
                         />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                            borderColor: isDark ? '#1e293b' : '#cbd5e1',
-                            color: isDark ? '#f8fafc' : '#0f172a',
-                            borderRadius: '10px',
-                            fontSize: '12px'
-                          }}
+                          contentStyle={chartTheme.tooltipStyle}
                           formatter={(val: unknown, name: unknown) => {
                             const n = Number(val);
                             return [
@@ -946,7 +943,7 @@ export function StationDuelModal({
                             ];
                           }}
                         />
-                        <Legend wrapperStyle={{ fontSize: '12px' }} />
+                        <Legend wrapperStyle={DUEL_LEGEND_STYLE} />
                         <Area
                           type="monotone"
                           dataKey="countA"
