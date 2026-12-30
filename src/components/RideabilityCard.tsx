@@ -6,14 +6,31 @@ import { useI18n } from '../i18n/useI18n';
 export const SPARKLINE_WIDTH = 260;
 export const SPARKLINE_HEIGHT = 52;
 
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
 function toClampedFinite(value: unknown, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, value));
+  if (typeof value !== 'number' || !Number.isFinite(value)) return normalizeZero(min);
+  return normalizeZero(Math.min(max, Math.max(min, value)));
 }
 
 function toNonNegativeFinite(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
-  return value;
+  return normalizeZero(value);
+}
+
+export function sanitizeImpactPct(raw: unknown): string {
+  if (typeof raw !== 'string') return '—';
+  const trimmed = raw.trim();
+  if (!trimmed || /\b(?:nan|infinity)\b/i.test(trimmed)) return '—';
+  return trimmed;
+}
+
+function sanitizeLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '—';
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : '—';
 }
 
 export interface SparklineMetrics {
@@ -38,21 +55,26 @@ export function computeSparklineMetrics(
   chartW = SPARKLINE_WIDTH,
   chartH = SPARKLINE_HEIGHT,
 ): SparklineMetrics {
+  const safeW = Number.isFinite(chartW) && chartW > 0 ? chartW : SPARKLINE_WIDTH;
+  const safeH = Number.isFinite(chartH) && chartH > 0 ? chartH : SPARKLINE_HEIGHT;
+
   const points = (Array.isArray(rawHourly) ? rawHourly.slice(0, 24) : []).map((h) => ({
     time: typeof h?.time === 'string' ? h.time : '',
     precipitationProbability: toClampedFinite(h?.precipitationProbability, 0, 100),
     windGusts: toNonNegativeFinite(h?.windGusts),
   }));
 
-  const maxRainPct = points.reduce((m, p) => Math.max(m, p.precipitationProbability), 0);
-  const maxGusts = points.reduce((m, p) => Math.max(m, p.windGusts), 0);
+  const maxRainPct = normalizeZero(
+    points.reduce((m, p) => Math.max(m, p.precipitationProbability), 0),
+  );
+  const maxGusts = normalizeZero(points.reduce((m, p) => Math.max(m, p.windGusts), 0));
   const scaleMaxGusts = Math.max(40, maxGusts);
 
   const windLinePoints = points
     .map((pt, idx) => {
-      const x = points.length > 1 ? (idx / (points.length - 1)) * chartW : chartW / 2;
-      const y = chartH - (Math.min(scaleMaxGusts, pt.windGusts) / scaleMaxGusts) * (chartH - 8) - 4;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
+      const x = points.length > 1 ? (idx / (points.length - 1)) * safeW : safeW / 2;
+      const y = safeH - (Math.min(scaleMaxGusts, pt.windGusts) / scaleMaxGusts) * (safeH - 8) - 4;
+      return `${normalizeZero(x).toFixed(1)},${normalizeZero(y).toFixed(1)}`;
     })
     .join(' ');
 
@@ -115,9 +137,11 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   const { t, lang, localizeWeatherCondition, localizeGearTip } = useI18n();
 
   const formatObservedAt = (raw?: string): string => {
-    if (!raw || typeof raw !== 'string') return '—';
-    const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return raw;
+    if (typeof raw !== 'string') return '—';
+    const trimmed = raw.trim();
+    if (!trimmed) return '—';
+    const d = new Date(trimmed);
+    if (Number.isNaN(d.getTime())) return trimmed;
     const locale = lang === 'fr' ? 'fr-BE' : lang === 'nl' ? 'nl-BE' : 'en-GB';
     try {
       return new Intl.DateTimeFormat(locale, {
@@ -126,13 +150,21 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
         timeZone: 'Europe/Brussels',
       }).format(d);
     } catch {
-      return raw;
+      return trimmed;
+    }
+  };
+
+  const handleRefresh = () => {
+    if (typeof onRefresh === 'function') {
+      onRefresh();
     }
   };
 
   if (!weather) {
     return (
-      <div
+      <section
+        aria-label={t('rideabilityBadge')}
+        aria-busy={isLoading ? true : undefined}
         className={`col-span-12 lg:col-span-5 border p-4 sm:p-5 rounded-3xl relative overflow-hidden transition-colors flex flex-col justify-between gap-3 ${
           isDark
             ? 'bg-gradient-to-br from-blue-950/45 via-slate-900/70 to-emerald-950/40 border-blue-500/30 text-white'
@@ -145,8 +177,9 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
           </span>
           <button
             type="button"
-            onClick={onRefresh}
-            className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white px-2 py-1 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 text-[10px] font-bold"
+            onClick={handleRefresh}
+            aria-busy={isLoading ? true : undefined}
+            className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white px-2 py-1 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 text-[10px] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400"
             title={t('refreshWeather')}
             aria-label={t('refreshWeather')}
           >
@@ -156,7 +189,12 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
         </div>
 
         {isLoading ? (
-          <div className="space-y-3 py-4 animate-pulse" role="status" aria-label={t('weatherLoading')}>
+          <div
+            className="space-y-3 py-4 animate-pulse"
+            role="status"
+            aria-live="polite"
+            aria-label={t('weatherLoading')}
+          >
             <div className="flex items-center gap-3">
               <div className="w-20 h-20 rounded-full bg-slate-500/15 shrink-0" />
               <div className="space-y-2 flex-1">
@@ -171,25 +209,26 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             </p>
           </div>
         ) : (
-          <div className="py-6 space-y-2">
+          <div className="py-6 space-y-2" aria-live="polite">
             <h2 className="text-base font-black">{t('weatherUnavailable')}</h2>
             <p className="text-xs text-slate-600 dark:text-slate-300">
               {t('weatherProvenance', { time: '—' })}
             </p>
           </div>
         )}
-      </div>
+      </section>
     );
   }
 
-  const score = Math.round(toClampedFinite(weather.rideabilityScore, 0, 100));
+  const score = normalizeZero(Math.round(toClampedFinite(weather.rideabilityScore, 0, 100)));
   const safeTemperature =
     typeof weather.temperature === 'number' && Number.isFinite(weather.temperature)
-      ? weather.temperature
+      ? normalizeZero(weather.temperature)
       : '—';
   const safeWindSpeed = toNonNegativeFinite(weather.windSpeed);
   const safeWindGusts = toNonNegativeFinite(weather.windGusts);
-  const safeHumidity = Math.round(toClampedFinite(weather.humidity, 0, 100));
+  const safeHumidity = normalizeZero(Math.round(toClampedFinite(weather.humidity, 0, 100)));
+  const safeImpactPct = sanitizeImpactPct(weather.impactPct);
   const tier: RideabilityTier = weather.rideabilityTier;
   const tierStyles = getTierStyles(tier);
 
@@ -202,7 +241,12 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
           ? t('tierBreezyDamp')
           : t('tierChallenging');
 
-  const conditionLabel = localizeWeatherCondition(weather.condition);
+  const rawCondition = typeof weather.condition === 'string' ? weather.condition : '';
+  const localizedCondition = rawCondition ? localizeWeatherCondition(rawCondition) : '';
+  const conditionLabel =
+    typeof localizedCondition === 'string' && localizedCondition.trim().length > 0
+      ? localizedCondition
+      : '—';
 
   const sourceLabel =
     weather.source === 'live'
@@ -216,7 +260,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   // Circular 0-100 SVG Gauge geometry
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - score / 100);
+  const dashOffset = normalizeZero(circumference * (1 - score / 100));
 
   // Hourly Rain % + Wind Gusts sparkline (up to 24 points, sanitized for non-finite inputs)
   const chartW = SPARKLINE_WIDTH;
@@ -224,17 +268,30 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   const sparkline = computeSparklineMetrics(weather?.hourly, chartW, chartH);
   const hourly = sparkline.points;
 
-  const bestWindowStart = weather?.bestRideWindow?.startTime;
+  const bestWindowStart =
+    typeof weather?.bestRideWindow?.startTime === 'string'
+      ? weather.bestRideWindow.startTime.trim()
+      : '';
   const bestWindowIdx = bestWindowStart
     ? hourly.findIndex((h) => h.time === bestWindowStart)
     : -1;
+  const highlightX =
+    bestWindowIdx >= 0 && hourly.length > 1
+      ? Math.min(chartW, Math.max(0, (bestWindowIdx / (hourly.length - 1)) * chartW))
+      : 0;
+  const highlightW =
+    bestWindowIdx >= 0 && hourly.length > 1
+      ? Math.min(chartW - highlightX, Math.max(12, (2 / (hourly.length - 1)) * chartW))
+      : 0;
 
   const windLinePoints = sparkline.windLinePoints;
 
-  const extractHour = (iso?: string) => {
-    if (!iso) return '';
-    const m = /T(\d{2}:\d{2})/.exec(iso);
-    return m ? m[1] : iso.slice(0, 5);
+  const extractHour = (iso?: unknown) => {
+    if (typeof iso !== 'string') return '';
+    const trimmed = iso.trim();
+    if (!trimmed) return '';
+    const m = /T(\d{2}:\d{2})/.exec(trimmed);
+    return m ? m[1] : trimmed.slice(0, 5);
   };
 
   const tips = Array.isArray(weather?.gearTips)
@@ -245,7 +302,9 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
     : [];
 
   return (
-    <div
+    <section
+      aria-label={t('rideabilityBadge')}
+      aria-busy={isLoading ? true : undefined}
       className={`col-span-12 lg:col-span-5 border p-4 sm:p-5 rounded-3xl relative overflow-hidden transition-colors flex flex-col justify-between gap-3 ${
         isDark
           ? 'bg-gradient-to-br from-blue-950/45 via-slate-900/70 to-emerald-950/40 border-blue-500/30 text-white'
@@ -309,8 +368,9 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               </span>
               <button
                 type="button"
-                onClick={onRefresh}
-                className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-md transition-colors cursor-pointer"
+                onClick={handleRefresh}
+                aria-busy={isLoading ? true : undefined}
+                className="text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400"
                 title={t('refreshWeather')}
                 aria-label={t('refreshWeather')}
               >
@@ -356,7 +416,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             {t('flowImpact')}
           </p>
           <p className="text-sm font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-            {weather.impactPct}
+            {safeImpactPct}
           </p>
         </div>
       </div>
@@ -382,10 +442,10 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
                   weather.bestRideWindow.startTime.slice(0, 10) > weather.updatedAt.slice(0, 10)
                   ? `${t('tomorrowPrefix')} `
                   : ''}
-                {weather.bestRideWindow.startLabel}–{weather.bestRideWindow.endLabel}{' '}
+                {sanitizeLabel(weather.bestRideWindow.startLabel)}–{sanitizeLabel(weather.bestRideWindow.endLabel)}{' '}
                 <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  ({typeof weather.bestRideWindow.avgTemperature === 'number' && Number.isFinite(weather.bestRideWindow.avgTemperature) ? weather.bestRideWindow.avgTemperature : '—'}°C ·{' '}
-                  {Math.round(toClampedFinite(weather.bestRideWindow.maxPrecipitationProbability, 0, 100))}% {t('rainChance')} ·{' '}
+                  ({typeof weather.bestRideWindow.avgTemperature === 'number' && Number.isFinite(weather.bestRideWindow.avgTemperature) ? normalizeZero(weather.bestRideWindow.avgTemperature) : '—'}°C ·{' '}
+                  {normalizeZero(Math.round(toClampedFinite(weather.bestRideWindow.maxPrecipitationProbability, 0, 100)))}% {t('rainChance')} ·{' '}
                   {toNonNegativeFinite(weather.bestRideWindow.maxWindGusts)} km/h)
                 </span>
               </p>
@@ -400,7 +460,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               getTierStyles(weather.bestRideWindow.tier).badge
             }`}
           >
-            {Math.round(toClampedFinite(weather.bestRideWindow.score, 0, 100))}/100
+            {normalizeZero(Math.round(toClampedFinite(weather.bestRideWindow.score, 0, 100)))}/100
           </span>
         )}
       </div>
@@ -428,15 +488,15 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             viewBox={`0 0 ${chartW} ${chartH}`}
             className="w-full h-12 overflow-visible"
             role="img"
-            aria-label={`${t('hourlyForecastTitle')}: ${sparkline.maxRainPct}% max ${t('rainChance')}, ${sparkline.maxGusts} km/h max ${t('gustsLabel')}`}
+            aria-label={`${t('hourlyForecastTitle')}: ${Math.round(sparkline.maxRainPct)}% max ${t('rainChance')}, ${Math.round(sparkline.maxGusts)} km/h max ${t('gustsLabel')}`}
           >
             <title>{t('hourlyForecastTitle')}</title>
             {/* Highlight Best 2-Hour Window */}
             {bestWindowIdx >= 0 && hourly.length > 1 && (
               <rect
-                x={(bestWindowIdx / (hourly.length - 1)) * chartW}
+                x={highlightX}
                 y={0}
-                width={Math.max(12, (2 / (hourly.length - 1)) * chartW)}
+                width={highlightW}
                 height={chartH}
                 rx={3}
                 fill={isDark ? 'rgba(16,185,129,0.18)' : 'rgba(16,185,129,0.16)'}
@@ -511,6 +571,6 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             : `${sourceLabel} · ${t('weatherProvenance', { time: formatObservedAt(weather.updatedAt) })}`}
         </span>
       </div>
-    </div>
+    </section>
   );
 };

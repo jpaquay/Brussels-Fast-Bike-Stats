@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { openApiSpec } from '../data/swaggerDocs';
 import { useI18n } from '../i18n/useI18n';
 import type { TranslationKey } from '../i18n/translations';
@@ -50,68 +50,170 @@ export const PLATFORM_ENDPOINT_HIGHLIGHTS: readonly PlatformEndpointDoc[] = [
   },
 ] as const;
 
-function patchSwaggerAccessibility(container: HTMLElement | null, selectLabel: string): void {
+const SWAGGER_LOAD_ERROR_FALLBACK = {
+  en: 'Interactive API explorer failed to load. You can still download the OpenAPI specification directly.',
+  fr: 'L’explorateur d’API interactif n’a pas pu être chargé. Vous pouvez toujours télécharger la spécification OpenAPI.',
+  nl: 'De interactieve API-verkenner kon niet worden geladen. U kunt de OpenAPI-specificatie nog steeds rechtstreeks downloaden.',
+} as const;
+
+export function patchSwaggerAccessibility(container: HTMLElement | null, selectLabel: string): void {
   if (!container) return;
 
-  // Ensure every Swagger <select> (Servers selector) has an accessible name
+  const resolvedLabel =
+    typeof selectLabel === 'string' && selectLabel.trim().length > 0
+      ? selectLabel.trim()
+      : 'Select API server';
+
+  // Ensure every Swagger <select> (Servers selector) has a non-empty accessible name
   container.querySelectorAll<HTMLSelectElement>('select').forEach((sel) => {
-    if (!sel.getAttribute('aria-label') && !sel.getAttribute('aria-labelledby')) {
-      sel.setAttribute('aria-label', selectLabel);
+    const ariaLabel = sel.getAttribute('aria-label');
+    const ariaLabelledBy = sel.getAttribute('aria-labelledby');
+    const hasLabel =
+      (typeof ariaLabel === 'string' && ariaLabel.trim().length > 0) ||
+      (typeof ariaLabelledBy === 'string' && ariaLabelledBy.trim().length > 0);
+    if (!hasLabel) {
+      sel.setAttribute('aria-label', resolvedLabel);
     }
   });
 
   // Eliminate nested-interactive violation: Swagger renders <a class="nostyle"> inside <button class="opblock-summary-control">
-  container.querySelectorAll<HTMLAnchorElement>('button.opblock-summary-control a.nostyle').forEach((anchor) => {
-    const replacement = document.createElement('span');
-    replacement.className = anchor.className;
-    while (anchor.firstChild) {
-      replacement.appendChild(anchor.firstChild);
-    }
-    anchor.replaceWith(replacement);
-  });
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    container.querySelectorAll<HTMLAnchorElement>('button.opblock-summary-control a.nostyle').forEach((anchor) => {
+      if (!anchor.parentNode) return;
+      const replacement = document.createElement('span');
+      replacement.className = anchor.className;
+      while (anchor.firstChild) {
+        replacement.appendChild(anchor.firstChild);
+      }
+      anchor.replaceWith(replacement);
+    });
+  }
 
   // Ensure decorative SVGs inside Swagger buttons are hidden from screen readers
   container.querySelectorAll<SVGElement>('button svg').forEach((svg) => {
-    if (!svg.getAttribute('aria-label') && !svg.getAttribute('aria-hidden')) {
+    const ariaLabel = svg.getAttribute('aria-label');
+    const ariaLabelledBy = svg.getAttribute('aria-labelledby');
+    const ariaHidden = svg.getAttribute('aria-hidden');
+    const hasName =
+      (typeof ariaLabel === 'string' && ariaLabel.trim().length > 0) ||
+      (typeof ariaLabelledBy === 'string' && ariaLabelledBy.trim().length > 0);
+    const hasHidden = typeof ariaHidden === 'string' && ariaHidden.trim().length > 0;
+    if (!hasName && !hasHidden) {
       svg.setAttribute('aria-hidden', 'true');
     }
   });
 }
 
+type SwaggerLoadState = 'idle' | 'loading' | 'ready' | 'error';
+
 export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass: string }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const safeCardBgClass = typeof cardBgClass === 'string' ? cardBgClass : '';
+  const rawSelectLabel = t('docsServerSelectAria');
+  const selectLabel =
+    typeof rawSelectLabel === 'string' && rawSelectLabel.trim().length > 0
+      ? rawSelectLabel.trim()
+      : 'Select API server';
   const swaggerContainerRef = useRef<HTMLDivElement | null>(null);
-  const selectLabelRef = useRef<string>(t('docsServerSelectAria'));
-  selectLabelRef.current = t('docsServerSelectAria');
+  const selectLabelRef = useRef<string>(selectLabel);
+  selectLabelRef.current = selectLabel;
+  const [swaggerState, setSwaggerState] = useState<SwaggerLoadState>('idle');
 
   useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    let cancelled = false;
     let observer: MutationObserver | null = null;
+    const cleanupListeners: Array<() => void> = [];
+
+    function trackElementListener(
+      el: HTMLElement,
+      event: 'load' | 'error',
+      handler: () => void,
+    ): void {
+      if (typeof el.addEventListener === 'function' && typeof el.removeEventListener === 'function') {
+        el.addEventListener(event, handler);
+        cleanupListeners.push(() => el.removeEventListener(event, handler));
+      }
+    }
+
+    function markError() {
+      if (!cancelled) {
+        setSwaggerState('error');
+      }
+    }
 
     function initSwagger() {
-      if ((window as any).SwaggerUIBundle && (window as any).SwaggerUIStandalonePreset) {
-        (window as any).SwaggerUIBundle({
+      if (cancelled) return;
+      const win = window as unknown as {
+        SwaggerUIBundle?: {
+          (config: Record<string, unknown>): unknown;
+          presets?: { apis?: unknown };
+        };
+        SwaggerUIStandalonePreset?: unknown;
+      };
+      const bundle = win.SwaggerUIBundle;
+      const standalonePreset = win.SwaggerUIStandalonePreset;
+      const apisPreset = bundle?.presets?.apis;
+
+      if (typeof bundle !== 'function' || !apisPreset || !standalonePreset || !openApiSpec) {
+        return;
+      }
+
+      try {
+        bundle({
           spec: openApiSpec,
           dom_id: '#swagger-ui-spa-container',
           deepLinking: true,
           validatorUrl: null,
-          presets: [
-            (window as any).SwaggerUIBundle.presets.apis,
-            (window as any).SwaggerUIStandalonePreset,
-          ],
+          presets: [apisPreset, standalonePreset],
           layout: 'StandaloneLayout',
           onComplete: () => {
+            if (cancelled) return;
             patchSwaggerAccessibility(swaggerContainerRef.current, selectLabelRef.current);
+            setSwaggerState('ready');
           },
         });
+      } catch {
+        markError();
+      }
+    }
+
+    function ensurePresetThenInit() {
+      if (cancelled) return;
+      const win = window as unknown as { SwaggerUIStandalonePreset?: unknown };
+      if (win.SwaggerUIStandalonePreset) {
+        initSwagger();
+        return;
+      }
+      const presetId = 'swagger-ui-standalone-preset-js';
+      const existingPreset = document.getElementById(presetId) as HTMLScriptElement | null;
+      if (!existingPreset) {
+        const presetScript = document.createElement('script');
+        presetScript.id = presetId;
+        presetScript.src = '/vendor/swagger-ui/swagger-ui-standalone-preset.js';
+        presetScript.onload = () => initSwagger();
+        presetScript.onerror = () => markError();
+        document.head.appendChild(presetScript);
+      } else {
+        trackElementListener(existingPreset, 'load', () => initSwagger());
+        trackElementListener(existingPreset, 'error', () => markError());
+        initSwagger();
       }
     }
 
     if (swaggerContainerRef.current && typeof MutationObserver !== 'undefined') {
       observer = new MutationObserver(() => {
-        patchSwaggerAccessibility(swaggerContainerRef.current, selectLabelRef.current);
+        if (!cancelled) {
+          patchSwaggerAccessibility(swaggerContainerRef.current, selectLabelRef.current);
+        }
       });
       observer.observe(swaggerContainerRef.current, { childList: true, subtree: true });
     }
+
+    setSwaggerState('loading');
 
     // Dynamically load vendored local Swagger UI bundle JS and CSS (zero external CDN dependencies)
     const linkId = 'swagger-ui-css';
@@ -124,35 +226,42 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     }
 
     const scriptId = 'swagger-ui-bundle-js';
-    const presetId = 'swagger-ui-standalone-preset-js';
-    if (!document.getElementById(scriptId)) {
+    const existingBundle = document.getElementById(scriptId) as HTMLScriptElement | null;
+    if (!existingBundle) {
       const script = document.createElement('script');
       script.id = scriptId;
       script.src = '/vendor/swagger-ui/swagger-ui-bundle.js';
-      script.onload = () => {
-        if (!document.getElementById(presetId)) {
-          const presetScript = document.createElement('script');
-          presetScript.id = presetId;
-          presetScript.src = '/vendor/swagger-ui/swagger-ui-standalone-preset.js';
-          presetScript.onload = () => initSwagger();
-          document.head.appendChild(presetScript);
-        } else {
-          initSwagger();
-        }
-      };
+      script.onload = () => ensurePresetThenInit();
+      script.onerror = () => markError();
       document.head.appendChild(script);
     } else {
-      initSwagger();
+      const win = window as unknown as {
+        SwaggerUIBundle?: unknown;
+        SwaggerUIStandalonePreset?: unknown;
+      };
+      if (win.SwaggerUIBundle && win.SwaggerUIStandalonePreset) {
+        initSwagger();
+      } else if (win.SwaggerUIBundle) {
+        ensurePresetThenInit();
+      } else {
+        trackElementListener(existingBundle, 'load', () => ensurePresetThenInit());
+        trackElementListener(existingBundle, 'error', () => markError());
+        initSwagger();
+      }
     }
 
     return () => {
+      cancelled = true;
       observer?.disconnect();
+      for (const remove of cleanupListeners) {
+        remove();
+      }
     };
   }, []);
 
   useEffect(() => {
-    patchSwaggerAccessibility(swaggerContainerRef.current, t('docsServerSelectAria'));
-  }, [t]);
+    patchSwaggerAccessibility(swaggerContainerRef.current, selectLabel);
+  }, [selectLabel]);
 
   const methodBadgeClass = (method: PlatformEndpointDoc['method']) => {
     if (method === 'WS') {
@@ -164,9 +273,14 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     return 'bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/30';
   };
 
+  const errorBannerText =
+    SWAGGER_LOAD_ERROR_FALLBACK[lang as keyof typeof SWAGGER_LOAD_ERROR_FALLBACK] ??
+    SWAGGER_LOAD_ERROR_FALLBACK.en;
+
   return (
-    <div
-      className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} ${
+    <section
+      aria-label={t('docsTitle')}
+      className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${safeCardBgClass} ${
         isDark ? 'swagger-theme-dark' : 'swagger-theme-light'
       } min-h-0 overflow-y-auto custom-scrollbar`}
     >
@@ -184,7 +298,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
             href="/api/export.csv"
             download="brussels-bike-counters-live.csv"
             onClick={() => trackEvent('data_export', { export_format: 'csv_live', tab_name: 'docs' })}
-            className="px-3 py-1.5 min-h-[32px] inline-flex items-center bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30 font-bold text-xs rounded-xl hover:bg-emerald-200 dark:hover:bg-emerald-500/30 transition-all"
+            className="px-3 py-1.5 min-h-[32px] inline-flex items-center bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30 font-bold text-xs rounded-xl hover:bg-emerald-200 dark:hover:bg-emerald-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400 transition-all"
           >
             {t('docsLiveCsvBtn')}
           </a>
@@ -193,7 +307,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => trackEvent('cta_click', { cta_id: 'docs_openapi_json', tab_name: 'docs' })}
-            className="px-3 py-1.5 min-h-[32px] inline-flex items-center bg-blue-100 text-blue-800 border border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/30 font-bold text-xs rounded-xl hover:bg-blue-200 dark:hover:bg-blue-500/30 transition-all"
+            className="px-3 py-1.5 min-h-[32px] inline-flex items-center bg-blue-100 text-blue-800 border border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/30 font-bold text-xs rounded-xl hover:bg-blue-200 dark:hover:bg-blue-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:focus-visible:ring-blue-400 transition-all"
           >
             {t('docsOpenApiBtn')} &rarr;
           </a>
@@ -201,7 +315,11 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       </div>
 
       {/* Wave 2 Platform Endpoints & Realtime Voice Protocol Quick-Reference */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 mb-6">
+      <div
+        role="region"
+        aria-label={t('docsSubtitle')}
+        className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 mb-6"
+      >
         {PLATFORM_ENDPOINT_HIGHLIGHTS.map((ep) => (
           <div
             key={`${ep.method}:${ep.path}`}
@@ -229,13 +347,36 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         ))}
       </div>
 
+      {swaggerState === 'error' && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className={`mb-4 p-4 rounded-2xl border text-xs font-medium flex items-center justify-between gap-3 flex-wrap ${
+            isDark
+              ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span>{errorBannerText}</span>
+          <a
+            href="/api-docs/openapi.json"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3 py-1.5 min-h-[32px] inline-flex items-center rounded-xl border font-bold bg-white dark:bg-black/30 border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+          >
+            {t('docsOpenApiBtn')}
+          </a>
+        </div>
+      )}
+
       <div
         ref={swaggerContainerRef}
         id="swagger-ui-spa-container"
+        aria-busy={swaggerState === 'loading' ? true : undefined}
         className={`flex-1 rounded-2xl p-3 sm:p-4 border overflow-x-auto transition-colors ${
           isDark ? 'bg-slate-900 border-white/10 text-white' : 'bg-white border-slate-200 text-slate-900 shadow-sm'
         }`}
       />
-    </div>
+    </section>
   );
 }
