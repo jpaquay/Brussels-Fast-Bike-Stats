@@ -707,7 +707,11 @@ export function CounterDetails({
               aria-label={`${t('counterBackfillTitle')} — ${station.id}`}
             >
               {isLoading ? (
-                <div className="h-64 flex items-center justify-center text-slate-600 dark:text-slate-300 text-sm animate-pulse">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="h-64 flex items-center justify-center text-slate-600 dark:text-slate-300 text-sm animate-pulse"
+                >
                   {t('counterLoadingHistory')}
                 </div>
               ) : (

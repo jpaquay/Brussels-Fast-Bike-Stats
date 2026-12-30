@@ -650,13 +650,13 @@ function normalizeLang(raw: unknown): "en" | "fr" | "nl" {
 
 /**
  * RFC-4180 CSV cell serializer with spreadsheet formula-injection neutralization
- * escaping leading `=`, `+`, `-`, `@`, `\t`, `\r` (including after leading ASCII/Unicode whitespace or BOM).
+ * escaping leading `=`, `+`, `-`, `@`, `\t`, `\r`, `\n` (including after leading ASCII/Unicode/zero-width whitespace or BOM).
  */
 export function sanitizeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\t\r]|[\s\u00a0\ufeff]*[=+\-@])/.test(str)) {
+  if (/^(?:[\t\r\n]|[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }

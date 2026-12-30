@@ -123,8 +123,13 @@ export function buildCompareShareUrl(
   stationB: string,
   currentHref?: string
 ): string {
-  const safeA = isValidCounterId(stationA) ? stationA : DEFAULT_STATION_A;
-  const safeB = isValidCounterId(stationB) ? stationB : pickDefaultRivalStation(safeA);
+  const normA = typeof stationA === 'string' ? stationA.trim().toUpperCase() : '';
+  const normB = typeof stationB === 'string' ? stationB.trim().toUpperCase() : '';
+  const safeA = isValidCounterId(normA) ? normA : DEFAULT_STATION_A;
+  const safeB =
+    isValidCounterId(normB) && normB !== safeA
+      ? normB
+      : pickDefaultRivalStation(safeA);
 
   const fallbackOrigin =
     typeof window !== 'undefined' && window.location?.href
@@ -208,6 +213,8 @@ export function computeDuelSummary(
   };
 }
 
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 function extractDailyMap(raw: unknown): Record<string, number> {
   const record = raw as Record<string, unknown> | null | undefined;
   const payload = record?.data ?? record?.history ?? raw;
@@ -217,14 +224,14 @@ function extractDailyMap(raw: unknown): Record<string, number> {
       ? Object.values(payload as Record<string, unknown>)
       : [];
 
-  const map: Record<string, number> = {};
+  const map: Record<string, number> = Object.create(null);
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     const rawDate = item.count_date ?? item.date ?? item.day ?? item.cnt_date;
     if (typeof rawDate !== 'string' && typeof rawDate !== 'number') continue;
-    const dateStr = String(rawDate).replace(/\//g, '-').slice(0, 10);
-    if (dateStr.length < 8) continue;
+    const dateStr = String(rawDate).trim().replace(/\//g, '-').slice(0, 10);
+    if (!ISO_DATE_PREFIX_RE.test(dateStr)) continue;
     const cnt =
       typeof item.count === 'number'
         ? item.count
@@ -578,6 +585,15 @@ export function StationDuelModal({
     return t('duelWinner', { id: winner === 'A' ? stationA.id : stationB.id });
   };
 
+  const liveAnnouncement = copiedShare
+    ? t('duelCopiedLink')
+    : isLoadingHistory
+      ? t('duelLoadingHistory', {
+          stationA: stationA.id,
+          stationB: stationB.id
+        })
+      : '';
+
   if (!isOpen) return null;
 
   return (
@@ -596,6 +612,9 @@ export function StationDuelModal({
         onClick={(e) => e.stopPropagation()}
         className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
       >
+            <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+              {liveAnnouncement}
+            </div>
             {/* Header */}
             <div className="flex flex-wrap justify-between items-start gap-3 pb-4 border-b border-slate-500/20">
               <div className="flex items-center gap-2.5">
@@ -897,7 +916,11 @@ export function StationDuelModal({
                 aria-label={`${t('duelHistoryTitle')} (${stationA.id} vs ${stationB.id})`}
               >
                 {isLoadingHistory ? (
-                  <div className="h-full flex items-center justify-center text-sm text-slate-600 dark:text-slate-300 animate-pulse">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="h-full flex items-center justify-center text-sm text-slate-600 dark:text-slate-300 animate-pulse"
+                  >
                     {t('duelLoadingHistory', {
                       stationA: stationA.id,
                       stationB: stationB.id

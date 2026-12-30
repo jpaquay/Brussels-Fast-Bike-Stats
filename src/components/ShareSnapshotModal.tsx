@@ -519,6 +519,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 {copied ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
                 {copied ? t('copied') : t('copySummary')}
               </button>
+              <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                {copied ? t('copied') : ''}
+              </span>
 
               {canNativeShare && (
                 <button

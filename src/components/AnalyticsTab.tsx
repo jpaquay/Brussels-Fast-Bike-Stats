@@ -888,6 +888,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
               {csvExported ? <Check size={14} aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
               {csvExported ? t('analyticsExportedCsv') : t('analyticsExportCsv')}
             </button>
+            <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+              {csvExported ? t('analyticsExportedCsv') : ''}
+            </span>
             <a
               href="/api/export.csv"
               download="brussels-bike-counters-live.csv"
