@@ -148,12 +148,15 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const activeRequestRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
+  const prevIsOpenRef = useRef(isOpen);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      requestIdRef.current += 1;
       activeRequestRef.current?.abort();
       activeRequestRef.current = null;
     };
@@ -184,18 +187,44 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   } = useLiveVoice({ lang });
 
   useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+    if (wasOpen && !isOpen) {
+      requestIdRef.current += 1;
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
+      setIsLoading(false);
+      disconnect();
+    }
+  }, [disconnect, isOpen]);
+
+  useEffect(() => {
     if (isOpen) {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [chatMessages, isOpen]);
 
-  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs: number): Promise<Response> => {
+  const fetchWithTimeout = async (
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+  ): Promise<{ res: Response | null; aborted: boolean }> => {
     activeRequestRef.current?.abort();
     const controller = new AbortController();
     activeRequestRef.current = controller;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
-      return await fetch(url, { ...init, signal: controller.signal });
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      return { res, aborted: false };
+    } catch (err) {
+      if (controller.signal.aborted && !timedOut) {
+        return { res: null, aborted: true };
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
       if (activeRequestRef.current === controller) {
@@ -229,6 +258,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
 
     setChatInput('');
     setIsLoading(true);
+    const currentRequestId = ++requestIdRef.current;
 
     if (chatMode === 'image' && !forceInput) {
       setChatMode('chat');
@@ -237,7 +267,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
       ]);
       try {
-        const res = await fetchWithTimeout(
+        const { res, aborted } = await fetchWithTimeout(
           '/api/image',
           {
             method: 'POST',
@@ -246,8 +276,9 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           },
           IMAGE_REQUEST_TIMEOUT_MS,
         );
+        if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         const data = await safeParseJson(res);
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         if (res.ok && isSafeGeneratedImageUrl(data?.imageUrl)) {
           setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl as string, type: 'image' }]);
         } else if (data?.throttled || (typeof data?.text === 'string' && data.text.trim())) {
@@ -262,10 +293,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           ]);
         }
       } catch {
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        if (isMountedRef.current) setIsLoading(false);
+        if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
       }
       return;
     }
@@ -277,7 +308,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
       ]);
       try {
-        const res = await fetchWithTimeout(
+        const { res, aborted } = await fetchWithTimeout(
           '/api/maps-chat',
           {
             method: 'POST',
@@ -286,8 +317,9 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           },
           CHAT_REQUEST_TIMEOUT_MS,
         );
+        if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         const data = await safeParseJson(res);
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         const urlsText = res.ok ? formatSafeMapUrlsSection(data?.urls, t('gracqMapSourcesHeading')) : '';
         const bodyText = getSafeApiMessage(data, urlsText ? '' : t('gracqError'));
         const combined = bodyText + urlsText;
@@ -301,10 +333,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           },
         ]);
       } catch {
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        if (isMountedRef.current) setIsLoading(false);
+        if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
       }
       return;
     }
@@ -325,7 +357,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         body = { dataContext: text, lang };
       }
 
-      const res = await fetchWithTimeout(
+      const { res, aborted } = await fetchWithTimeout(
         endpoint,
         {
           method: 'POST',
@@ -334,8 +366,9 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         },
         CHAT_REQUEST_TIMEOUT_MS,
       );
+      if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
       const data = await safeParseJson(res);
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
 
       setChatMessages((prev) => [
         ...prev,
@@ -346,10 +379,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         },
       ]);
     } catch {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
       setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
     } finally {
-      if (isMountedRef.current) setIsLoading(false);
+      if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
     }
   };
 
@@ -397,7 +430,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 <div className="w-10 h-10 bg-blue-700 rounded-xl flex items-center justify-center shadow-inner">
                   <Sparkles className="w-5 h-5 text-white" aria-hidden="true" />
                 </div>
-                <div className="absolute -bottom-1 -right-1 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full" />
+                <div
+                  className="absolute -bottom-1 -right-1 w-3 h-3 bg-emerald-500 border-2 border-white rounded-full"
+                  aria-hidden="true"
+                />
               </div>
               <div>
                 <h2 id="gracq-drawer-title" className="font-bold text-sm">
@@ -463,18 +499,23 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           {/* Live Voice 2.0 Status Bar */}
           {(isConnected || isReconnecting || voiceError || goAwayNotice) && (
             <div
-              role="status"
-              aria-live="polite"
+              role={voiceError ? 'alert' : 'status'}
+              aria-live={voiceError ? 'assertive' : 'polite'}
+              aria-atomic="true"
               className={`px-4 py-2 border-b text-[11px] flex flex-col gap-1 ${
-                isDark
-                  ? 'border-white/10 bg-blue-950/40 text-blue-200'
-                  : 'border-blue-100 bg-blue-50 text-blue-900'
+                voiceError
+                  ? isDark
+                    ? 'border-red-500/30 bg-red-950/50 text-red-200'
+                    : 'border-red-200 bg-red-50 text-red-900'
+                  : isDark
+                    ? 'border-white/10 bg-blue-950/40 text-blue-200'
+                    : 'border-blue-100 bg-blue-50 text-blue-900'
               }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-bold">
                   <span
-                    className={`w-2 h-2 rounded-full ${
+                    className={`w-2 h-2 rounded-full shrink-0 ${
                       voiceError
                         ? 'bg-red-500'
                         : isReconnecting
@@ -503,6 +544,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                   {isSpeaking && (
                     <button
                       type="button"
+                      aria-label={t('voiceMuteBtn')}
                       onClick={() => {
                         trackEvent('voice_session', {
                           action: 'mute',
@@ -519,6 +561,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                   {isConnected && (
                     <button
                       type="button"
+                      aria-label={t('voiceDisconnectBtn')}
                       onClick={() => {
                         trackEvent('voice_session', {
                           action: 'disconnect',
@@ -535,7 +578,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 </div>
               </div>
               {(inputTranscript || outputTranscript) && (
-                <p className="text-[10px] opacity-85 truncate">
+                <p
+                  className="text-[10px] opacity-85 truncate"
+                  title={outputTranscript || inputTranscript}
+                >
                   {outputTranscript || inputTranscript}
                 </p>
               )}
@@ -546,6 +592,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           <div
             role="log"
             aria-live="polite"
+            aria-busy={isLoading}
             aria-label={t('gracqAssistant')}
             className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar"
           >
@@ -563,6 +610,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
+                  role={msg.isError ? 'alert' : undefined}
                   className={`p-3 rounded-2xl text-sm leading-relaxed max-w-[90%] ${
                     msg.role === 'user'
                       ? 'bg-blue-700 text-white rounded-tr-sm'
@@ -587,7 +635,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                         urlTransform={sanitizeMarkdownUrl}
                         components={MARKDOWN_COMPONENTS}
                       >
-                        {msg.text}
+                        {typeof msg.text === 'string' ? msg.text : ''}
                       </ReactMarkdown>
                     </div>
                   )}
@@ -647,7 +695,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                     if (isRecording) {
                       stopRecording();
                     } else {
-                      startRecording();
+                      Promise.resolve(startRecording()).catch(() => {});
                     }
                   }}
                   className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
@@ -675,7 +723,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                       capture_mode: captureMode,
                       ui_lang: lang,
                     });
-                    connect();
+                    Promise.resolve(connect()).catch(() => {});
                   }}
                   className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
                     isDark
