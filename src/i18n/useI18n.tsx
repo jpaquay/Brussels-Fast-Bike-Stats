@@ -54,8 +54,16 @@ const I18nContext = createContext<I18nContextValue>({
 function readUrlLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get('lang');
+    const search = typeof window.location?.search === 'string' ? window.location.search : '';
+    const params = new URLSearchParams(search);
+    let raw = params.get('lang');
+    if (!raw && typeof window.location?.hash === 'string') {
+      const hash = window.location.hash;
+      const qIdx = hash.indexOf('?');
+      if (qIdx !== -1) {
+        raw = new URLSearchParams(hash.slice(qIdx + 1)).get('lang');
+      }
+    }
     if (!raw) return null;
     const lowered = raw.trim().toLowerCase();
     if (SUPPORTED_LANGS.includes(lowered as SupportedLang)) {
@@ -109,14 +117,18 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handlePopState = () => {
+    const handleLocationChange = () => {
       const urlLang = readUrlLang();
       if (urlLang && urlLang !== lang) {
         setLangState(urlLang);
       }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', handleLocationChange);
+    window.addEventListener('hashchange', handleLocationChange);
+    return () => {
+      window.removeEventListener('popstate', handleLocationChange);
+      window.removeEventListener('hashchange', handleLocationChange);
+    };
   }, [lang]);
 
   const setLang = useCallback((nextLang: SupportedLang) => {

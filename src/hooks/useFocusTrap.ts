@@ -35,10 +35,22 @@ function safeFocus(el: HTMLElement | null | undefined): void {
   }
 }
 
+function isElementDisabled(el: HTMLElement): boolean {
+  if (el.hasAttribute('disabled')) return true;
+  if (typeof el.matches === 'function') {
+    try {
+      if (el.matches(':disabled')) return true;
+    } catch {
+      // Ignore selector errors in synthetic DOM mocks
+    }
+  }
+  return false;
+}
+
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) =>
-      !el.hasAttribute('disabled') &&
+      !isElementDisabled(el) &&
       el.tabIndex >= 0 &&
       el.getAttribute('tabindex') !== '-1' &&
       el.getAttribute('aria-hidden') !== 'true' &&
@@ -128,6 +140,7 @@ export function useFocusTrap({
       }
 
       if (event.key !== 'Tab') return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
 
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
@@ -158,15 +171,21 @@ export function useFocusTrap({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', handleKeyDown, true);
       const stackIdx = activeTrapStack.lastIndexOf(trapToken);
+      const wasTopmost = stackIdx !== -1 && stackIdx === activeTrapStack.length - 1;
       if (stackIdx !== -1) {
         activeTrapStack.splice(stackIdx, 1);
       }
       const restoreTarget = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (restoreTarget && restoreTarget.isConnected) {
+      if (wasTopmost && restoreTarget && restoreTarget.isConnected) {
         restoreRafRef.current = window.requestAnimationFrame(() => {
           restoreRafRef.current = null;
-          if (restoreTarget.isConnected) {
+          if (
+            activeTrapStack.length <= stackIdx &&
+            restoreTarget.isConnected &&
+            !isElementDisabled(restoreTarget) &&
+            isElementVisible(restoreTarget)
+          ) {
             safeFocus(restoreTarget);
           }
         });
