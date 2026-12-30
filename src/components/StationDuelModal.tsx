@@ -273,10 +273,9 @@ function buildFallbackSeries(
   const points: DuelHistoryPoint[] = [];
 
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
+    const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - i));
     const fullDate = d.toISOString().slice(0, 10);
-    const dow = d.getDay();
+    const dow = d.getUTCDay();
     const weekendFactor = dow === 0 || dow === 6 ? 0.56 : 1.0;
     const waveA = 0.88 + 0.16 * Math.sin(i * 0.45);
     const waveB = 0.88 + 0.16 * Math.cos(i * 0.42 + 0.6);
