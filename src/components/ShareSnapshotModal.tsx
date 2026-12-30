@@ -18,6 +18,7 @@ import {
 import { useI18n } from '../i18n/useI18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { trackEvent } from '../services/analytics';
+import { isAbortError } from '../services/fetchWithRetry';
 
 export interface ShareSnapshotModalProps {
   isOpen: boolean;
@@ -35,17 +36,65 @@ function safeFinite(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-function triggerBlobDownload(content: string, mimeType: string, filename: string): void {
+function fallbackExecCopy(text: string): boolean {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return false;
+  }
+  let textarea: HTMLTextAreaElement | null = null;
+  try {
+    textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select?.();
+    const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
+    return typeof exec === 'function' ? Boolean(exec.call(document, 'copy')) : false;
+  } catch {
+    return false;
+  } finally {
+    if (textarea && textarea.parentNode) {
+      textarea.parentNode.removeChild(textarea);
+    }
+  }
+}
+
+function isNativeShareAbort(err: unknown): boolean {
+  if (isAbortError(err)) return true;
+  if (err && typeof err === 'object') {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === 'string' && message.includes('AbortError')) return true;
+  }
+  return false;
+}
+
+function triggerBlobDownload(content: string, mimeType: string, filename: string): boolean {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return false;
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
   try {
-    a.click();
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      document.body.removeChild(a);
+    }
+    return true;
+  } catch {
+    return false;
   } finally {
-    document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
@@ -173,10 +222,21 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
 }) => {
   const { t, formatNumber, localizeCorridor } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isOpenRef = useRef<boolean>(isOpen);
+  const isMountedRef = useRef<boolean>(true);
+  isOpenRef.current = isOpen;
 
   useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -185,6 +245,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
         copyTimerRef.current = null;
       }
       setCopied(false);
+      setCopyFailed(false);
     }
     return () => {
       if (copyTimerRef.current) {
@@ -201,7 +262,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const temp =
     weather && Number.isFinite(weather.temperature) ? `${weather.temperature}°C` : '—';
   const topCorridor = Array.isArray(corridorReport?.corridors)
-    ? corridorReport.corridors[0]
+    ? corridorReport.corridors.find((c) => Boolean(c && c.corridor))
     : undefined;
   const eco = corridorReport?.ecoImpact;
   const co2AvoidedKg = safeFinite(eco?.co2AvoidedKg);
@@ -244,6 +305,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       station_id: selectedStationId,
       tab_name: 'dashboard',
     });
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
     try {
       const canvas = renderPulseCanvas({
         title: t('appTitle'),
@@ -284,18 +346,45 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       station_id: selectedStationId,
       tab_name: 'dashboard',
     });
+    let didCopy = false;
     try {
-      if (navigator.clipboard?.writeText) {
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
         await navigator.clipboard.writeText(summaryText);
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopied(false);
-        }, 2200);
+        didCopy = true;
       }
     } catch {
-      // Clipboard unavailable in restricted context
+      didCopy = false;
+    }
+
+    if (!didCopy) {
+      didCopy = fallbackExecCopy(summaryText);
+    }
+
+    if (!isMountedRef.current || !isOpenRef.current) return;
+
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+
+    if (didCopy) {
+      setCopied(true);
+      setCopyFailed(false);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopied(false);
+        }
+      }, 2200);
+    } else {
+      setCopied(false);
+      setCopyFailed(true);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopyFailed(false);
+        }
+      }, 4000);
     }
   };
 
@@ -312,8 +401,11 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
           text: summaryText,
           url: shareUrl,
         });
-      } catch {
-        // User cancelled share sheet
+      } catch (err) {
+        if (isNativeShareAbort(err)) return;
+        if (!isMountedRef.current || !isOpenRef.current) return;
+        // Recover from non-abort share failures by falling back to clipboard copy
+        await handleCopySummary();
       }
     }
   };
@@ -324,8 +416,12 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       station_id: selectedStationId,
       tab_name: 'dashboard',
     });
-    const csv = formatCorridorReportAsCsv(corridorReport);
-    triggerBlobDownload(csv, 'text/csv;charset=utf-8', `brussels-bike-corridors-${dateStamp}.csv`);
+    try {
+      const csv = formatCorridorReportAsCsv(corridorReport);
+      triggerBlobDownload(csv, 'text/csv;charset=utf-8', `brussels-bike-corridors-${dateStamp}.csv`);
+    } catch {
+      // Export unavailable when report or DOM APIs are restricted
+    }
   };
 
   const handleExportJson = () => {
@@ -334,12 +430,16 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       station_id: selectedStationId,
       tab_name: 'dashboard',
     });
-    const json = formatCorridorReportAsJson(corridorReport, { pretty: true });
-    triggerBlobDownload(
-      json,
-      'application/json;charset=utf-8',
-      `brussels-bike-corridors-${dateStamp}.json`,
-    );
+    try {
+      const json = formatCorridorReportAsJson(corridorReport, { pretty: true });
+      triggerBlobDownload(
+        json,
+        'application/json;charset=utf-8',
+        `brussels-bike-corridors-${dateStamp}.json`,
+      );
+    } catch {
+      // Export unavailable when report or DOM APIs are restricted
+    }
   };
 
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -520,7 +620,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 {copied ? t('copied') : t('copySummary')}
               </button>
               <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-                {copied ? t('copied') : ''}
+                {copied ? t('copied') : copyFailed ? shareUrl : ''}
               </span>
 
               {canNativeShare && (
@@ -533,6 +633,18 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 </button>
               )}
             </div>
+            {copyFailed && (
+              <p
+                data-testid="share-copy-fallback"
+                className={`mt-2 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border ${
+                  isDark
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                    : 'bg-amber-50 border-amber-300 text-amber-900'
+                }`}
+              >
+                {shareUrl}
+              </p>
+            )}
 
             {/* Open-Data Export Triggers */}
             <div
