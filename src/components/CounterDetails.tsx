@@ -56,6 +56,16 @@ const COUNTER_CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
 const COUNTER_BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
 
 /**
+ * Normalize an unknown count to a finite non-negative number, or return fallback.
+ */
+export function sanitizeNonNegativeCount(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  return fallback;
+}
+
+/**
  * Serialize a station's daily historical counts into an RFC-4180 CSV with
  * spreadsheet formula-injection neutralization and CRLF line endings.
  */
@@ -107,6 +117,7 @@ export function CounterDetails({
 
   const [dailyData, setDailyData] = useState<DailyHistoryRow[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [historyError, setHistoryError] = useState<boolean>(false);
   const [showDuelModal, setShowDuelModal] = useState<boolean>(false);
   const [records, setRecords] = useState<{
     bestDay: { date: string | null; count: number };
@@ -120,14 +131,17 @@ export function CounterDetails({
 
   const drawerRef = useRef<HTMLDivElement | null>(null);
 
+  const safeCounterId = typeof counterId === 'string' ? counterId : '';
+
   const station = useMemo<StationMetadata>(() => {
+    const displayId = safeCounterId || 'UNKNOWN';
     return (
-      getStationById(counterId) ?? {
-        id: counterId,
-        shortLabel: `${counterId} — Brussels Station`,
-        street: `${counterId} Brussels Station`,
-        caption: `${counterId} Brussels Station`,
-        photo: `/images/counters/${counterId}.webp`,
+      (safeCounterId ? getStationById(safeCounterId) : undefined) ?? {
+        id: displayId,
+        shortLabel: `${displayId} — Brussels Station`,
+        street: `${displayId} Brussels Station`,
+        caption: `${displayId} Brussels Station`,
+        photo: `/images/counters/${displayId}.webp`,
         postalCode: '1000',
         commune: 'Brussels-City',
         district: 'Brussels',
@@ -142,7 +156,7 @@ export function CounterDetails({
         peakDayLabel: '4,100 bikes'
       }
     );
-  }, [counterId]);
+  }, [safeCounterId]);
 
   const corridorMeta = CORRIDOR_MAP[station.corridor];
 
@@ -168,13 +182,29 @@ export function CounterDetails({
 
     const fetchHistoryData = async () => {
       setIsLoading(true);
+      setHistoryError(false);
+      const resetToBaseline = () => {
+        const safePeakDay = sanitizeNonNegativeCount(station.peakDayBikes, 0);
+        setDailyData([]);
+        setRecords({
+          bestDay: { date: null, count: safePeakDay },
+          bestMonth: { monthKey: null, count: safePeakDay * 22 },
+          totalPeriod: 0
+        });
+      };
       try {
         const res = await fetchWithRetry(
-          `/api/bike-history-query?featureID=${encodeURIComponent(counterId)}&startDate=${startDate}&endDate=${endDate}`,
+          `/api/bike-history-query?featureID=${encodeURIComponent(safeCounterId)}&startDate=${startDate}&endDate=${endDate}`,
           { signal: controller.signal },
           { retries: 1 }
         );
-        if (res.ok === false) return;
+        if (res.ok === false) {
+          if (!controller.signal.aborted) {
+            resetToBaseline();
+            setHistoryError(true);
+          }
+          return;
+        }
         const raw = await res.json();
 
         const rawDataObj = raw?.data || raw?.history || raw;
@@ -189,25 +219,31 @@ export function CounterDetails({
         let maxDayDate: string | null = null;
         let totalSum = 0;
 
-        entries.forEach((item: Record<string, unknown>) => {
-          if (!item) return;
+        entries.forEach((item: unknown) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+          const record = item as Record<string, unknown>;
           const rawDate =
-            item.count_date || item.date || item.day || item.cnt_date || 'Unknown';
+            record.count_date ?? record.date ?? record.day ?? record.cnt_date;
           const dateStr =
-            rawDate !== 'Unknown'
-              ? String(rawDate).replace(/\//g, '-').slice(0, 10)
-              : 'Unknown';
-          const cnt =
-            typeof item.count === 'number'
-              ? item.count
-              : typeof item.cnt === 'number'
-                ? item.cnt
-                : typeof item.value === 'number'
-                  ? item.value
+            typeof rawDate === 'string' && rawDate.trim()
+              ? rawDate.trim().replace(/\//g, '-').slice(0, 10)
+              : typeof rawDate === 'number' && Number.isFinite(rawDate)
+                ? String(rawDate).slice(0, 10)
+                : 'Unknown';
+          const rawCnt =
+            typeof record.count === 'number'
+              ? record.count
+              : typeof record.cnt === 'number'
+                ? record.cnt
+                : typeof record.value === 'number'
+                  ? record.value
                   : 0;
-          if (dateStr !== 'Unknown') {
-            totalSum += cnt;
-            dayMap[dateStr] = (dayMap[dateStr] || 0) + cnt;
+          const cnt = sanitizeNonNegativeCount(rawCnt, 0);
+          if (dateStr && dateStr !== 'Unknown') {
+            const nextTotal = totalSum + cnt;
+            totalSum = Number.isFinite(nextTotal) ? nextTotal : totalSum;
+            const nextDay = (dayMap[dateStr] || 0) + cnt;
+            dayMap[dateStr] = Number.isFinite(nextDay) ? nextDay : (dayMap[dateStr] || 0);
           }
         });
 
@@ -215,13 +251,14 @@ export function CounterDetails({
         const sortedDates = Object.keys(dayMap).sort();
 
         const dailySeries: DailyHistoryRow[] = sortedDates.map((d) => {
-          const c = dayMap[d];
+          const c = sanitizeNonNegativeCount(dayMap[d], 0);
           if (c > maxDayCount) {
             maxDayCount = c;
             maxDayDate = d;
           }
           const monthKey = d.slice(0, 7);
-          monthSums[monthKey] = (monthSums[monthKey] || 0) + c;
+          const nextMonth = (monthSums[monthKey] || 0) + c;
+          monthSums[monthKey] = Number.isFinite(nextMonth) ? nextMonth : (monthSums[monthKey] || 0);
 
           return { date: d.length >= 10 ? d.slice(5) : d, fullDate: d, count: c };
         });
@@ -235,16 +272,17 @@ export function CounterDetails({
           }
         });
 
+        const safePeakDay = sanitizeNonNegativeCount(station.peakDayBikes, 0);
         if (!controller.signal.aborted) {
           setDailyData(dailySeries);
           setRecords({
             bestDay: {
               date: maxDayDate,
-              count: maxDayCount || station.peakDayBikes
+              count: maxDayCount || safePeakDay
             },
             bestMonth: {
               monthKey: bestMonthKey,
-              count: bestMonthCount || Math.round(totalSum * 0.9) || station.peakDayBikes * 22
+              count: bestMonthCount || Math.round(totalSum * 0.9) || safePeakDay * 22
             },
             totalPeriod: totalSum
           });
@@ -252,6 +290,10 @@ export function CounterDetails({
       } catch (err: unknown) {
         if (!isAbortError(err)) {
           console.error('Failed to load counter history', err);
+          if (!controller.signal.aborted) {
+            resetToBaseline();
+            setHistoryError(true);
+          }
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -262,12 +304,17 @@ export function CounterDetails({
 
     fetchHistoryData();
     return () => controller.abort();
-  }, [counterId, startDate, endDate, station.peakDayBikes]);
+  }, [safeCounterId, startDate, endDate, station.peakDayBikes]);
 
   const bestMonthDisplay = useMemo(() => {
-    if (!records.bestMonth.monthKey) return t('counterSelectedPeriod');
+    if (!records.bestMonth.monthKey || !/^\d{4}-\d{2}$/.test(records.bestMonth.monthKey)) {
+      return t('counterSelectedPeriod');
+    }
     const [y, m] = records.bestMonth.monthKey.split('-');
     const monthIdx = parseInt(m, 10) - 1;
+    if (!Number.isFinite(monthIdx) || monthIdx < 0 || monthIdx > 11) {
+      return t('counterSelectedPeriod');
+    }
     const monthName = localizeMonthFull(monthIdx);
     return monthName ? `${monthName} ${y}` : t('counterSelectedPeriod');
   }, [records.bestMonth.monthKey, localizeMonthFull, t]);
@@ -308,7 +355,7 @@ export function CounterDetails({
   const handleDownloadCsv = () => {
     if (dailyData.length === 0) return;
     const csv = buildStationHistoryCsv(station, dailyData);
-    const safeId = station.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeId = (station.id || 'station').replace(/[^a-zA-Z0-9_-]/g, '_');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -445,6 +492,7 @@ export function CounterDetails({
                   }`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  aria-label={`${t('counterMapsBtn')} — ${station.id}`}
                   onClick={() =>
                     trackEvent('cta_click', {
                       cta_id: 'google_maps_station',
@@ -500,9 +548,12 @@ export function CounterDetails({
                     {t('counterTodayTotal')}
                   </p>
                   <h3 className="text-2xl font-black text-blue-700 dark:text-blue-400 mt-0.5 tabular-nums">
-                    {liveCount?.day_cnt !== undefined
-                      ? formatNumber(liveCount.day_cnt)
-                      : formatNumber(station.peakDayBikes)}
+                    {formatNumber(
+                      sanitizeNonNegativeCount(
+                        liveCount?.day_cnt,
+                        sanitizeNonNegativeCount(station.peakDayBikes, 0)
+                      )
+                    )}
                   </h3>
                   <p className="text-[10px] text-slate-600 dark:text-slate-300 mt-0.5">{t('counterTodaySub')}</p>
                 </div>
@@ -516,9 +567,12 @@ export function CounterDetails({
                     {t('counterPastHour')}
                   </p>
                   <h3 className="text-2xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
-                    {liveCount?.hour_cnt !== undefined
-                      ? formatNumber(liveCount.hour_cnt)
-                      : formatNumber(station.peakHourBikes)}
+                    {formatNumber(
+                      sanitizeNonNegativeCount(
+                        liveCount?.hour_cnt,
+                        sanitizeNonNegativeCount(station.peakHourBikes, 0)
+                      )
+                    )}
                   </h3>
                   <p className="text-[10px] text-slate-600 dark:text-slate-300 mt-0.5">{t('counterPastHourSub')}</p>
                 </div>
@@ -591,7 +645,7 @@ export function CounterDetails({
                       isDark ? 'text-emerald-400' : 'text-emerald-700'
                     }`}
                   >
-                    {formatNumber(records.bestDay.count)}
+                    {formatNumber(sanitizeNonNegativeCount(records.bestDay.count, 0))}
                   </h4>
                   <p
                     className={`text-[10px] font-bold mt-0.5 tabular-nums ${
@@ -620,7 +674,7 @@ export function CounterDetails({
                       isDark ? 'text-blue-400' : 'text-blue-700'
                     }`}
                   >
-                    {formatNumber(records.bestMonth.count)}
+                    {formatNumber(sanitizeNonNegativeCount(records.bestMonth.count, 0))}
                   </h4>
                   <p
                     className={`text-[10px] font-bold mt-0.5 ${
@@ -649,7 +703,7 @@ export function CounterDetails({
                       isDark ? 'text-amber-400' : 'text-amber-700'
                     }`}
                   >
-                    {formatNumber(records.totalPeriod)}
+                    {formatNumber(sanitizeNonNegativeCount(records.totalPeriod, 0))}
                   </h4>
                   <p
                     className={`text-[10px] font-bold mt-0.5 ${
@@ -738,6 +792,14 @@ export function CounterDetails({
                 >
                   {t('counterLoadingHistory')}
                 </div>
+              ) : historyError && dailyData.length === 0 ? (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="h-64 flex items-center justify-center text-rose-700 dark:text-rose-300 text-xs rounded-2xl border border-dashed border-rose-500/40 bg-rose-500/5 px-4 text-center"
+                >
+                  {t('ecoUnavailable')}
+                </div>
               ) : dailyData.length === 0 ? (
                 <div
                   role="status"
@@ -783,7 +845,7 @@ export function CounterDetails({
                       {dailyData.map((row) => (
                         <tr key={row.fullDate}>
                           <td>{row.fullDate}</td>
-                          <td>{formatNumber(row.count)}</td>
+                          <td>{formatNumber(sanitizeNonNegativeCount(row.count, 0))}</td>
                         </tr>
                       ))}
                     </tbody>
