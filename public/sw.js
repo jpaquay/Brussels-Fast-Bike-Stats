@@ -16,6 +16,7 @@ const API_CACHE_MAX_AGE_MS = 60 * 60 * 1000;
 
 const PRECACHE_ASSETS = [
   '/',
+  '/boot.css',
   '/manifest.webmanifest',
   '/favicon.png',
 ];
@@ -39,16 +40,26 @@ const STATIC_ASSET_PATTERN =
 const NO_CACHE_DIRECTIVE_PATTERN = /\b(?:no-store|private)\b/i;
 
 function isBypassedPath(pathname) {
-  let decoded = pathname;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return true;
+  const candidates = new Set([pathname, pathname.replace(/\/{2,}/g, '/')]);
+  let current = pathname;
+  for (let pass = 0; pass < 2; pass++) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    candidates.add(decoded);
+    candidates.add(decoded.replace(/\/{2,}/g, '/'));
+    if (decoded === current) break;
+    current = decoded;
   }
-  return (
-    NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(pathname)) ||
-    NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(decoded))
-  );
+  for (const candidate of candidates) {
+    if (NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(candidate))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function shouldBypassCacheStorage(response) {
@@ -92,11 +103,17 @@ function isFreshEnough(response) {
   return age >= -60_000 && age <= API_CACHE_MAX_AGE_MS;
 }
 
+function isHtmlResponse(response) {
+  const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
+  return contentType.includes('text/html');
+}
+
 function isCacheableBasicResponse(response) {
   return Boolean(
     response &&
       response.ok &&
       response.type === 'basic' &&
+      !response.redirected &&
       response.status !== 204 &&
       response.status !== 205 &&
       response.status !== 206,
@@ -199,9 +216,9 @@ async function networkFirstApi(request) {
       const fallback = await matchApiFallback(cache, request);
       return fallback || offlineResponse('Offline and no cached data available.', true);
     }
-    if (cache && shouldBypassCacheStorage(response)) {
+    if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
       await cache.delete(request).catch(() => {});
-    } else if (cache && isCacheableBasicResponse(response) && !hasVaryStar(response)) {
+    } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
       try {
         const headers = new Headers(response.headers);
         headers.set('x-sw-cached-at', String(Date.now()));
@@ -342,9 +359,9 @@ async function staleWhileRevalidateStatic(request, event) {
       if (!response) {
         return cached || offlineResponse('Offline and static asset not cached.', false);
       }
-      if (cache && shouldBypassCacheStorage(response)) {
+      if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
         await cache.delete(request).catch(() => {});
-      } else if (cache && isCacheableBasicResponse(response) && !hasVaryStar(response)) {
+      } else if (cache && isCacheableBasicResponse(response)) {
         try {
           await cache.put(request, response.clone()).catch(() => {});
         } catch {
