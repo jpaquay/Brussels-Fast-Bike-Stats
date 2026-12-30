@@ -26,6 +26,13 @@ import { LANG_LABELS, SUPPORTED_LANGS, type SupportedLang } from './i18n/transla
 import { setAnalyticsContext, trackEvent } from './services/analytics';
 import { fetchWithRetry, isAbortError } from './services/fetchWithRetry';
 import { useFocusTrap } from './hooks/useFocusTrap';
+import {
+  TAB_SHORTCUT_KEYS,
+  useAppKeyboardShortcuts,
+  type AppShortcutAction,
+} from './hooks/useKeyboardShortcuts';
+
+const STATION_META_BY_ID = new Map(STATIONS.map((s) => [s.id, s]));
 
 const MapTab = lazy(() => import('./components/MapTab').then((m) => ({ default: m.MapTab })));
 const AnalyticsTab = lazy(() =>
@@ -779,16 +786,42 @@ export default function App() {
     };
   }, [bikeData, corridorReport, selectedCounterId]);
 
+  const hasOpenOverlay =
+    showInfoModal || isPrivacyOpen || showDetailsModal || showShareModal || isChatOpen;
+
+  const handleGlobalShortcut = useCallback(
+    (action: AppShortcutAction) => {
+      if (action.type === 'tab') {
+        handleTabChange(action.tab, TAB_TO_PATH[action.tab]);
+      } else if (action.type === 'toggle-theme') {
+        const nextTheme = theme === 'dark' ? 'light' : 'dark';
+        trackEvent('theme_change', { ui_theme: nextTheme, tab_name: activeTab });
+        setTheme(nextTheme);
+      } else if (action.type === 'toggle-chat') {
+        trackEvent('cta_click', { cta_id: 'shortcut_gracq_ai', tab_name: activeTab });
+        openChatDrawer();
+      } else if (action.type === 'open-share') {
+        trackEvent('cta_click', { cta_id: 'shortcut_share_pulse', tab_name: activeTab });
+        openShareModal();
+      }
+    },
+    [handleTabChange, theme, activeTab, openChatDrawer, openShareModal],
+  );
+
+  useAppKeyboardShortcuts({
+    enabled: !hasOpenOverlay,
+    onAction: handleGlobalShortcut,
+  });
+
   const topPodiumStations = useMemo(() => {
     if (!dashboardMetrics.hasLiveBikeData) return [];
-    const stationMetaMap = new Map(STATIONS.map((s) => [s.id, s]));
     const badges = [`🥇 ${t('rank1')}`, `🥈 ${t('rank2')}`, `🥉 ${t('rank3')}`];
     return [...corridorReport.stations]
       .filter((s) => s.liveDayCount > 0)
       .sort((a, b) => b.liveDayCount - a.liveDayCount)
       .slice(0, 3)
       .map((s, idx) => {
-        const meta = stationMetaMap.get(s.stationId);
+        const meta = STATION_META_BY_ID.get(s.stationId);
         return {
           cId: s.stationId,
           name: meta ? `${meta.street}, ${meta.postalCode}` : s.shortLabel,
@@ -964,6 +997,8 @@ export default function App() {
                   key={item.tab}
                   href={item.path}
                   aria-current={isActive ? 'page' : undefined}
+                  aria-keyshortcuts={TAB_SHORTCUT_KEYS[item.tab]}
+                  title={`${item.label} (${TAB_SHORTCUT_KEYS[item.tab]})`}
                   onClick={(e) => handleTabChange(item.tab, item.path, e)}
                   className={`relative px-2.5 py-1 min-h-[26px] inline-flex items-center rounded-full text-xs font-bold transition-colors ${textClass} ${
                     isActive
@@ -1027,8 +1062,9 @@ export default function App() {
                   ? 'hover:bg-white/10 text-emerald-400'
                   : 'hover:bg-emerald-50 text-emerald-700'
               }`}
-              title={t('sharePulse')}
+              title={`${t('sharePulse')} (S)`}
               aria-label={t('sharePulse')}
+              aria-keyshortcuts="s"
             >
               <Share2 size={15} aria-hidden="true" />
             </button>
@@ -1059,8 +1095,9 @@ export default function App() {
                     ? 'bg-white shadow-md text-amber-700 font-bold'
                     : 'text-slate-300 hover:text-white'
                 }`}
-                title={t('lightMode')}
+                title={`${t('lightMode')} (T)`}
                 aria-label={t('lightMode')}
+                aria-keyshortcuts="t"
                 aria-pressed={!isDark}
               >
                 <Sun size={13} aria-hidden="true" />
@@ -1073,8 +1110,9 @@ export default function App() {
                     ? 'bg-[#2A2D35] shadow-lg text-blue-400 font-bold'
                     : 'text-slate-700 hover:text-slate-900'
                 }`}
-                title={t('darkMode')}
+                title={`${t('darkMode')} (T)`}
                 aria-label={t('darkMode')}
+                aria-keyshortcuts="t"
                 aria-pressed={isDark}
               >
                 <Moon size={13} aria-hidden="true" />
@@ -1092,6 +1130,8 @@ export default function App() {
             trackEvent('cta_click', { cta_id: 'open_gracq_ai', tab_name: activeTab });
             openChatDrawer();
           }}
+          aria-keyshortcuts="g"
+          title={`${t('gracqAssistant')} (G)`}
           className="fixed bottom-20 sm:bottom-16 right-4 sm:right-6 z-40 px-4 py-2.5 min-h-[40px] bg-blue-700 text-white rounded-2xl font-bold text-xs flex items-center gap-2 shadow-2xl hover:bg-blue-600 transition-all border border-blue-400/40 hover:scale-105 cursor-pointer"
         >
           <Sparkles size={16} className="text-amber-300 animate-pulse" aria-hidden="true" /> {t('gracqAssistant')}

@@ -1,7 +1,70 @@
 import React from 'react';
 import { CloudSun, Wind, Droplets, RefreshCw, Clock, ShieldCheck } from 'lucide-react';
-import type { BrusselsWeatherReport, RideabilityTier } from '../services/weatherEngine';
+import type { BrusselsWeatherReport, HourlyForecastPoint, RideabilityTier } from '../services/weatherEngine';
 import { useI18n } from '../i18n/useI18n';
+
+export const SPARKLINE_WIDTH = 260;
+export const SPARKLINE_HEIGHT = 52;
+
+function toClampedFinite(value: unknown, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function toNonNegativeFinite(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
+  return value;
+}
+
+export interface SparklineMetrics {
+  points: Array<{
+    time: string;
+    precipitationProbability: number;
+    windGusts: number;
+  }>;
+  maxRainPct: number;
+  maxGusts: number;
+  scaleMaxGusts: number;
+  windLinePoints: string;
+  hasLine: boolean;
+}
+
+/**
+ * Sanitize and compute safe SVG geometry for the hourly rain % & wind gusts sparkline,
+ * defending against empty, single-point, negative, and non-finite forecast values.
+ */
+export function computeSparklineMetrics(
+  rawHourly: readonly HourlyForecastPoint[] | null | undefined,
+  chartW = SPARKLINE_WIDTH,
+  chartH = SPARKLINE_HEIGHT,
+): SparklineMetrics {
+  const points = (Array.isArray(rawHourly) ? rawHourly.slice(0, 24) : []).map((h) => ({
+    time: typeof h?.time === 'string' ? h.time : '',
+    precipitationProbability: toClampedFinite(h?.precipitationProbability, 0, 100),
+    windGusts: toNonNegativeFinite(h?.windGusts),
+  }));
+
+  const maxRainPct = points.reduce((m, p) => Math.max(m, p.precipitationProbability), 0);
+  const maxGusts = points.reduce((m, p) => Math.max(m, p.windGusts), 0);
+  const scaleMaxGusts = Math.max(40, maxGusts);
+
+  const windLinePoints = points
+    .map((pt, idx) => {
+      const x = points.length > 1 ? (idx / (points.length - 1)) * chartW : chartW / 2;
+      const y = chartH - (Math.min(scaleMaxGusts, pt.windGusts) / scaleMaxGusts) * (chartH - 8) - 4;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  return {
+    points,
+    maxRainPct,
+    maxGusts,
+    scaleMaxGusts,
+    windLinePoints,
+    hasLine: points.length > 1,
+  };
+}
 
 export interface RideabilityCardProps {
   weather: BrusselsWeatherReport | null;
@@ -144,24 +207,18 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - score / 100);
 
-  // Hourly Rain % + Wind Gusts sparkline (up to 24 points)
-  const hourly = Array.isArray(weather?.hourly) ? weather.hourly.slice(0, 24) : [];
-  const chartW = 260;
-  const chartH = 52;
-  const maxGusts = Math.max(40, ...hourly.map((h) => h.windGusts || 0));
+  // Hourly Rain % + Wind Gusts sparkline (up to 24 points, sanitized for non-finite inputs)
+  const chartW = SPARKLINE_WIDTH;
+  const chartH = SPARKLINE_HEIGHT;
+  const sparkline = computeSparklineMetrics(weather?.hourly, chartW, chartH);
+  const hourly = sparkline.points;
 
   const bestWindowStart = weather?.bestRideWindow?.startTime;
   const bestWindowIdx = bestWindowStart
     ? hourly.findIndex((h) => h.time === bestWindowStart)
     : -1;
 
-  const windLinePoints = hourly
-    .map((pt, idx) => {
-      const x = hourly.length > 1 ? (idx / (hourly.length - 1)) * chartW : chartW / 2;
-      const y = chartH - (Math.min(maxGusts, Math.max(0, pt.windGusts)) / maxGusts) * (chartH - 8) - 4;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+  const windLinePoints = sparkline.windLinePoints;
 
   const extractHour = (iso?: string) => {
     if (!iso) return '';
@@ -355,7 +412,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             viewBox={`0 0 ${chartW} ${chartH}`}
             className="w-full h-12 overflow-visible"
             role="img"
-            aria-label={`${t('hourlyForecastTitle')}: ${Math.max(...hourly.map((h) => h.precipitationProbability))}% max ${t('rainChance')}, ${Math.max(...hourly.map((h) => h.windGusts))} km/h max ${t('gustsLabel')}`}
+            aria-label={`${t('hourlyForecastTitle')}: ${sparkline.maxRainPct}% max ${t('rainChance')}, ${sparkline.maxGusts} km/h max ${t('gustsLabel')}`}
           >
             <title>{t('hourlyForecastTitle')}</title>
             {/* Highlight Best 2-Hour Window */}

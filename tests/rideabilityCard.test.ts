@@ -552,10 +552,10 @@ describe('RideabilityCard unit & accessibility tests', () => {
         }),
       });
 
-      // Accessible sparkline SVG with title & dynamic maxima aria-label
+      // Accessible sparkline SVG with title & dynamic clamped maxima aria-label
       assert.match(
         html,
-        /<svg[^>]*role="img"[^>]*aria-label="24h Rain % &amp; Wind Gusts: 125% max rain, 80 km\/h max gusts"/,
+        /<svg[^>]*role="img"[^>]*aria-label="24h Rain % &amp; Wind Gusts: 100% max rain, 80 km\/h max gusts"/,
       );
       assert.match(html, /<title>24h Rain % &amp; Wind Gusts<\/title>/);
 

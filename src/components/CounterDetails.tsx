@@ -658,6 +658,7 @@ export function CounterDetails({
                         aria-selected={activePreset === preset}
                         tabIndex={activePreset === preset ? 0 : -1}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                           let nextIdx = -1;
                           if (e.key === 'ArrowRight') nextIdx = (idx + 1) % arr.length;
                           else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + arr.length) % arr.length;
@@ -717,6 +718,14 @@ export function CounterDetails({
                 >
                   {t('counterLoadingHistory')}
                 </div>
+              ) : dailyData.length === 0 ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="h-64 flex items-center justify-center text-slate-600 dark:text-slate-300 text-xs rounded-2xl border border-dashed border-slate-500/25"
+                >
+                  {t('ecoUnavailable')}
+                </div>
               ) : (
                 <>
                   <ResponsiveContainer width="100%" height={240}>
@@ -726,33 +735,34 @@ export function CounterDetails({
                       <YAxis stroke={chartTheme.axisStroke} fontSize={10} />
                       <Tooltip
                         contentStyle={chartTheme.tooltipStyle}
-                        formatter={(val: unknown) => [
-                          `${formatNumber(Number(val) || 0)} ${t('bikesUnit')}`,
-                          t('counterTodayTotal')
-                        ]}
+                        formatter={(val: unknown) => {
+                          const n = Number(val);
+                          return [
+                            `${formatNumber(Number.isFinite(n) ? n : 0)} ${t('bikesUnit')}`,
+                            t('counterTodayTotal')
+                          ];
+                        }}
                       />
                       <Bar dataKey="count" fill="#10b981" radius={COUNTER_BAR_RADIUS} />
                     </BarChart>
                   </ResponsiveContainer>
-                  {dailyData.length > 0 && (
-                    <table className="sr-only">
-                      <caption>{t('a11yChartDataSummary')}: {station.id}</caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">{t('a11yDateColumn')}</th>
-                          <th scope="col">{t('a11yCountColumn')}</th>
+                  <table className="sr-only">
+                    <caption>{t('a11yChartDataSummary')}: {station.id}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{t('a11yDateColumn')}</th>
+                        <th scope="col">{t('a11yCountColumn')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dailyData.map((row) => (
+                        <tr key={row.fullDate}>
+                          <td>{row.fullDate}</td>
+                          <td>{formatNumber(row.count)}</td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {dailyData.map((row) => (
-                          <tr key={row.fullDate}>
-                            <td>{row.fullDate}</td>
-                            <td>{formatNumber(row.count)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
+                      ))}
+                    </tbody>
+                  </table>
                 </>
               )}
             </div>

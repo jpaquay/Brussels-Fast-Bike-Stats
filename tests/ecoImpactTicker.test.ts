@@ -241,6 +241,7 @@ function renderTickerElementTree(
   const prevDispatcher = internals.H;
   internals.H = {
     useContext: () => ctxValue,
+    useMemo: <T,>(factory: () => T) => factory(),
   };
   try {
     return EcoImpactTicker(props) as React.ReactNode;
