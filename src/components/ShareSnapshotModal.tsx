@@ -40,16 +40,20 @@ function fallbackExecCopy(text: string): boolean {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
     return false;
   }
+  const prevFocused = (document.activeElement ?? null) as (HTMLElement & { isConnected?: boolean }) | null;
   let textarea: HTMLTextAreaElement | null = null;
   try {
     textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');
+    textarea.setAttribute('aria-hidden', 'true');
+    textarea.setAttribute('tabindex', '-1');
     textarea.style.position = 'fixed';
     textarea.style.left = '-9999px';
     textarea.style.opacity = '0';
     document.body.appendChild(textarea);
     textarea.select?.();
+    textarea.setSelectionRange?.(0, text.length);
     const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
     return typeof exec === 'function' ? Boolean(exec.call(document, 'copy')) : false;
   } catch {
@@ -57,6 +61,20 @@ function fallbackExecCopy(text: string): boolean {
   } finally {
     if (textarea && textarea.parentNode) {
       textarea.parentNode.removeChild(textarea);
+    }
+    if (
+      prevFocused &&
+      prevFocused !== document.body &&
+      prevFocused !== textarea &&
+      prevFocused.isConnected !== false &&
+      typeof prevFocused.focus === 'function' &&
+      document.activeElement !== prevFocused
+    ) {
+      try {
+        prevFocused.focus();
+      } catch {
+        // Ignore focus restoration errors on detached or non-focusable nodes
+      }
     }
   }
 }
@@ -286,7 +304,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     : '—';
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
-  const shareUrl = typeof window !== 'undefined' ? window.location.href : 'https://fb.netdev.be';
+  const shareUrl = typeof window !== 'undefined' && window.location?.href ? window.location.href : 'https://fb.netdev.be';
   const summaryText = [
     `🚴 ${t('appTitle')} (${dateStamp})`,
     `${t('snapshotYtd')}: ${ytdStr}`,
@@ -379,12 +397,6 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     } else {
       setCopied(false);
       setCopyFailed(true);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        if (isMountedRef.current) {
-          setCopyFailed(false);
-        }
-      }, 4000);
     }
   };
 
@@ -449,10 +461,13 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   return (
     <div
       className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
-      onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-snapshot-title"
+      aria-describedby="share-snapshot-subtitle"
+      onClick={(e) => {
+        if (!e || e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         ref={dialogRef}
@@ -470,7 +485,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 <h3 id="share-snapshot-title" className="text-lg font-black flex items-center gap-2">
                   <Share2 size={18} className="text-emerald-700 dark:text-emerald-400" aria-hidden="true" /> {t('shareModalTitle')}
                 </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                <p id="share-snapshot-subtitle" className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                   {t('shareModalSubtitle')}
                 </p>
               </div>
@@ -478,6 +493,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={t('closeModal')}
+                aria-keyshortcuts="Escape"
                 className={`p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   isDark
                     ? 'hover:bg-white/10 text-slate-300 hover:text-white'
@@ -610,10 +626,15 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
               <button
                 type="button"
                 onClick={handleCopySummary}
+                aria-describedby={copyFailed ? 'share-copy-fallback' : undefined}
                 className={`flex-1 min-w-[160px] px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
-                  isDark
-                    ? 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
-                    : 'bg-slate-100 border-slate-200 hover:bg-slate-200 text-slate-900'
+                  copyFailed
+                    ? isDark
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
+                      : 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100'
+                    : isDark
+                      ? 'bg-white/10 border-white/15 hover:bg-white/15 text-white'
+                      : 'bg-slate-100 border-slate-200 hover:bg-slate-200 text-slate-900'
                 }`}
               >
                 {copied ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
@@ -635,8 +656,11 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
             </div>
             {copyFailed && (
               <p
+                id="share-copy-fallback"
                 data-testid="share-copy-fallback"
-                className={`mt-2 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border ${
+                tabIndex={0}
+                aria-label={t('copySummary')}
+                className={`mt-2 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
                   isDark
                     ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                     : 'bg-amber-50 border-amber-300 text-amber-900'
@@ -707,6 +731,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
+                aria-keyshortcuts="Escape"
                 className="px-4 py-2 bg-slate-800 dark:bg-white/10 text-white rounded-xl text-xs font-bold hover:bg-slate-700 dark:hover:bg-white/20 transition-colors cursor-pointer"
               >
                 {t('closeModal')}
