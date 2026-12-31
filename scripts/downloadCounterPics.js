@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import https from 'https';
+import { pathToFileURL } from 'url';
 
 const DEST_DIR = path.join(process.cwd(), 'public', 'images', 'counters');
 
@@ -9,7 +10,7 @@ if (!fs.existsSync(DEST_DIR)) {
 }
 
 // 18 Verified high-resolution urban cycling JPEG photography for Brussels counter stations
-const COUNTER_IMAGE_SOURCES = {
+export const COUNTER_IMAGE_SOURCES = {
   'CB1101': 'https://images.unsplash.com/photo-1507035895480-2b3156c31fc8?auto=format&fit=crop&w=800&q=80',
   'CB1142': 'https://images.unsplash.com/photo-1485965120184-e220f721d03e?auto=format&fit=crop&w=800&q=80',
   'CB1143': 'https://images.unsplash.com/photo-1511994298241-608e28f14fde?auto=format&fit=crop&w=800&q=80',
@@ -30,19 +31,24 @@ const COUNTER_IMAGE_SOURCES = {
   'CVT387': 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?auto=format&fit=crop&w=800&q=80'
 };
 
-async function downloadFile(url, destPath) {
+export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs) {
   return new Promise((resolve, reject) => {
-    const file = fs.createWriteStream(destPath);
-    https.get(url, (response) => {
+    const file = fsImpl.createWriteStream(destPath);
+    httpsImpl.get(url, (response) => {
       if (response.statusCode === 301 || response.statusCode === 302) {
-        return downloadFile(response.headers.location, destPath).then(resolve).catch(reject);
+        return downloadFile(response.headers.location, destPath, httpsImpl, fsImpl).then(resolve).catch(reject);
+      }
+      if (response.statusCode !== 200) {
+        file.close();
+        return fsImpl.unlink(destPath, () => reject(new Error(`Failed with HTTP ${response.statusCode}`)));
       }
       response.pipe(file);
       file.on('finish', () => {
         file.close(resolve);
       });
     }).on('error', (err) => {
-      fs.unlink(destPath, () => reject(err));
+      file.close();
+      fsImpl.unlink(destPath, () => reject(err));
     });
   });
 }
@@ -61,4 +67,6 @@ async function runDownload() {
   console.log("All counter station pictures downloaded successfully.");
 }
 
-runDownload();
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runDownload();
+}
