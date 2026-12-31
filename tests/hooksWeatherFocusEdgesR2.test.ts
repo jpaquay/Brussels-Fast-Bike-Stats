@@ -44,7 +44,7 @@ describe('hooksWeatherFocusEdgesR2 comprehensive offline tests', () => {
     it('isEditableTarget guards form controls and ARIA text roles', () => {
       assert.equal(isEditableTarget(null), false);
       assert.equal(isEditableTarget(undefined), false);
-      assert.equal(isEditableTarget({}), false);
+      assert.equal(isEditableTarget({} as unknown as EventTarget), false);
 
       const inputEl = {
         tagName: 'INPUT',
@@ -52,7 +52,7 @@ describe('hooksWeatherFocusEdgesR2 comprehensive offline tests', () => {
         getAttribute: (name: string) => (name === 'type' ? 'text' : null),
         parentElement: null,
       };
-      assert.equal(isEditableTarget(inputEl), true);
+      assert.equal(isEditableTarget(inputEl as unknown as EventTarget), true);
 
       const ceEl = {
         tagName: 'DIV',
@@ -60,7 +60,7 @@ describe('hooksWeatherFocusEdgesR2 comprehensive offline tests', () => {
         getAttribute: () => null,
         parentElement: null,
       };
-      assert.equal(isEditableTarget(ceEl), true);
+      assert.equal(isEditableTarget(ceEl as unknown as EventTarget), true);
 
       const roleEl = {
         tagName: 'DIV',
@@ -68,7 +68,7 @@ describe('hooksWeatherFocusEdgesR2 comprehensive offline tests', () => {
         getAttribute: (name: string) => (name === 'role' ? 'textbox' : null),
         parentElement: null,
       };
-      assert.equal(isEditableTarget(roleEl), true);
+      assert.equal(isEditableTarget(roleEl as unknown as EventTarget), true);
 
       const cyclicEl: any = {
         tagName: 'SPAN',
