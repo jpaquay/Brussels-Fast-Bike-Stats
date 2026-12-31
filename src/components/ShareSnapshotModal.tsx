@@ -461,13 +461,13 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   return (
     <div
       className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4"
-      onClick={(e) => {
-        if (!e || e.target === e.currentTarget) onClose();
-      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-snapshot-title"
       aria-describedby="share-snapshot-subtitle"
+      onClick={(e) => {
+        if (!e || e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         ref={dialogRef}
