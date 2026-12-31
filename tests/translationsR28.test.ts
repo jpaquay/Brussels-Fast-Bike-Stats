@@ -49,7 +49,7 @@ describe('[BFBS-SINGLE-UTIL-R28] Translations & i18n Deep Edge Cases & Invariant
       assert.ok(typeof translated === 'string' && translated.length > 0);
     }
     // Unknown key returns key itself
-    assert.equal(translate('en', 'unknown.key.foo.bar' as Parameters<typeof t>[0]), 'unknown.key.foo.bar' as Parameters<typeof t>[0]);
+    assert.equal(translate('en', 'unknown.key.foo.bar' as Parameters<typeof translate>[1]), 'unknown.key.foo.bar');
   });
 
   it('localizeCorridorForLang and commune helpers handle valid inputs and fallback gracefully', () => {
