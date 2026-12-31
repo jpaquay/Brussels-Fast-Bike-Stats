@@ -95,16 +95,20 @@ function fallbackExecCopy(text: string): boolean {
   if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
     return false;
   }
+  const prevFocused = (document.activeElement ?? null) as (HTMLElement & { isConnected?: boolean }) | null;
   let textarea: HTMLTextAreaElement | null = null;
   try {
     textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');
+    textarea.setAttribute('aria-hidden', 'true');
+    textarea.setAttribute('tabindex', '-1');
     textarea.style.position = 'fixed';
     textarea.style.left = '-9999px';
     textarea.style.opacity = '0';
     document.body.appendChild(textarea);
     textarea.select?.();
+    textarea.setSelectionRange?.(0, text.length);
     const exec = (document as Document & { execCommand?: (cmd: string) => boolean }).execCommand;
     return typeof exec === 'function' ? Boolean(exec.call(document, 'copy')) : false;
   } catch {
@@ -112,6 +116,20 @@ function fallbackExecCopy(text: string): boolean {
   } finally {
     if (textarea && textarea.parentNode) {
       textarea.parentNode.removeChild(textarea);
+    }
+    if (
+      prevFocused &&
+      prevFocused !== document.body &&
+      prevFocused !== textarea &&
+      prevFocused.isConnected !== false &&
+      typeof prevFocused.focus === 'function' &&
+      document.activeElement !== prevFocused
+    ) {
+      try {
+        prevFocused.focus();
+      } catch {
+        // Ignore focus restoration errors on detached or non-focusable nodes
+      }
     }
   }
 }
@@ -506,6 +524,16 @@ export function StationDuelModal({
   // Focus trap, Escape key & initial focus restoration for accessibility
   useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
 
+  // Clear stale copy/fallback state when switching station pairs
+  useEffect(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedShare(false);
+    setCopyFailed(false);
+  }, [stationAId, stationBId]);
+
   // Keep `?compare=A,B` reflected in browser URL while open
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
@@ -677,12 +705,6 @@ export function StationDuelModal({
     } else {
       setCopiedShare(false);
       setCopyFailed(true);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        if (isMountedRef.current) {
-          setCopyFailed(false);
-        }
-      }, 4000);
     }
   };
 
@@ -744,7 +766,7 @@ export function StationDuelModal({
     <div
       className="fixed inset-0 bg-black/70 backdrop-blur-md z-[60] flex items-center justify-center p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!e || e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -752,6 +774,7 @@ export function StationDuelModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="station-duel-title"
+        aria-describedby="station-duel-subtitle"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
         className={`w-full max-w-5xl max-h-[92vh] rounded-3xl border p-5 sm:p-6 flex flex-col overflow-y-auto custom-scrollbar outline-none ${surfaceClass}`}
@@ -769,7 +792,7 @@ export function StationDuelModal({
                   <h2 id="station-duel-title" className="text-xl font-black tracking-tight">
                     {t('duelTitle')}
                   </h2>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">{t('duelSubtitle')}</p>
+                  <p id="station-duel-subtitle" className="text-xs text-slate-600 dark:text-slate-300">{t('duelSubtitle')}</p>
                 </div>
               </div>
 
@@ -777,12 +800,17 @@ export function StationDuelModal({
                 <button
                   type="button"
                   onClick={handleCopyShareLink}
+                  aria-describedby={copyFailed ? 'duel-copy-fallback' : undefined}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
                     copiedShare
                       ? 'bg-emerald-700 text-white border-emerald-700 shadow-md'
-                      : isDark
-                        ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                      : copyFailed
+                        ? isDark
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
+                          : 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100'
+                        : isDark
+                          ? 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+                          : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
                   }`}
                   title={shareUrl}
                 >
@@ -796,6 +824,7 @@ export function StationDuelModal({
                   type="button"
                   onClick={onClose}
                   aria-label={t('duelCloseAria')}
+                  aria-keyshortcuts="Escape"
                   className={`p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                     isDark
                       ? 'bg-white/10 hover:bg-white/20 text-white'
@@ -808,8 +837,11 @@ export function StationDuelModal({
             </div>
             {copyFailed && (
               <p
+                id="duel-copy-fallback"
                 data-testid="duel-copy-fallback"
-                className={`mt-3 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border ${
+                tabIndex={0}
+                aria-label={t('duelShareLink', { pair: `${stationA.id},${stationB.id}` })}
+                className={`mt-3 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
                   isDark
                     ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                     : 'bg-amber-50 border-amber-300 text-amber-900'
@@ -1292,6 +1324,23 @@ export function StationDuelModal({
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Footer */}
+            <div className="pt-4 mt-4 border-t border-slate-500/20 flex justify-between items-center gap-3">
+              <span className="text-[10px] text-slate-600 dark:text-slate-300">{t('closeHint')}</span>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-keyshortcuts="Escape"
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  isDark
+                    ? 'bg-white/10 text-white hover:bg-white/20'
+                    : 'bg-slate-800 text-white hover:bg-slate-700'
+                }`}
+              >
+                {t('closeModal')}
+              </button>
             </div>
       </div>
     </div>
