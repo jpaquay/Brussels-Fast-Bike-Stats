@@ -45,11 +45,11 @@ describe('[BFBS-SINGLE-UTIL-R28] Translations & i18n Deep Edge Cases & Invariant
 
   it('translate retrieves keys across all supported languages with graceful fallbacks', () => {
     for (const lang of SUPPORTED_LANGS) {
-      const translated = translate(lang, 'nav.map');
+      const translated = translate(lang, 'navMap');
       assert.ok(typeof translated === 'string' && translated.length > 0);
     }
     // Unknown key returns key itself
-    assert.equal(translate('en', 'unknown.key.foo.bar'), 'unknown.key.foo.bar');
+    assert.equal(translate('en', 'unknown.key.foo.bar' as Parameters<typeof t>[0]), 'unknown.key.foo.bar' as Parameters<typeof t>[0]);
   });
 
   it('localizeCorridorForLang and commune helpers handle valid inputs and fallback gracefully', () => {
