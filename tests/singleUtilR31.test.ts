@@ -2,6 +2,9 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { renderSwaggerCss, renderSwaggerHtml, renderSwaggerInitJs } from "../src/data/swaggerDocs.ts";
 
+// Prevent server.ts from binding PORT=3000 or launching Vite middleware during tests
+process.env.SKIP_STANDALONE_START = "1";
+
 const serverModule = await import("../server.ts");
 const { buildGracqSystemInstruction, resetServerStateForTesting } = serverModule;
 
