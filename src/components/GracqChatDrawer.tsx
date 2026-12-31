@@ -200,7 +200,13 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      chatEndRef.current?.scrollIntoView?.({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
     }
   }, [chatMessages, isOpen]);
 
@@ -410,6 +416,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="gracq-drawer-title"
+        tabIndex={-1}
         className="fixed top-0 right-0 h-full w-full sm:w-[420px] z-50 shadow-2xl transition-transform duration-200"
       >
         <div
@@ -452,7 +459,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 title={t('mapsGrounding')}
                 aria-label={t('mapsGrounding')}
                 aria-pressed={chatMode === 'map'}
-                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   chatMode === 'map'
                     ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40'
                     : isDark
@@ -468,7 +475,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 title={t('generateImage')}
                 aria-label={t('generateImage')}
                 aria-pressed={chatMode === 'image'}
-                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   chatMode === 'image'
                     ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40'
                     : isDark
@@ -483,7 +490,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   isDark
                     ? 'bg-white/10 hover:bg-white/20 text-white'
                     : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
@@ -553,7 +560,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                         });
                         stopAllPlayback();
                       }}
-                      className="px-2 py-1 min-h-[24px] rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer"
+                      className="px-2 py-1 min-h-[24px] rounded bg-amber-500/20 hover:bg-amber-500/30 font-bold text-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       {t('voiceMuteBtn')}
                     </button>
@@ -570,7 +577,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                         });
                         disconnect();
                       }}
-                      className="px-2 py-1 min-h-[24px] rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer"
+                      className="px-2 py-1 min-h-[24px] rounded bg-slate-500/20 hover:bg-slate-500/30 font-bold text-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       {t('voiceDisconnectBtn')}
                     </button>
@@ -588,10 +595,20 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
             </div>
           )}
 
+          {/* Polite mode announcement for assistive technology */}
+          <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {chatMode === 'map'
+              ? t('mapsGrounding')
+              : chatMode === 'image'
+                ? t('generateImage')
+                : ''}
+          </div>
+
           {/* Chat Messages */}
           <div
             role="log"
             aria-live="polite"
+            aria-relevant="additions text"
             aria-busy={isLoading}
             aria-label={t('gracqAssistant')}
             className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar"
@@ -645,6 +662,8 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
             {isLoading && (
               <div className="flex justify-start">
                 <div
+                  role="status"
+                  aria-live="polite"
                   className={`p-3 rounded-2xl text-sm rounded-tl-sm flex items-center gap-2 ${
                     isDark ? 'bg-black/40 text-slate-300' : 'bg-slate-100 text-slate-700'
                   }`}
@@ -666,7 +685,15 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
               <input
                 ref={inputRef}
                 type="text"
-                aria-label={t('gracqAssistant')}
+                autoComplete="off"
+                enterKeyHint="send"
+                aria-label={
+                  chatMode === 'image'
+                    ? t('gracqPlaceholderImage')
+                    : chatMode === 'map'
+                      ? t('gracqPlaceholderMap')
+                      : t('gracqPlaceholderChat')
+                }
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder={
@@ -676,7 +703,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                       ? t('gracqPlaceholderMap')
                       : t('gracqPlaceholderChat')
                 }
-                className={`flex-1 pl-4 pr-10 py-2.5 rounded-xl text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
+                className={`flex-1 pl-4 pr-11 py-2.5 rounded-xl text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-all ${
                   isDark
                     ? 'bg-white/5 focus:bg-white/10 text-white placeholder:text-slate-400'
                     : 'bg-white border border-slate-300 focus:border-blue-600 text-slate-900 placeholder:text-slate-500 shadow-sm'
@@ -686,6 +713,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
               {isConnected ? (
                 <button
                   type="button"
+                  aria-pressed={isRecording}
                   onClick={() => {
                     trackEvent('voice_session', {
                       action: isRecording ? 'stop_recording' : 'start_recording',
@@ -698,7 +726,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                       Promise.resolve(startRecording()).catch(() => {});
                     }
                   }}
-                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                     isRecording
                       ? 'text-red-500 animate-pulse bg-red-500/10'
                       : isDark
@@ -725,7 +753,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                     });
                     Promise.resolve(connect()).catch(() => {});
                   }}
-                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center ${
+                  className={`absolute right-12 p-1.5 min-w-[28px] min-h-[28px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                     isDark
                       ? 'text-blue-400 hover:text-blue-300 hover:bg-white/10'
                       : 'text-blue-700 hover:text-blue-800 hover:bg-blue-50'
@@ -741,7 +769,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 type="submit"
                 disabled={!chatInput.trim() || isLoading}
                 aria-label={t('gracqSendAria')}
-                className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center hover:bg-blue-600 disabled:opacity-50 disabled:hover:bg-blue-700 transition-colors shrink-0 shadow-sm cursor-pointer"
+                className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center hover:bg-blue-600 disabled:opacity-50 disabled:hover:bg-blue-700 transition-colors shrink-0 shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
               >
                 <Send size={16} aria-hidden="true" />
               </button>
