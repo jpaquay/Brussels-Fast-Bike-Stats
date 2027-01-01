@@ -164,7 +164,10 @@ function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null
     }
     const targetMs = Date.parse(trimmed);
     if (Number.isFinite(targetMs)) {
-      return Math.min(maxDelayMs, Math.max(0, Math.round(targetMs - Date.now())));
+      const deltaMs = targetMs - Date.now();
+      if (Number.isFinite(deltaMs)) {
+        return Math.min(maxDelayMs, Math.max(0, Math.round(deltaMs)));
+      }
     }
   } catch {
     // Ignore hostile headers getter errors

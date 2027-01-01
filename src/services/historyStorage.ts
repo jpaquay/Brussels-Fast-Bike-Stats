@@ -471,6 +471,10 @@ export function sanitizeHistoryRecords(
 ): Record<string, HistoricalCountRecord> {
   const clean: Record<string, any> = {};
   if (!isPlainRecord(raw)) return clean;
+  const safeFallbackId =
+    typeof fallbackFeatureID === 'string' && VALID_COUNTERS.has(fallbackFeatureID)
+      ? fallbackFeatureID
+      : 'CB1101';
 
   let kept = 0;
   for (const key of safeOwnKeys(raw)) {
@@ -518,7 +522,7 @@ export function sanitizeHistoryRecords(
     const featureID =
       typeof rawEntryFeatureId === 'string' && VALID_COUNTERS.has(rawEntryFeatureId)
         ? rawEntryFeatureId
-        : fallbackFeatureID;
+        : safeFallbackId;
 
     clean[key] = {
       featureID,
@@ -782,7 +786,7 @@ export function computeReconciledStats(
   liveDataMap?: { [counterId: string]: any } | null,
   source: TelemetryCacheSource = 'reconciled'
 ): AggregatedStatsResponse {
-  const now = new Date();
+  const now = new Date(Date.now());
   const currentYear = now.getUTCFullYear();
   const currentMonthIdx = now.getUTCMonth(); // 0 = Jan, 8 = Sep
   const currentDay = now.getUTCDate();
@@ -1019,19 +1023,44 @@ async function revalidateAggregatedStats(
   try {
     let activeLiveMap = liveDataMap;
     if (!activeLiveMap) {
+      let res: Response | undefined;
+      let bodyConsumed = false;
       try {
-        const res = await fetch('https://data.mobility.brussels/bike/api/counts/?request=live', {
+        res = await fetch('https://data.mobility.brussels/bike/api/counts/?request=live', {
           headers: { 'Accept-Encoding': 'identity' },
           redirect: 'error',
           signal: AbortSignal.timeout(5000)
         });
-        if (res && res.ok) {
-          const json = await res.json();
-          activeLiveMap = isPlainRecord(json?.data) ? json.data : null;
-        } else {
+        let resOk = false;
+        try {
+          resOk = Boolean(res && res.ok);
+        } catch {
+          resOk = false;
+        }
+        if (!resOk) {
           cancelResponseBodySafe(res);
+          bodyConsumed = true;
+        } else {
+          let contentType = '';
+          try {
+            const rawCt = res.headers?.get?.('content-type');
+            contentType = typeof rawCt === 'string' ? rawCt.toLowerCase() : '';
+          } catch {
+            contentType = '';
+          }
+          if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+            cancelResponseBodySafe(res);
+            bodyConsumed = true;
+          } else {
+            bodyConsumed = true;
+            const json = await res.json();
+            activeLiveMap = isPlainRecord(json?.data) ? json.data : null;
+          }
         }
       } catch (e) {
+        if (!bodyConsumed && res) {
+          cancelResponseBodySafe(res);
+        }
         // Fallback to reference curve if upstream is unreachable
       }
     }
@@ -1087,7 +1116,8 @@ export async function getAggregatedStats(
     const nowUtc = new Date(now);
     const periodRolledOver =
       cachedAggregatedStats.currentYear !== nowUtc.getUTCFullYear() ||
-      cachedAggregatedStats.currentMonthIdx !== nowUtc.getUTCMonth();
+      cachedAggregatedStats.currentMonthIdx !== nowUtc.getUTCMonth() ||
+      cachedAggregatedStats.currentDay !== nowUtc.getUTCDate();
     const stale =
       periodRolledOver ||
       ageMs < -AGGREGATED_CLOCK_SKEW_TOLERANCE_MS ||
@@ -1115,7 +1145,7 @@ export async function getAggregatedStats(
   } else if (localAggKind === 'file') {
     try {
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
-      const nowUtc = new Date();
+      const nowUtc = new Date(now);
       const currentMonthIdx = nowUtc.getUTCMonth();
       const currentMonthName = MONTHS[currentMonthIdx];
       const currentYear = nowUtc.getUTCFullYear();

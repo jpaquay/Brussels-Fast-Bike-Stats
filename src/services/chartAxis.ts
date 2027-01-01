@@ -190,7 +190,7 @@ export function computeSafeAxisUpperBound(
 
   if (maxVal <= 0) return minMax;
   const target = maxVal * (1 + headroomRatio);
-  if (!Number.isFinite(target)) return maxVal;
+  if (!Number.isFinite(target)) return Math.max(minMax, maxVal);
   if (target <= minMax) return minMax;
   return niceAxisMax(target);
 }
