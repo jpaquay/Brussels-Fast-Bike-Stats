@@ -146,6 +146,33 @@ function safeCancelAnimationFrame(rafId: number): void {
   }
 }
 
+function safeIsConnected(el: HTMLElement | null | undefined): boolean {
+  if (!el || typeof el !== 'object') return false;
+  try {
+    return el.isConnected !== false;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetActiveElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    return document.activeElement ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isHtmlElementInstance(node: unknown): node is HTMLElement {
+  if (!node || typeof node !== 'object' || typeof HTMLElement === 'undefined') return false;
+  try {
+    return node instanceof HTMLElement;
+  } catch {
+    return false;
+  }
+}
+
 function safeFocus(el: HTMLElement | null | undefined): void {
   if (!el || typeof el.focus !== 'function') return;
   try {
@@ -206,6 +233,8 @@ export interface UseFocusTrapOptions {
   containerRef: RefObject<HTMLElement | null>;
   onClose?: () => void;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /** Set to false when the caller manages focus restoration externally (e.g. native <dialog> handoff). */
+  restoreFocus?: boolean;
 }
 
 /**
@@ -217,6 +246,7 @@ export function useFocusTrap({
   containerRef,
   onClose,
   initialFocusRef,
+  restoreFocus = true,
 }: UseFocusTrapOptions): void {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restoreRafRef = useRef<number | null>(null);
@@ -224,6 +254,8 @@ export function useFocusTrap({
   onCloseRef.current = onClose;
   const initialFocusRefRef = useRef(initialFocusRef);
   initialFocusRefRef.current = initialFocusRef;
+  const restoreFocusRef = useRef(restoreFocus);
+  restoreFocusRef.current = restoreFocus;
 
   useEffect(() => {
     return () => {
@@ -246,9 +278,10 @@ export function useFocusTrap({
     trapOpenGeneration += 1;
     activeTrapStack.push(trapToken);
 
-    const previouslyFocused = document.activeElement;
+    const previouslyFocused = safeGetActiveElement();
     if (
-      previouslyFocused instanceof HTMLElement &&
+      restoreFocusRef.current &&
+      isHtmlElementInstance(previouslyFocused) &&
       previouslyFocused !== document.body &&
       previouslyFocused !== document.documentElement &&
       !safeContains(containerRef.current, previouslyFocused)
@@ -261,12 +294,12 @@ export function useFocusTrap({
     const focusInitial = () => {
       if (activeTrapStack[activeTrapStack.length - 1] !== trapToken) return;
       const container = containerRef.current;
-      if (!container || container.isConnected === false) return;
+      if (!container || !safeIsConnected(container)) return;
 
       const preferred = initialFocusRefRef.current?.current;
       if (
         preferred &&
-        preferred.isConnected !== false &&
+        safeIsConnected(preferred) &&
         safeContains(container, preferred) &&
         !isElementDisabled(preferred) &&
         !isAriaHiddenTrue(preferred) &&
@@ -285,10 +318,14 @@ export function useFocusTrap({
       }
     };
 
-    const rafId =
-      typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(focusInitial)
-        : null;
+    let rafId: number | null = null;
+    if (typeof window.requestAnimationFrame === 'function') {
+      try {
+        rafId = window.requestAnimationFrame(focusInitial);
+      } catch {
+        rafId = null;
+      }
+    }
     if (rafId === null) {
       focusInitial();
     }
@@ -298,7 +335,7 @@ export function useFocusTrap({
       if (activeTrapStack[activeTrapStack.length - 1] !== trapToken) return;
 
       const container = containerRef.current;
-      if (!container || container.isConnected === false) return;
+      if (!container || !safeIsConnected(container)) return;
 
       if (event.key === 'Escape') {
         if (event.isComposing || event.keyCode === 229) return;
@@ -325,7 +362,7 @@ export function useFocusTrap({
 
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = (typeof document !== 'undefined' ? document.activeElement : null) as HTMLElement | null;
+      const active = safeGetActiveElement() as HTMLElement | null;
       const activeIdx = active ? focusables.indexOf(active) : -1;
 
       if (event.shiftKey) {
@@ -339,14 +376,30 @@ export function useFocusTrap({
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown, true);
+    try {
+      window.addEventListener('keydown', handleKeyDown, true);
+    } catch {
+      if (rafId !== null) {
+        safeCancelAnimationFrame(rafId);
+      }
+      const failIdx = activeTrapStack.lastIndexOf(trapToken);
+      if (failIdx !== -1) {
+        activeTrapStack.splice(failIdx, 1);
+      }
+      previousFocusRef.current = null;
+      return;
+    }
 
     return () => {
       if (rafId !== null) {
         safeCancelAnimationFrame(rafId);
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('keydown', handleKeyDown, true);
+        try {
+          window.removeEventListener('keydown', handleKeyDown, true);
+        } catch {
+          // Ignore removeEventListener errors in synthetic DOM mocks
+        }
       }
       const stackIdx = activeTrapStack.lastIndexOf(trapToken);
       const wasTopmost = stackIdx !== -1 && stackIdx === activeTrapStack.length - 1;
@@ -357,13 +410,13 @@ export function useFocusTrap({
       const closeOpenGen = trapOpenGeneration;
       const restoreTarget = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (wasTopmost && restoreTarget && restoreTarget.isConnected) {
-        const restoreFocus = () => {
+      if (restoreFocusRef.current && wasTopmost && restoreTarget && safeIsConnected(restoreTarget)) {
+        const restore = () => {
           if (
             typeof document !== 'undefined' &&
             trapOpenGeneration === closeOpenGen &&
             activeTrapStack[activeTrapStack.length - 1] === expectedTopToken &&
-            restoreTarget.isConnected &&
+            safeIsConnected(restoreTarget) &&
             restoreTarget !== document.body &&
             restoreTarget !== document.documentElement &&
             !isElementDisabled(restoreTarget) &&
@@ -373,12 +426,17 @@ export function useFocusTrap({
           }
         };
         if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-          restoreRafRef.current = window.requestAnimationFrame(() => {
+          try {
+            restoreRafRef.current = window.requestAnimationFrame(() => {
+              restoreRafRef.current = null;
+              restore();
+            });
+          } catch {
             restoreRafRef.current = null;
-            restoreFocus();
-          });
+            restore();
+          }
         } else {
-          restoreFocus();
+          restore();
         }
       }
     };
