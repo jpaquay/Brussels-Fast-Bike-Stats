@@ -35,10 +35,10 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
-const NEGATIVE_ZERO_FORMAT_RE = /^-(0+(?:[.,]0+)?)(\s*%|\u00a0%|$)/;
-
 function stripFormattedNegativeZero(formatted: string): string {
-  return formatted.replace(NEGATIVE_ZERO_FORMAT_RE, '$1$2');
+  if (!/[-\u2212]/.test(formatted)) return formatted;
+  if (!/\d/.test(formatted) || /[1-9]/.test(formatted)) return formatted;
+  return formatted.replace(/^([^\d]*)[-\u2212](?=[^\d]*0)/, '$1');
 }
 
 function safeFormatNumber(
@@ -48,7 +48,7 @@ function safeFormatNumber(
 ): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const normalized = value === 0 ? 0 : value;
-  const safeOptions = options && typeof options === 'object' ? options : undefined;
+  const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : undefined;
   try {
     return stripFormattedNegativeZero(normalized.toLocaleString(locale, safeOptions));
   } catch {
@@ -104,7 +104,10 @@ function readUrlLang(): SupportedLang | null {
       const hash = window.location.hash;
       const qIdx = hash.indexOf('?');
       if (qIdx !== -1) {
-        return parseExplicitLang(new URLSearchParams(hash.slice(qIdx + 1)).get('lang'));
+        const afterQ = hash.slice(qIdx + 1);
+        const fragIdx = afterQ.indexOf('#');
+        const hashQuery = fragIdx === -1 ? afterQ : afterQ.slice(0, fragIdx);
+        return parseExplicitLang(new URLSearchParams(hashQuery).get('lang'));
       }
     }
     return null;
@@ -215,11 +218,17 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (nextHash) {
           const qIdx = nextHash.indexOf('?');
           if (qIdx !== -1) {
-            const hashParams = new URLSearchParams(nextHash.slice(qIdx + 1));
+            const afterQ = nextHash.slice(qIdx + 1);
+            const fragIdx = afterQ.indexOf('#');
+            const queryPart = fragIdx === -1 ? afterQ : afterQ.slice(0, fragIdx);
+            const fragPart = fragIdx === -1 ? '' : afterQ.slice(fragIdx);
+            const hashParams = new URLSearchParams(queryPart);
             if (hashParams.has('lang')) {
               hashParams.delete('lang');
               const remaining = hashParams.toString();
-              nextHash = remaining ? `${nextHash.slice(0, qIdx)}?${remaining}` : nextHash.slice(0, qIdx);
+              nextHash = remaining
+                ? `${nextHash.slice(0, qIdx)}?${remaining}${fragPart}`
+                : `${nextHash.slice(0, qIdx)}${fragPart}`;
             }
           }
         }
