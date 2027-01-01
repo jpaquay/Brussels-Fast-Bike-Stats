@@ -1618,11 +1618,16 @@ export function interpolate(
   if (typeof template !== 'string') return '';
   if (!vars || typeof vars !== 'object') return template;
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
-    if (!hasOwn(vars, key)) return `{${key}}`;
-    const val = vars[key];
-    if (val === undefined || val === null) return `{${key}}`;
-    if (typeof val === 'number' && !Number.isFinite(val)) return `{${key}}`;
-    return String(val);
+    try {
+      if (!hasOwn(vars, key)) return `{${key}}`;
+      const val = vars[key];
+      if (val === undefined || val === null) return `{${key}}`;
+      if (typeof val === 'number' && !Number.isFinite(val)) return `{${key}}`;
+      if (typeof val === 'symbol') return `{${key}}`;
+      return String(val);
+    } catch {
+      return `{${key}}`;
+    }
   });
 }
 
@@ -1688,20 +1693,22 @@ export function localizeMomentumForLang(lang: SupportedLang, status: SurgeStatus
 export function localizeGearTipForLang(lang: SupportedLang, tip: string): string {
   if (typeof tip !== 'string' || !tip) return '';
   if (lang !== 'fr' && lang !== 'nl') return tip;
+  const normalizedTip = tip.trim();
+  if (!normalizedTip) return '';
 
-  if (tip.startsWith('Pack a waterproof rain shell')) {
+  if (normalizedTip.startsWith('Pack a waterproof rain shell')) {
     return lang === 'fr'
       ? 'Prévoyez une veste imperméable et des garde-boue — les pavés mouillés et rails de tram bruxellois exigent une distance de freinage accrue.'
       : 'Neem een waterdicht regenjack en spatborden mee — natte kasseien en tramsporen in Brussel vragen een langere remweg.';
   }
 
-  if (tip.startsWith('Switch on front and rear bike lights')) {
+  if (normalizedTip.startsWith('Switch on front and rear bike lights')) {
     return lang === 'fr'
       ? 'Allumez vos feux avant et arrière — visibilité réduite dans les tunnels, trémies et axes pendulaires du soir.'
       : 'Zet je voor- en achterlicht aan — beperkte zichtbaarheid in tunnels, onderdoorgangen en op drukke avondroutes.';
   }
 
-  const windMatch = /^Canal crosswind advisory \(gusts up to (\d+) km\/h\)/i.exec(tip);
+  const windMatch = /^Canal crosswind advisory \(gusts up to (\d+) km\/h\)/i.exec(normalizedTip);
   if (windMatch) {
     const speed = windMatch[1];
     return lang === 'fr'
@@ -1709,19 +1716,19 @@ export function localizeGearTipForLang(lang: SupportedLang, tip: string): string
       : `Zijwindwaarschuwing langs het Kanaal (stoten tot ${speed} km/u) — houd je stuur stevig vast op open kanaalkaaien en bruggen van de Kleine Ring.`;
   }
 
-  if (tip.startsWith('Heat & hydration alert')) {
+  if (normalizedTip.startsWith('Heat & hydration alert')) {
     return lang === 'fr'
       ? "Alerte chaleur & hydratation (>28°C) — emportez plus d'eau, appliquez de la crème solaire et privilégiez les axes ombragés (Avenue Louise, Bois de la Cambre)."
       : 'Hitte- & hydratatiewaarschuwing (>28°C) — neem extra water mee, smeer zonnecrème en kies schaduwrijke routes zoals Louizalaan of Ter Kamerenbos.';
   }
 
-  if (tip.startsWith('Wear windproof gloves')) {
+  if (normalizedTip.startsWith('Wear windproof gloves')) {
     return lang === 'fr'
       ? "Portez des gants coupe-vent et une sous-couche thermique — l'air vif refroidit vite les mains en descente."
       : 'Draag winddichte handschoenen en een thermische onderlaag — frisse rijwind koelt handen snel af bij afdalingen.';
   }
 
-  if (tip.startsWith('Optimal Brussels cycling kit')) {
+  if (normalizedTip.startsWith('Optimal Brussels cycling kit')) {
     return lang === 'fr'
       ? "Équipement vélo optimal pour Bruxelles — tenue pendulaire classique et lunettes de soleil suffisent aujourd'hui."
       : 'Ideale Brusselse fietsuitrusting — standaard woon-werkuitrusting en een zonnebril zijn perfect voor vandaag.';

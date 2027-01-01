@@ -571,6 +571,7 @@ export default function App() {
       );
       setActiveTab(next.tab);
       setSelectedCounterId(next.station);
+      setSelectedCounterMeta(null);
       setCompareCounterId(next.compare);
       setShowDetailsModal(Boolean(next.station));
     };
@@ -632,8 +633,8 @@ export default function App() {
       if (!res.ok) return;
       const data: BrusselsWeatherReport = await res.json();
       if (controller.signal.aborted) return;
-      setRealWeather(data);
       if (isValidWeatherCachePayload(data)) {
+        setRealWeather(data);
         writeSwrCache(FB_SWR_WEATHER_KEY, data);
       }
     } catch (err) {
@@ -670,11 +671,13 @@ export default function App() {
         { retries: 1, timeoutMs: 8000 },
       );
       if (controller.signal.aborted) return;
+      if (!res.ok) {
+        setBikeDataSource('fallback');
+        return;
+      }
       const srcHeader = res.headers.get('X-Data-Source');
       if (srcHeader) {
         setBikeDataSource(srcHeader);
-      } else if (!res.ok) {
-        setBikeDataSource('fallback');
       }
       const data = await res.json();
       if (controller.signal.aborted) return;
@@ -683,8 +686,12 @@ export default function App() {
         const requestDate =
           typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
         let latestCntTime: string | null = null;
-        for (const entry of Object.values(data.data) as Array<{ cnt_time?: string }>) {
-          if (entry?.cnt_time && (!latestCntTime || entry.cnt_time > latestCntTime)) {
+        for (const entry of Object.values(data.data) as Array<{ cnt_time?: unknown }>) {
+          if (
+            typeof entry?.cnt_time === 'string' &&
+            entry.cnt_time.length > 0 &&
+            (!latestCntTime || entry.cnt_time > latestCntTime)
+          ) {
             latestCntTime = entry.cnt_time;
           }
         }
@@ -729,7 +736,7 @@ export default function App() {
         );
         if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled && !devicesController.signal.aborted && data?.features) {
+        if (!cancelled && !devicesController.signal.aborted && Array.isArray(data?.features)) {
           setDevicesList(data.features);
         }
       } catch (err) {
@@ -779,7 +786,10 @@ export default function App() {
   useEffect(() => {
     if (selectedCounterId && devicesList.length > 0 && !selectedCounterMeta) {
       const found = devicesList.find(
-        (d: any) => d.properties?.device_name === selectedCounterId || d.id === selectedCounterId,
+        (d: any) =>
+          d &&
+          typeof d === 'object' &&
+          (d.properties?.device_name === selectedCounterId || d.id === selectedCounterId),
       );
       if (found) setSelectedCounterMeta(found);
     }
@@ -828,15 +838,24 @@ export default function App() {
 
     const foundMeta =
       meta ||
-      devicesList.find((d: any) => d.properties?.device_name === counterId || d.id === counterId);
+      devicesList.find(
+        (d: any) =>
+          d &&
+          typeof d === 'object' &&
+          (d.properties?.device_name === counterId || d.id === counterId),
+      );
+    const nextCompare = compareCounterId === counterId ? '' : compareCounterId;
     const stationInfo = getStationById(counterId);
     setSelectedCounterId(counterId);
     setSelectedCounterMeta(foundMeta);
+    if (nextCompare !== compareCounterId) {
+      setCompareCounterId(nextCompare);
+    }
     setShowDetailsModal(true);
     syncDeepLinkUrl({
       tab: activeTab,
       station: counterId,
-      compare: compareCounterId,
+      compare: nextCompare,
       lang,
     });
     trackEvent('station_open', {
@@ -894,18 +913,20 @@ export default function App() {
       completedMonthsSum + completedDaysInMonth * dailyPace + liveTodaySum;
 
     const selectedEntry = selectedCounterId ? bikeData?.[selectedCounterId] : null;
+    const toFiniteOrNull = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? v : null;
     const heroDisplayNumber = selectedCounterId
-      ? (typeof selectedEntry?.year_cnt === 'number' ? selectedEntry.year_cnt : null)
+      ? toFiniteOrNull(selectedEntry?.year_cnt)
       : hasLiveBikeData
         ? reconciledYtdTotal
         : null;
     const heroTodayNumber = selectedCounterId
-      ? (typeof selectedEntry?.day_cnt === 'number' ? selectedEntry.day_cnt : null)
+      ? toFiniteOrNull(selectedEntry?.day_cnt)
       : hasLiveBikeData
         ? liveTodaySum
         : null;
     const heroHourNumber = selectedCounterId
-      ? (typeof selectedEntry?.hour_cnt === 'number' ? selectedEntry.hour_cnt : null)
+      ? toFiniteOrNull(selectedEntry?.hour_cnt)
       : hasLiveBikeData
         ? liveHourSum
         : null;
@@ -1573,11 +1594,21 @@ export default function App() {
                         </span>
                         <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
                           {primaryCompareId}:{' '}
-                          {formatNumber(bikeData?.[primaryCompareId]?.day_cnt ?? 0)}
+                          {formatNumber(
+                            typeof bikeData?.[primaryCompareId]?.day_cnt === 'number' &&
+                              Number.isFinite(bikeData[primaryCompareId].day_cnt)
+                              ? bikeData[primaryCompareId].day_cnt
+                              : 0,
+                          )}
                         </span>
                         <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-400 font-bold tabular-nums">
                           {compareCounterId}:{' '}
-                          {formatNumber(bikeData?.[compareCounterId]?.day_cnt ?? 0)}
+                          {formatNumber(
+                            typeof bikeData?.[compareCounterId]?.day_cnt === 'number' &&
+                              Number.isFinite(bikeData[compareCounterId].day_cnt)
+                              ? bikeData[compareCounterId].day_cnt
+                              : 0,
+                          )}
                         </span>
                       </div>
                       <button
@@ -2008,6 +2039,7 @@ export default function App() {
             onClose={() => {
               setShowDetailsModal(false);
               setSelectedCounterId('');
+              setSelectedCounterMeta(null);
               syncDeepLinkUrl({
                 tab: activeTab,
                 station: '',
