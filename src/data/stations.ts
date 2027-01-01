@@ -560,7 +560,7 @@ function readValidArrayIndices(arr: readonly unknown[], len: number): number[] {
   }
   let keys: string[];
   try {
-    keys = Object.keys(arr);
+    keys = Object.getOwnPropertyNames(arr);
   } catch {
     return [];
   }

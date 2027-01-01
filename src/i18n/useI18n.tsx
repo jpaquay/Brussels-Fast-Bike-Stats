@@ -35,7 +35,10 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
-const BIDI_OR_WS_CLASS = '\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\s';
+const BIDI_CLASS = '\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069';
+const BIDI_RE = new RegExp(`[${BIDI_CLASS}]`, 'u');
+const BIDI_ONLY_RE = new RegExp(`^[${BIDI_CLASS}]+$`, 'u');
+const BIDI_OR_WS_CLASS = `${BIDI_CLASS}\\s`;
 const BASE_ZERO_DIGIT_CLASS =
   '0\\u0660\\u06f0\\u0966\\u09e6\\u0a66\\u0ae6\\u0b66\\u0be6\\u0c66\\u0ce6\\u0d66\\u0e50\\u0ed0\\u0f20\\u1040\\u17e0\\u3007\\uff10';
 const BASE_NON_ZERO_DIGIT_CLASS =
@@ -125,29 +128,50 @@ function stripNegativeZeroViaParts(
     if (typeof nf.formatToParts !== 'function') return null;
     const parts = nf.formatToParts(value);
     let sawNumericPart = false;
-    let hasMinusSign = false;
+    const minusIndices = new Set<number>();
     for (let i = 0; i < parts.length; i += 1) {
       const part = parts[i];
       if (part.type === 'integer' || part.type === 'fraction') {
         sawNumericPart = true;
         if (NON_ZERO_DIGIT_RE.test(part.value)) return null;
       } else if (part.type === 'minusSign') {
-        hasMinusSign = true;
+        minusIndices.add(i);
       }
     }
     if (!sawNumericPart) return null;
-    const firstParen = parts.findIndex((p) => p.type === 'literal' && p.value.includes('('));
-    const lastParen = (() => {
-      for (let i = parts.length - 1; i >= 0; i -= 1) {
-        if (parts[i].type === 'literal' && parts[i].value.includes(')')) return i;
-      }
-      return -1;
-    })();
-    const hasAccountingParens = firstParen !== -1 && lastParen > firstParen;
+    const hasMinusSign = minusIndices.size > 0;
+    const firstParen = hasMinusSign
+      ? -1
+      : parts.findIndex((p) => p.type === 'literal' && p.value.includes('('));
+    const lastParen = hasMinusSign
+      ? -1
+      : (() => {
+          for (let i = parts.length - 1; i >= 0; i -= 1) {
+            if (parts[i].type === 'literal' && parts[i].value.includes(')')) return i;
+          }
+          return -1;
+        })();
+    const hasAccountingParens = !hasMinusSign && firstParen !== -1 && lastParen > firstParen;
     if (!hasMinusSign && !hasAccountingParens) return null;
+    if (hasMinusSign && options?.signDisplay === 'always') {
+      return nf.format(0);
+    }
+    const dropBidiIndices = new Set<number>();
+    for (const idx of minusIndices) {
+      if (idx > 0 && parts[idx - 1].type === 'literal' && BIDI_ONLY_RE.test(parts[idx - 1].value)) {
+        dropBidiIndices.add(idx - 1);
+      }
+      if (
+        idx + 1 < parts.length &&
+        parts[idx + 1].type === 'literal' &&
+        BIDI_ONLY_RE.test(parts[idx + 1].value)
+      ) {
+        dropBidiIndices.add(idx + 1);
+      }
+    }
     return parts
       .map((part, idx) => {
-        if (part.type === 'minusSign') return '';
+        if (minusIndices.has(idx) || dropBidiIndices.has(idx)) return '';
         if (hasAccountingParens && idx === firstParen) return part.value.replace('(', '');
         if (hasAccountingParens && idx === lastParen) {
           const rev = part.value.lastIndexOf(')');
@@ -168,7 +192,11 @@ function finalizeFormattedNumber(
   options?: Intl.NumberFormatOptions
 ): string {
   const formatted = typeof raw === 'string' ? raw : String(raw);
-  if (NON_ZERO_DIGIT_RE.test(formatted) && /[-\u2212()]/.test(formatted)) {
+  const needsPartsCheck =
+    /[-\u2212()]/.test(formatted) &&
+    (NON_ZERO_DIGIT_RE.test(formatted) ||
+      (value < 0 && (options?.signDisplay === 'always' || BIDI_RE.test(formatted))));
+  if (needsPartsCheck) {
     const stripped = stripNegativeZeroViaParts(value, locale, options);
     if (stripped !== null) return stripped;
   }
@@ -284,7 +312,9 @@ function parseFirstExplicitLang(values: string[]): SupportedLang | null {
 function readUrlLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
-    const search = typeof window.location?.search === 'string' ? window.location.search : '';
+    const rawSearch = typeof window.location?.search === 'string' ? window.location.search : '';
+    const searchFragIdx = rawSearch.indexOf('#');
+    const search = searchFragIdx === -1 ? rawSearch : rawSearch.slice(0, searchFragIdx);
     const params = new URLSearchParams(search.replace(/^\?+/, ''));
     const searchValues = params.getAll('lang');
     const fromSearch = parseFirstExplicitLang(searchValues);
