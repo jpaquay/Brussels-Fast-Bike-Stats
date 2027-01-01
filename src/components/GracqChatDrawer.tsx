@@ -27,17 +27,43 @@ const IMAGE_REQUEST_TIMEOUT_MS = 45_000;
 const MAX_CLIENT_HISTORY_TURNS = 6;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function containsTraversalOrControl(raw: string): boolean {
+  if (CONTROL_CHAR_RE.test(raw)) return true;
+  let current = raw;
+  for (let i = 0; i < 3; i++) {
+    if (current.includes('..') || current.includes('\\') || CONTROL_CHAR_RE.test(current)) {
+      return true;
+    }
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (next === current) return false;
+    current = next;
+  }
+  return (
+    current.includes('..') ||
+    current.includes('\\') ||
+    CONTROL_CHAR_RE.test(current) ||
+    /%2e|%5c/i.test(current)
+  );
+}
+
 export function isSafeMarkdownHref(href?: string): boolean {
   if (typeof href !== 'string') return false;
   const trimmed = href.trim();
+  if (CONTROL_CHAR_RE.test(trimmed)) return false;
   if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
-    return (
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'mailto:'
-    );
+    if (parsed.protocol === 'mailto:') {
+      return parsed.pathname.trim().length > 0;
+    }
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
   }
@@ -49,8 +75,7 @@ export function isSafeMarkdownImageSrc(src?: string): boolean {
   return (
     trimmed.startsWith('/images/') &&
     !trimmed.startsWith('//') &&
-    !trimmed.includes('..') &&
-    !trimmed.includes('\\')
+    !containsTraversalOrControl(trimmed)
   );
 }
 
@@ -79,7 +104,16 @@ export function buildChatPayloadMessages(
 ): Array<{ role: 'user' | 'model'; text: string }> {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const textHistory = safeMessages
-    .filter((m) => Boolean(m) && m.type !== 'image' && !m.isError && typeof m.text === 'string' && m.text.trim().length > 0)
+    .filter(
+      (m) =>
+        typeof m === 'object' &&
+        m !== null &&
+        (m.role === 'user' || m.role === 'model') &&
+        m.type !== 'image' &&
+        !m.isError &&
+        typeof m.text === 'string' &&
+        m.text.trim().length > 0
+    )
     .map((m) => ({ role: m.role, text: m.text }));
   const next = typeof nextUserText === 'string' && nextUserText.trim().length > 0
     ? [{ role: 'user' as const, text: nextUserText }]
@@ -89,11 +123,17 @@ export function buildChatPayloadMessages(
 
 export function formatSafeMapUrlsSection(urls: unknown, heading: string): string {
   if (!Array.isArray(urls)) return '';
-  const safeUrls = urls
-    .filter((u): u is string => typeof u === 'string' && isSafeMarkdownHref(u))
-    .map((u) => u.trim());
+  const safeUrls = Array.from(
+    new Set(
+      urls
+        .filter((u): u is string => typeof u === 'string' && isSafeMarkdownHref(u))
+        .map((u) => u.trim())
+    )
+  );
   if (safeUrls.length === 0) return '';
-  return `\n\n**${heading}**\n${safeUrls.map((u) => `- ${u}`).join('\n')}`;
+  const list = safeUrls.map((u) => `- ${u}`).join('\n');
+  const cleanHeading = typeof heading === 'string' ? heading.trim() : '';
+  return cleanHeading ? `\n\n**${cleanHeading}**\n${list}` : `\n\n${list}`;
 }
 
 function sanitizeMarkdownUrl(url: string): string {
@@ -652,7 +692,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 >
                   {msg.type === 'image' && isSafeGeneratedImageUrl(msg.text) ? (
                     <img
-                      src={msg.text}
+                      src={msg.text.trim()}
                       alt={t('gracqGeneratedImageAlt')}
                       className="rounded-lg max-w-full"
                     />

@@ -338,6 +338,23 @@ function isPlainRecord(val: unknown): val is Record<string, any> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
+function safeOwnKeys(obj: object): string[] {
+  try {
+    return Object.keys(obj);
+  } catch {
+    return [];
+  }
+}
+
+function safeReadOwn(obj: Record<string, any>, key: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return { ok: false };
+    return { ok: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function isValidIsoCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const year = parseInt(value.slice(0, 4), 10);
@@ -363,11 +380,13 @@ export function sanitizeHistoryRecords(
   if (!isPlainRecord(raw)) return clean;
 
   let kept = 0;
-  for (const key of Object.keys(raw)) {
+  for (const key of safeOwnKeys(raw)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (kept >= MAX_HISTORY_RECORDS) break;
 
-    const entry = raw[key];
+    const entryRes = safeReadOwn(raw, key);
+    if (!entryRes.ok) continue;
+    const entry = entryRes.value;
     if (Array.isArray(entry)) {
       // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
       const cleanSeries = entry
@@ -382,19 +401,24 @@ export function sanitizeHistoryRecords(
     }
 
     if (!isPlainRecord(entry)) continue;
-    if (typeof entry.count_date !== 'string' || !isValidIsoCalendarDate(entry.count_date)) continue;
+    const countDateRes = safeReadOwn(entry, 'count_date');
+    const countDate = countDateRes.ok ? countDateRes.value : undefined;
+    if (typeof countDate !== 'string' || !isValidIsoCalendarDate(countDate)) continue;
 
-    const rawCount = entry.count;
+    const rawCountRes = safeReadOwn(entry, 'count');
+    const rawCount = rawCountRes.ok ? rawCountRes.value : undefined;
     if (typeof rawCount !== 'number' || !Number.isFinite(rawCount) || rawCount < 0 || rawCount > MAX_SNAPSHOT_DAY_COUNT) continue;
 
+    const featureIdRes = safeReadOwn(entry, 'featureID');
+    const rawEntryFeatureId = featureIdRes.ok ? featureIdRes.value : undefined;
     const featureID =
-      typeof entry.featureID === 'string' && VALID_COUNTERS.has(entry.featureID)
-        ? entry.featureID
+      typeof rawEntryFeatureId === 'string' && VALID_COUNTERS.has(rawEntryFeatureId)
+        ? rawEntryFeatureId
         : fallbackFeatureID;
 
     clean[key] = {
       featureID,
-      count_date: entry.count_date,
+      count_date: countDate,
       count: normalizeRoundedCount(rawCount)
     };
     kept++;
@@ -556,20 +580,26 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
   let yearSum = 0;
   let daySum = 0;
   const cleanCounters: Record<string, { year_cnt: number; day_cnt: number; hour_cnt: number; cnt_time?: string }> = {};
-  for (const key of Object.keys(liveDataMap)) {
+  for (const key of safeOwnKeys(liveDataMap)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
-    const entry = liveDataMap[key];
-    if (!isPlainRecord(entry)) continue;
-    const yearCnt = toNonNegFinite(entry.year_cnt);
-    const dayCnt = toNonNegFinite(entry.day_cnt);
-    const hourCnt = toNonNegFinite(entry.hour_cnt);
+    const entryRes = safeReadOwn(liveDataMap, key);
+    if (!entryRes.ok || !isPlainRecord(entryRes.value)) continue;
+    const entry = entryRes.value;
+    const yearRes = safeReadOwn(entry, 'year_cnt');
+    const dayRes = safeReadOwn(entry, 'day_cnt');
+    const hourRes = safeReadOwn(entry, 'hour_cnt');
+    const cntTimeRes = safeReadOwn(entry, 'cnt_time');
+    const yearCnt = toNonNegFinite(yearRes.ok ? yearRes.value : undefined);
+    const dayCnt = toNonNegFinite(dayRes.ok ? dayRes.value : undefined);
+    const hourCnt = toNonNegFinite(hourRes.ok ? hourRes.value : undefined);
+    const cntTime = cntTimeRes.ok ? cntTimeRes.value : undefined;
     yearSum = addSafeNonNeg(yearSum, yearCnt);
     daySum = addSafeNonNeg(daySum, dayCnt);
     cleanCounters[key] = {
       year_cnt: yearCnt,
       day_cnt: dayCnt,
       hour_cnt: hourCnt,
-      ...(typeof entry.cnt_time === 'string' && entry.cnt_time.length > 0 ? { cnt_time: entry.cnt_time } : {})
+      ...(typeof cntTime === 'string' && cntTime.length > 0 ? { cnt_time: cntTime } : {})
     };
   }
   if (yearSum === 0) return;
@@ -622,19 +652,27 @@ export function computeReconciledStats(
   let liveTodaySum = 0;
   let liveHourSum = 0;
   if (isPlainRecord(liveDataMap)) {
-    for (const k of Object.keys(liveDataMap)) {
+    for (const k of safeOwnKeys(liveDataMap)) {
       if (FORBIDDEN_KEYS.has(k)) continue;
-      liveTodaySum = addSafeNonNeg(liveTodaySum, toNonNegFinite(liveDataMap[k]?.day_cnt));
-      liveHourSum = addSafeNonNeg(liveHourSum, toNonNegFinite(liveDataMap[k]?.hour_cnt));
+      const entryRes = safeReadOwn(liveDataMap, k);
+      if (!entryRes.ok || !isPlainRecord(entryRes.value)) continue;
+      const dayRes = safeReadOwn(entryRes.value, 'day_cnt');
+      const hourRes = safeReadOwn(entryRes.value, 'hour_cnt');
+      liveTodaySum = addSafeNonNeg(liveTodaySum, toNonNegFinite(dayRes.ok ? dayRes.value : undefined));
+      liveHourSum = addSafeNonNeg(liveHourSum, toNonNegFinite(hourRes.ok ? hourRes.value : undefined));
     }
   }
+  const roundedLiveTodaySum = Math.round(liveTodaySum);
 
   // Completed prior days in current month + today's live count
   const dailyPace = Math.round(REFERENCE_2026_FULL_MONTHS[currentMonthIdx] / daysInCurrentMonth);
   const completedDaysInMonth = Math.max(0, currentDay - 1);
   const hourOfDayUtc = now.getUTCHours() + now.getUTCMinutes() / 60;
   const intradayFallback = Math.round(dailyPace * Math.min(1, Math.max(0.15, hourOfDayUtc / 22)));
-  const effectiveTodayCount = liveTodaySum > 0 && liveTodaySum <= MAX_SNAPSHOT_DAY_COUNT ? liveTodaySum : intradayFallback;
+  const effectiveTodayCount =
+    roundedLiveTodaySum > 0 && roundedLiveTodaySum <= MAX_SNAPSHOT_DAY_COUNT
+      ? roundedLiveTodaySum
+      : intradayFallback;
 
   const currentMonthMtd = addSafeNonNeg(completedDaysInMonth * dailyPace, effectiveTodayCount);
   const completedMonthsSum = REFERENCE_2026_FULL_MONTHS
@@ -706,9 +744,22 @@ export function computeReconciledStats(
   }
 
   // Also include today's live aggregate count if available and within sanity bounds
-  if (liveTodaySum > 0 && liveTodaySum <= MAX_SNAPSHOT_DAY_COUNT) {
-    snapshotDays.push({ date: now.toISOString().slice(0, 10), count: liveTodaySum });
+  if (roundedLiveTodaySum > 0 && roundedLiveTodaySum <= MAX_SNAPSHOT_DAY_COUNT) {
+    snapshotDays.push({ date: now.toISOString().slice(0, 10), count: roundedLiveTodaySum });
   }
+
+  // Deduplicate snapshots by ISO date (keep highest count) to avoid double-weighting today in DOW averages
+  const dedupedSnapshotByDate = new Map<string, number>();
+  for (const s of snapshotDays) {
+    const prev = dedupedSnapshotByDate.get(s.date) || 0;
+    if (s.count > prev) {
+      dedupedSnapshotByDate.set(s.date, s.count);
+    }
+  }
+  const uniqueSnapshotDays = Array.from(dedupedSnapshotByDate.entries()).map(([date, count]) => ({
+    date,
+    count
+  }));
 
   // Top Single-Day Record Volumes (verified official Brussels Mobility leaderboard + dynamic live/snapshot merge)
   const recordMap = new Map<string, number>([
@@ -725,7 +776,7 @@ export function computeReconciledStats(
     ['2026-06-30', 62450]
   ]);
 
-  for (const s of snapshotDays) {
+  for (const s of uniqueSnapshotDays) {
     const prev = recordMap.get(s.date) || 0;
     if (s.count > prev) {
       recordMap.set(s.date, s.count);
@@ -749,7 +800,7 @@ export function computeReconciledStats(
     { day: 'Sun', baseCount: 22740, weight: 52, fill: '#f59e0b' }
   ];
 
-  for (const s of snapshotDays) {
+  for (const s of uniqueSnapshotDays) {
     // Only blend completed or full-day snapshots (> 15,000 bikes) into DOW averages
     if (s.count >= 15000) {
       const d = new Date(`${s.date}T12:00:00Z`);
@@ -883,11 +934,14 @@ export async function getAggregatedStats(
   if (fs.existsSync(localAggPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
-      const currentMonthName = MONTHS[new Date().getUTCMonth()];
+      const nowUtc = new Date();
+      const currentMonthName = MONTHS[nowUtc.getUTCMonth()];
+      const currentYear = nowUtc.getUTCFullYear();
       if (
         isPlainRecord(parsed) &&
         parsed.schemaVersion === 'v2-verified-2026' &&
         parsed.currentMonthName === currentMonthName &&
+        parsed.currentYear === currentYear &&
         Array.isArray(parsed.dottedScatterData) &&
         parsed.dottedScatterData.length === 12 &&
         parsed.dottedScatterData.every(isPlainRecord) &&
@@ -898,7 +952,8 @@ export async function getAggregatedStats(
             isPlainRecord(e) &&
             typeof e.year === 'string' &&
             Number.isFinite(e.total) &&
-            e.total >= 0
+            e.total >= 0 &&
+            (e.projected === undefined || (Number.isFinite(e.projected) && e.projected >= 0))
         ) &&
         Array.isArray(parsed.topRecordDays) &&
         parsed.topRecordDays.every(
@@ -915,6 +970,7 @@ export async function getAggregatedStats(
         parsed.dayOfWeekAverage.every(
           (e) =>
             isPlainRecord(e) &&
+            typeof e.day === 'string' &&
             Number.isFinite(e.count) &&
             e.count >= 0 &&
             e.count <= MAX_SNAPSHOT_DAY_COUNT
@@ -981,13 +1037,21 @@ export async function runFullBackfill(counters: string[]) {
     console.warn('Historical backfill already in progress; skipping duplicate invocation.');
     return;
   }
+  const uniqueValidCounters = Array.from(
+    new Set(
+      counters.filter(
+        (counterId): counterId is string =>
+          typeof counterId === 'string' && VALID_COUNTERS.has(counterId)
+      )
+    )
+  );
+  if (uniqueValidCounters.length === 0) return;
   backfillInProgress = true;
-  console.log(`Starting background historical backfill for ${counters.length} counters (2018-2026)...`);
+  console.log(`Starting background historical backfill for ${uniqueValidCounters.length} counters (2018-2026)...`);
   const years = ['2018', '2019', '2020', '2021', '2022', '2023', '2024', '2025', '2026'];
 
   try {
-    for (const counterId of counters) {
-      if (typeof counterId !== 'string' || !counterId) continue;
+    for (const counterId of uniqueValidCounters) {
       for (const year of years) {
         const sDate = `${year}0101`;
         const eDate = `${year}1231`;
