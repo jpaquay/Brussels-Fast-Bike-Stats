@@ -62,6 +62,25 @@ const NEW_TAB_HINT_LABELS = {
   nl: 'Opent in een nieuw tabblad',
 } as const;
 
+export function toSafeDocsHref(rawHref: unknown): string {
+  if (typeof rawHref !== 'string') return '#';
+  const trimmed = rawHref.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return '#';
+  if (trimmed.startsWith('#')) return trimmed;
+  if (trimmed.startsWith('/')) {
+    return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
+  }
+  if (trimmed.includes('\\')) return '#';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:'
+      ? trimmed
+      : '#';
+  } catch {
+    return '#';
+  }
+}
+
 export function patchSwaggerAccessibility(container: HTMLElement | null, selectLabel: string): void {
   if (!container) return;
 
@@ -91,7 +110,11 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
       while (anchor.firstChild) {
         replacement.appendChild(anchor.firstChild);
       }
-      anchor.replaceWith(replacement);
+      if (typeof anchor.replaceWith === 'function') {
+        anchor.replaceWith(replacement);
+      } else {
+        anchor.parentNode.replaceChild(replacement, anchor);
+      }
     });
   }
 
@@ -106,6 +129,17 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
     const hasHidden = typeof ariaHidden === 'string' && ariaHidden.trim().length > 0;
     if (!hasName && !hasHidden) {
       svg.setAttribute('aria-hidden', 'true');
+    }
+  });
+
+  // Neutralize unsafe link schemes inside Swagger-rendered HTML (javascript:, data:, vbscript:, etc.)
+  container.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((anchor) => {
+    const rawHref = anchor.getAttribute('href');
+    const safeHref = toSafeDocsHref(rawHref);
+    if (rawHref !== null && safeHref === '#' && rawHref.trim() !== '#') {
+      anchor.setAttribute('href', '#');
+      anchor.removeAttribute('target');
+      anchor.removeAttribute('rel');
     }
   });
 
@@ -166,7 +200,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       }
     }
 
-    function initSwagger() {
+    function initSwagger(failIfMissing = false) {
       if (cancelled) return;
       const win = window as unknown as {
         SwaggerUIBundle?: {
@@ -180,6 +214,9 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       const apisPreset = bundle?.presets?.apis;
 
       if (typeof bundle !== 'function' || !apisPreset || !standalonePreset || !openApiSpec) {
+        if (failIfMissing) {
+          markError();
+        }
         return;
       }
 
@@ -206,7 +243,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       if (cancelled) return;
       const win = window as unknown as { SwaggerUIStandalonePreset?: unknown };
       if (win.SwaggerUIStandalonePreset) {
-        initSwagger();
+        initSwagger(true);
         return;
       }
       const presetId = 'swagger-ui-standalone-preset-js';
@@ -215,17 +252,23 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         const presetScript = document.createElement('script');
         presetScript.id = presetId;
         presetScript.src = '/vendor/swagger-ui/swagger-ui-standalone-preset.js';
-        presetScript.onload = () => initSwagger();
-        presetScript.onerror = () => markError();
+        presetScript.onload = () => initSwagger(true);
+        presetScript.onerror = () => {
+          presetScript.remove?.();
+          markError();
+        };
         cleanupListeners.push(() => {
           presetScript.onload = null;
           presetScript.onerror = null;
         });
         document.head.appendChild(presetScript);
       } else {
-        trackElementListener(existingPreset, 'load', () => initSwagger());
-        trackElementListener(existingPreset, 'error', () => markError());
-        initSwagger();
+        trackElementListener(existingPreset, 'load', () => initSwagger(true));
+        trackElementListener(existingPreset, 'error', () => {
+          existingPreset.remove?.();
+          markError();
+        });
+        initSwagger(false);
       }
     }
 
@@ -257,7 +300,10 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       script.id = scriptId;
       script.src = '/vendor/swagger-ui/swagger-ui-bundle.js';
       script.onload = () => ensurePresetThenInit();
-      script.onerror = () => markError();
+      script.onerror = () => {
+        script.remove?.();
+        markError();
+      };
       cleanupListeners.push(() => {
         script.onload = null;
         script.onerror = null;
@@ -269,13 +315,16 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         SwaggerUIStandalonePreset?: unknown;
       };
       if (win.SwaggerUIBundle && win.SwaggerUIStandalonePreset) {
-        initSwagger();
+        initSwagger(true);
       } else if (win.SwaggerUIBundle) {
         ensurePresetThenInit();
       } else {
         trackElementListener(existingBundle, 'load', () => ensurePresetThenInit());
-        trackElementListener(existingBundle, 'error', () => markError());
-        initSwagger();
+        trackElementListener(existingBundle, 'error', () => {
+          existingBundle.remove?.();
+          markError();
+        });
+        initSwagger(false);
       }
     }
 

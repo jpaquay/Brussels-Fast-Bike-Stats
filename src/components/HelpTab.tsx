@@ -134,10 +134,11 @@ const NEW_TAB_HINT_LABELS = {
 export function toSafeHelpHref(rawHref: unknown): string {
   if (typeof rawHref !== 'string') return '#';
   const trimmed = rawHref.trim();
-  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return '#';
+  if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return '#';
   if (trimmed.startsWith('/')) {
     return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
   }
+  if (trimmed.includes('\\')) return '#';
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' ? trimmed : '#';
@@ -314,7 +315,7 @@ export function HelpTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
                 target={isExternal ? '_blank' : undefined}
                 rel={isExternal ? 'noopener noreferrer' : undefined}
                 aria-describedby={isExternal ? newTabHintId : undefined}
-                download={endpoint.download}
+                download={safeHref !== '#' ? endpoint.download : undefined}
                 onClick={() => {
                   if (endpoint.eventName === 'data_export') {
                     trackEvent('data_export', {
