@@ -743,22 +743,29 @@ export function renderSwaggerInitJs(): string {
       var container = document.getElementById("swagger-ui");
       if (!container || typeof container.querySelectorAll !== "function") return;
       var selects = container.querySelectorAll("select");
-      for (var i = 0; i < selects.length; i++) {
-        var sel = selects[i];
-        if (sel && typeof sel.getAttribute === "function" && typeof sel.setAttribute === "function" && !sel.getAttribute("aria-label")) {
-          sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
+      if (selects && typeof selects.length === "number") {
+        for (var i = 0; i < selects.length; i++) {
+          var sel = selects[i];
+          if (sel && typeof sel.getAttribute === "function" && typeof sel.setAttribute === "function") {
+            var existingLabel = sel.getAttribute("aria-label");
+            if (typeof existingLabel !== "string" || !existingLabel.trim()) {
+              sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
+            }
+          }
         }
       }
       var nestedLinks = container.querySelectorAll("button.opblock-summary-control a.nostyle");
-      for (var j = 0; j < nestedLinks.length; j++) {
-        var link = nestedLinks[j];
-        if (!link) continue;
-        if (typeof link.setAttribute === "function") {
-          link.setAttribute("tabindex", "-1");
-          link.setAttribute("role", "presentation");
-        }
-        if (typeof link.removeAttribute === "function") {
-          link.removeAttribute("href");
+      if (nestedLinks && typeof nestedLinks.length === "number") {
+        for (var j = 0; j < nestedLinks.length; j++) {
+          var link = nestedLinks[j];
+          if (!link) continue;
+          if (typeof link.setAttribute === "function") {
+            link.setAttribute("tabindex", "-1");
+            link.setAttribute("role", "presentation");
+          }
+          if (typeof link.removeAttribute === "function") {
+            link.removeAttribute("href");
+          }
         }
       }
     }

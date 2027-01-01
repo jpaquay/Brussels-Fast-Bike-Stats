@@ -545,6 +545,37 @@ export interface NearestStationResult {
   distanceKm: number;
 }
 
+const MAX_ARRAY_INDEX = 0xffffffff;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function readValidArrayIndices(arr: readonly unknown[], len: number): number[] {
+  const safeLen = Math.min(len, MAX_ARRAY_INDEX);
+  if (safeLen <= 0) return [];
+  if (safeLen <= 1024) {
+    const dense: number[] = [];
+    for (let i = 0; i < safeLen; i += 1) {
+      dense.push(i);
+    }
+    return dense;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(arr);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isInteger(idx) && idx >= 0 && idx < safeLen) {
+      indices.push(idx);
+    }
+  }
+  return indices;
+}
+
 /**
  * Return up to `limit` stations closest to `origin`, sorted by Haversine distance ascending.
  * Safely returns `[]` for invalid origins, empty datasets, stations with invalid coords, or non-positive limits.
@@ -572,13 +603,15 @@ export function findNearestStations(
   }
   if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
 
+  const indices = readValidArrayIndices(stations, len);
   const results: Array<{
     id: string;
     station: StationMetadata;
     rawDistanceKm: number;
     distanceKm: number;
   }> = [];
-  for (let i = 0; i < len; i += 1) {
+  for (let j = 0; j < indices.length; j += 1) {
+    const i = indices[j];
     let station: StationMetadata | undefined;
     let stationId: unknown;
     let rawCoords: unknown;
@@ -638,7 +671,9 @@ export function getStationBounds(
   }
   if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return null;
 
-  for (let i = 0; i < len; i += 1) {
+  const indices = readValidArrayIndices(stations, len);
+  for (let j = 0; j < indices.length; j += 1) {
+    const i = indices[j];
     let station: StationMetadata | undefined;
     let rawCoords: unknown;
     try {
