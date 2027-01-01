@@ -39,10 +39,36 @@ const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
 const NO_CACHE_DIRECTIVE_PATTERN = /\b(?:no-store|private)\b/i;
 
+function resolveDotSegments(pathname) {
+  const normalized = pathname.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  const hadLeadingSlash = normalized.startsWith('/');
+  const hadTrailingSlash = normalized.length > 1 && normalized.endsWith('/');
+  const segments = normalized.split('/');
+  const resolved = [];
+  for (const seg of segments) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      resolved.pop();
+    } else {
+      resolved.push(seg);
+    }
+  }
+  const joined = (hadLeadingSlash ? '/' : '') + resolved.join('/');
+  if (hadTrailingSlash && joined !== '/') {
+    return `${joined}/`;
+  }
+  return joined || (hadLeadingSlash ? '/' : '');
+}
+
 function isBypassedPath(pathname) {
-  const candidates = new Set([pathname, pathname.replace(/\/{2,}/g, '/')]);
+  if (typeof pathname !== 'string') return true;
+  const candidates = new Set([
+    pathname,
+    pathname.replace(/\/{2,}/g, '/'),
+    resolveDotSegments(pathname),
+  ]);
   let current = pathname;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     let decoded;
     try {
       decoded = decodeURIComponent(current);
@@ -51,8 +77,17 @@ function isBypassedPath(pathname) {
     }
     candidates.add(decoded);
     candidates.add(decoded.replace(/\/{2,}/g, '/'));
+    candidates.add(resolveDotSegments(decoded));
     if (decoded === current) break;
     current = decoded;
+    if (pass === 4) {
+      // Fail closed if path still changes after repeated decoding passes.
+      try {
+        if (decodeURIComponent(current) !== current) return true;
+      } catch {
+        return true;
+      }
+    }
   }
   for (const candidate of candidates) {
     if (NEVER_CACHE_PATTERNS.some((pattern) => pattern.test(candidate))) {
@@ -330,7 +365,8 @@ async function cacheFirstImmutable(request) {
       cache &&
       isCacheableBasicResponse(response) &&
       !shouldBypassCacheStorage(response) &&
-      !hasVaryStar(response)
+      !hasVaryStar(response) &&
+      !isHtmlResponse(response)
     ) {
       try {
         await cache.put(request, response.clone()).catch(() => {});
@@ -361,7 +397,7 @@ async function staleWhileRevalidateStatic(request, event) {
       }
       if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
         await cache.delete(request).catch(() => {});
-      } else if (cache && isCacheableBasicResponse(response)) {
+      } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
         try {
           await cache.put(request, response.clone()).catch(() => {});
         } catch {
@@ -392,6 +428,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never cache or serve shared cache entries for explicit no-store or Authorization requests
+  if (request.cache === 'no-store' || request.headers?.get('authorization')) {
+    return;
+  }
+
   if (typeof request.url !== 'string' || !request.url) {
     return;
   }
@@ -403,10 +444,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only handle same-origin HTTP(S) requests
+  // Only handle same-origin HTTP(S) requests without embedded URL credentials
   if (
     (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.origin !== self.location.origin
+    url.origin !== self.location.origin ||
+    url.username ||
+    url.password
   ) {
     return;
   }

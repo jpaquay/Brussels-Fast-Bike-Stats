@@ -112,9 +112,28 @@ const SNOW_ICE_CODES = new Set([56, 57, 66, 67, 71, 73, 75, 77, 85, 86]);
 const FOG_CODES = new Set([45, 48]);
 const RAIN_CODES = new Set([51, 53, 55, 61, 63, 65, 80, 81, 82]);
 
+const WEATHER_CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
 let cachedReport: BrusselsWeatherReport | null = null;
 let cachedAt = 0;
 let inFlightRevalidation: Promise<BrusselsWeatherReport> | null = null;
+let cacheGeneration = 0;
+let latestFetchSeq = 0;
+
+function cloneWeatherReport(
+  report: BrusselsWeatherReport,
+  source: WeatherDataSource = report.source,
+  stale: boolean = report.stale
+): BrusselsWeatherReport {
+  return {
+    ...report,
+    source,
+    stale,
+    bestRideWindow: report.bestRideWindow ? { ...report.bestRideWindow } : null,
+    gearTips: report.gearTips.slice(),
+    hourly: report.hourly.map((point) => ({ ...point })),
+  };
+}
 
 function round1(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -865,7 +884,9 @@ export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): B
 
 async function fetchAndCacheWeather(
   fetchFn: typeof fetch,
-  nowFn: () => number
+  nowFn: () => number,
+  generation: number = cacheGeneration,
+  fetchSeq: number = ++latestFetchSeq
 ): Promise<BrusselsWeatherReport> {
   const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, {
     signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS),
@@ -883,10 +904,12 @@ async function fetchAndCacheWeather(
     throw new Error("Invalid Open-Meteo payload");
   }
   const report = parseOpenMeteoResponse(raw, "live", false);
-  const rawCachedAt = nowFn();
-  cachedReport = report;
-  cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
-  return report;
+  if (generation === cacheGeneration && fetchSeq === latestFetchSeq) {
+    const rawCachedAt = nowFn();
+    cachedReport = report;
+    cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
+  }
+  return cloneWeatherReport(report);
 }
 
 /**
@@ -899,41 +922,34 @@ export async function getBrusselsWeather(
   const nowFn = options.nowFn ?? Date.now;
   const rawNow = nowFn();
   const now = isValidDateMs(rawNow) ? rawNow : Date.now();
+  const generation = cacheGeneration;
 
   if (cachedReport && !options.forceRefresh) {
     const ageMs = now - cachedAt;
-    if (ageMs < WEATHER_CACHE_TTL_MS) {
-      return {
-        ...cachedReport,
-        source: "cache",
-        stale: false,
-      };
+    if (ageMs >= -WEATHER_CLOCK_SKEW_TOLERANCE_MS && ageMs < WEATHER_CACHE_TTL_MS) {
+      return cloneWeatherReport(cachedReport, "cache", false);
     }
 
     // Stale-While-Revalidate: serve warm cached data immediately while refreshing in background
     if (!inFlightRevalidation) {
-      inFlightRevalidation = fetchAndCacheWeather(fetchFn, nowFn)
-        .catch(() => cachedReport as BrusselsWeatherReport)
+      const seq = ++latestFetchSeq;
+      const staleSnapshot = cloneWeatherReport(cachedReport, "stale-cache", true);
+      inFlightRevalidation = fetchAndCacheWeather(fetchFn, nowFn, generation, seq)
+        .catch(() => (cachedReport ? cloneWeatherReport(cachedReport) : staleSnapshot))
         .finally(() => {
-          inFlightRevalidation = null;
+          if (generation === cacheGeneration) {
+            inFlightRevalidation = null;
+          }
         });
     }
-    return {
-      ...cachedReport,
-      source: "stale-cache",
-      stale: true,
-    };
+    return cloneWeatherReport(cachedReport, "stale-cache", true);
   }
 
   try {
-    return await fetchAndCacheWeather(fetchFn, nowFn);
+    return await fetchAndCacheWeather(fetchFn, nowFn, generation, ++latestFetchSeq);
   } catch {
-    if (cachedReport) {
-      return {
-        ...cachedReport,
-        source: "stale-cache",
-        stale: true,
-      };
+    if (generation === cacheGeneration && cachedReport) {
+      return cloneWeatherReport(cachedReport, "stale-cache", true);
     }
     return buildDeterministicFallbackWeather(now);
   }
@@ -952,10 +968,11 @@ export function getWeatherCacheStatus(nowMs: number = Date.now()): WeatherCacheS
     };
   }
   const safeNowMs = isValidDateMs(nowMs) ? nowMs : Date.now();
-  const ageMs = Math.max(0, safeNowMs - cachedAt);
+  const rawAgeMs = safeNowMs - cachedAt;
+  const ageMs = Math.max(0, rawAgeMs);
   return {
     warm: true,
-    stale: ageMs >= WEATHER_CACHE_TTL_MS,
+    stale: rawAgeMs < -WEATHER_CLOCK_SKEW_TOLERANCE_MS || rawAgeMs >= WEATHER_CACHE_TTL_MS,
     ageSeconds: Math.round(ageMs / 1000),
     source: cachedReport.source,
   };
@@ -965,13 +982,14 @@ export function getWeatherCacheStatus(nowMs: number = Date.now()): WeatherCacheS
  * Return cached weather report synchronously if warm (zero network I/O).
  */
 export function getCachedWeatherSnapshot(): BrusselsWeatherReport | null {
-  return cachedReport;
+  return cachedReport ? cloneWeatherReport(cachedReport) : null;
 }
 
 /**
  * Clear in-memory weather cache (used by unit tests).
  */
 export function resetWeatherCache(): void {
+  cacheGeneration += 1;
   cachedReport = null;
   cachedAt = 0;
   inFlightRevalidation = null;
