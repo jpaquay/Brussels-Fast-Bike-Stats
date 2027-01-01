@@ -180,7 +180,7 @@ export function CounterDetails({
     };
   }, []);
 
-  const safeCounterId = typeof counterId === 'string' ? counterId : '';
+  const safeCounterId = typeof counterId === 'string' ? counterId.trim() : '';
 
   const station = useMemo<StationMetadata>(() => {
     const displayId = safeCounterId || 'UNKNOWN';

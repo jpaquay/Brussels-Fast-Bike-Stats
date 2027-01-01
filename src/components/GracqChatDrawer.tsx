@@ -335,6 +335,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     const currentRequestId = ++requestIdRef.current;
 
     if (chatMode === 'image' && !forceInput) {
+      chatModeRef.current = 'chat';
       setChatMode('chat');
       setChatMessages((prev) => [
         ...prev,
@@ -377,6 +378,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     }
 
     if (chatMode === 'map' && !forceInput) {
+      chatModeRef.current = 'chat';
       setChatMode('chat');
       setChatMessages((prev) => [
         ...prev,

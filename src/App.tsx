@@ -386,6 +386,18 @@ export function sanitizeStationParam(raw: string | null | undefined): string {
   return VALID_STATION_IDS.has(upper) ? upper : '';
 }
 
+/**
+ * Resolve the primary station ID shown in the dashboard comparison banner,
+ * preventing self-comparison (e.g. CB1142 vs CB1142) when no station is selected.
+ */
+export function resolvePrimaryCompareId(
+  selectedCounterId: string,
+  compareCounterId: string,
+): string {
+  if (selectedCounterId) return selectedCounterId;
+  return compareCounterId === 'CB1142' ? 'CB1101' : 'CB1142';
+}
+
 export function parseFilterStateFromUrl(
   pathname: string,
   search: string,
@@ -1106,7 +1118,7 @@ export default function App() {
   // Fallback counter list
   const activeDevices = devicesList.length > 0 ? devicesList : FALLBACK_ACTIVE_DEVICES;
 
-  const primaryCompareId = selectedCounterId || 'CB1142';
+  const primaryCompareId = resolvePrimaryCompareId(selectedCounterId, compareCounterId);
 
   return (
     <div

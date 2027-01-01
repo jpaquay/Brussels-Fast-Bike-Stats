@@ -370,7 +370,7 @@ export const createBikeCounterIcon = (
   const corridorColor = toSafeMarkerColor(CORRIDOR_MAP[station.corridor]?.color, '#10b981');
   const rawSize = intensity?.iconSize;
   const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
-    ? Math.round(rawSize)
+    ? Math.max(1, Math.round(rawSize))
     : 40;
   const half = Math.round(size / 2);
   const badgeClass = escapeHtml(badgeOverrideClass ?? intensity?.badgeColorClass ?? 'bg-emerald-600 text-white');
