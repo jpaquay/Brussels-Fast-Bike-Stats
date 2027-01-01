@@ -10,8 +10,11 @@ SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 def draw_totem(img_path, counter_id, total_count, out_name):
   if not SAFE_OUTPUT_NAME_RE.match(str(out_name)):
     raise ValueError(f"Invalid output name: {out_name!r}")
+  if not os.path.isfile(img_path):
+    raise FileNotFoundError(f"Source image not found: {img_path!r}")
   os.makedirs(DEST_DIR, exist_ok=True)
-  im = Image.open(img_path).convert("RGBA")
+  with Image.open(img_path) as raw_im:
+    im = raw_im.convert("RGBA")
   w, h = im.size
   
   overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))

@@ -60,6 +60,32 @@ function cancelResponseBody(response: unknown): void {
   }
 }
 
+function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null {
+  if (!response || typeof response !== 'object' || maxDelayMs <= 0) return null;
+  try {
+    const headers = (response as { headers?: { get?: (name: string) => unknown } }).headers;
+    if (!headers || typeof headers.get !== 'function') return null;
+    const raw = headers.get('retry-after');
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const secs = Number(trimmed);
+      if (Number.isFinite(secs) && secs >= 0) {
+        return Math.min(maxDelayMs, Math.round(secs * 1000));
+      }
+      return null;
+    }
+    const targetMs = Date.parse(trimmed);
+    if (Number.isFinite(targetMs)) {
+      return Math.min(maxDelayMs, Math.max(0, Math.round(targetMs - Date.now())));
+    }
+  } catch {
+    // Ignore hostile headers getter errors
+  }
+  return null;
+}
+
 function safeErrorMessage(err: unknown): string {
   if (typeof err === 'string') return err;
   if (typeof err === 'symbol') return err.description ?? 'Unknown error';
@@ -236,13 +262,23 @@ export async function fetchWithRetry(
         throw new TypeError('Invalid fetch response object');
       }
 
+      let status: unknown;
+      try {
+        status = response.status;
+      } catch (statusErr) {
+        cancelResponseBody(response);
+        throw statusErr;
+      }
+
       if (
         attempt < maxRetries &&
-        typeof response.status === 'number' &&
-        isRetryableStatus(response.status)
+        typeof status === 'number' &&
+        isRetryableStatus(status)
       ) {
+        const expDelay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        const headerDelay = parseRetryAfterMs(response, maxDelayMs);
         cancelResponseBody(response);
-        retryAfterMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        retryAfterMs = headerDelay !== null ? Math.min(maxDelayMs, Math.max(expDelay, headerDelay)) : expDelay;
       } else {
         return response;
       }

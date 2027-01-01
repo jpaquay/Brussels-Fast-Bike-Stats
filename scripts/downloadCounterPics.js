@@ -32,6 +32,7 @@ export const COUNTER_IMAGE_SOURCES = {
 };
 
 const MAX_REDIRECTS = 5;
+const REQUEST_TIMEOUT_MS = 15_000;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 function isDisallowedHost(hostname) {
@@ -51,13 +52,14 @@ function isDisallowedHost(hostname) {
   if (v4) {
     const octets = v4.slice(1).map(Number);
     if (octets.some((n) => n < 0 || n > 255)) return true;
-    const [a, b] = octets;
+    const [a, b, c] = octets;
     if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+    if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
   }
   if (host.includes(':')) {
     if (
@@ -66,6 +68,11 @@ function isDisallowedHost(hostname) {
       host.startsWith('::ffff:') ||
       host.startsWith('64:ff9b:') ||
       host.startsWith('100::') ||
+      host.startsWith('2002:') ||
+      host.startsWith('2001::') ||
+      host.startsWith('2001:db8:') ||
+      host.startsWith('2001:10:') ||
+      host.startsWith('2001:20:') ||
       /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       /^fe[89ab][0-9a-f]:/.test(host) ||
       /^f[cd][0-9a-f]{2}:/.test(host) ||
@@ -78,7 +85,7 @@ function isDisallowedHost(hostname) {
 }
 
 export function validateDownloadUrl(rawUrl, baseUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f]/.test(rawUrl)) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f\\]/.test(rawUrl)) {
     throw new Error('Invalid download URL');
   }
   let parsed;
@@ -124,47 +131,61 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
       fsImpl.unlink(destPath, () => reject(err));
     };
     file.on('error', cleanupAndReject);
-    req = httpsImpl.get(safeUrl, (response) => {
-      if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
-        const location = response.headers?.location;
-        if (typeof location !== 'string' || !location.trim()) {
+    try {
+      req = httpsImpl.get(safeUrl, (response) => {
+        if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
+          const location = response.headers?.location;
+          if (typeof location !== 'string' || !location.trim()) {
+            response.resume?.();
+            return cleanupAndReject(new Error(`Redirect HTTP ${response.statusCode} missing Location header`));
+          }
+          let nextUrl;
+          try {
+            nextUrl = validateDownloadUrl(location, safeUrl);
+          } catch (err) {
+            response.resume?.();
+            return cleanupAndReject(err);
+          }
+          if (settled) return;
+          settled = true;
           response.resume?.();
-          return cleanupAndReject(new Error(`Redirect HTTP ${response.statusCode} missing Location header`));
+          destroyReq();
+          file.close();
+          fsImpl.unlink(destPath, () => {
+            downloadFile(nextUrl, destPath, httpsImpl, fsImpl, redirectCount + 1).then(resolve).catch(reject);
+          });
+          return;
         }
-        let nextUrl;
-        try {
-          nextUrl = validateDownloadUrl(location, safeUrl);
-        } catch (err) {
+        if (response.statusCode !== 200) {
           response.resume?.();
-          return cleanupAndReject(err);
+          return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode}`));
         }
-        if (settled) return;
-        settled = true;
-        response.resume?.();
-        destroyReq();
-        file.close();
-        fsImpl.unlink(destPath, () => {
-          downloadFile(nextUrl, destPath, httpsImpl, fsImpl, redirectCount + 1).then(resolve).catch(reject);
+        response.on('error', cleanupAndReject);
+        response.on('aborted', () => cleanupAndReject(new Error('Response aborted before completion')));
+        response.pipe(file);
+        file.on('finish', () => {
+          if (settled) return;
+          settled = true;
+          file.close((closeErr) => {
+            if (closeErr) {
+              fsImpl.unlink(destPath, () => reject(closeErr));
+            } else {
+              resolve();
+            }
+          });
         });
-        return;
-      }
-      if (response.statusCode !== 200) {
-        response.resume?.();
-        return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode}`));
-      }
-      response.on('error', cleanupAndReject);
-      response.on('aborted', () => cleanupAndReject(new Error('Response aborted before completion')));
-      response.pipe(file);
-      file.on('finish', () => {
-        if (settled) return;
-        settled = true;
-        file.close(resolve);
       });
-    });
-    if (pendingDestroy) {
-      req.destroy?.();
+    } catch (err) {
+      cleanupAndReject(err);
+      return;
     }
-    req.on('error', cleanupAndReject);
+    if (pendingDestroy) {
+      req?.destroy?.();
+    }
+    req?.setTimeout?.(REQUEST_TIMEOUT_MS, () => {
+      cleanupAndReject(new Error('Download request timed out'));
+    });
+    req?.on?.('error', cleanupAndReject);
   });
 }
 
