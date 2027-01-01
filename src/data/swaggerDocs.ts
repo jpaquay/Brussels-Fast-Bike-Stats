@@ -127,28 +127,34 @@ export const openApiSpec = {
           {
             name: "featureID",
             in: "query",
-            required: true,
-            schema: { type: "string", example: "CB1101" },
-            description: "Device ID / Station Name (e.g. CB1101, CB1142, CB2105, CAT17)"
+            required: false,
+            schema: { type: "string", default: "CB1101", example: "CB1101" },
+            description: "Device ID / Station Name (e.g. CB1101, CB1142, CB2105, CAT17). Defaults to CB1101 when omitted."
           },
           {
             name: "startDate",
             in: "query",
-            required: true,
+            required: false,
             schema: { type: "string", example: "20260701" },
-            description: "Start Date formatted as YYYYMMDD (Min: 20181205)"
+            description: "Start Date formatted as YYYYMMDD (Min: 20181205). Defaults and clamps server-side when omitted."
           },
           {
             name: "endDate",
             in: "query",
-            required: true,
+            required: false,
             schema: { type: "string", example: "20260728" },
-            description: "End Date formatted as YYYYMMDD"
+            description: "End Date formatted as YYYYMMDD. Defaults and clamps server-side when omitted."
           }
         ],
         responses: {
           "200": {
             description: "Historical 15-minute interval count object with time_gaps"
+          },
+          "400": {
+            description: "Bad request — invalid featureID or malformed YYYYMMDD date parameter"
+          },
+          "500": {
+            description: "Counter history query temporarily unavailable"
           }
         }
       }
@@ -389,8 +395,23 @@ export const openApiSpec = {
         },
         responses: {
           "200": {
-            description: "AI model text response"
-          }
+            description: "AI model text response",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    text: { type: "string" },
+                    cached: { type: "boolean" },
+                    throttled: { type: "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Bad request — at least one non-empty message is required" },
+          "429": { description: "Rate limit or daily compute quota reached" },
+          "500": { description: "Gracq AI service temporarily unavailable" }
         }
       }
     },
@@ -405,7 +426,8 @@ export const openApiSpec = {
               schema: {
                 type: "object",
                 properties: {
-                  prompt: { type: "string", example: "Where is the closest bike repair shop near Grand Place?" }
+                  prompt: { type: "string", example: "Where is the closest bike repair shop near Grand Place?" },
+                  lang: { type: "string", enum: ["en", "fr", "nl"], example: "en" }
                 }
               }
             }
@@ -413,8 +435,24 @@ export const openApiSpec = {
         },
         responses: {
           "200": {
-            description: "Grounding text response with cited Google Maps URLs"
-          }
+            description: "Grounding text response with cited Google Maps URLs",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    text: { type: "string" },
+                    urls: { type: "array", items: { type: "string" } },
+                    cached: { type: "boolean" },
+                    throttled: { type: "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Bad request — prompt is required" },
+          "429": { description: "Rate limit or daily compute quota reached" },
+          "500": { description: "Maps grounding service temporarily unavailable" }
         }
       }
     },
@@ -429,7 +467,10 @@ export const openApiSpec = {
               schema: {
                 type: "object",
                 properties: {
-                  dataContext: { type: "object" },
+                  dataContext: {
+                    type: "object",
+                    description: "Structured counter metrics object (non-empty string payloads are also accepted)."
+                  },
                   lang: { type: "string", enum: ["en", "fr", "nl"], example: "en" }
                 }
               }
@@ -438,8 +479,23 @@ export const openApiSpec = {
         },
         responses: {
           "200": {
-            description: "Brief statistical summary text"
-          }
+            description: "Brief statistical summary text",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    text: { type: "string" },
+                    cached: { type: "boolean" },
+                    throttled: { type: "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { description: "Bad request — dataContext is required or invalid" },
+          "429": { description: "Rate limit or daily compute quota reached" },
+          "500": { description: "Statistics analysis service temporarily unavailable" }
         }
       }
     },
@@ -479,21 +535,25 @@ export const openApiSpec = {
         },
         responses: {
           "200": {
-            description: "Generated image or text response",
+            description: "Generated image data URL (or throttled notice message)",
             content: {
               "application/json": {
                 schema: {
                   type: "object",
                   properties: {
+                    imageUrl: { type: "string" },
+                    cached: { type: "boolean" },
                     text: { type: "string" },
-                    url: { type: "string" }
+                    throttled: { type: "boolean" }
                   }
                 }
               }
             }
           },
           "400": { description: "Bad request - prompt is required" },
-          "429": { description: "Rate limit or daily compute quota reached" }
+          "429": { description: "Rate limit or daily compute quota reached" },
+          "500": { description: "Image generation service temporarily unavailable" },
+          "502": { description: "Image generation service did not return an image" }
         }
       }
     },
@@ -525,6 +585,12 @@ export const openApiSpec = {
         responses: {
           "405": {
             description: "Method Not Allowed - directs to POST /api/admin/backfill",
+            headers: {
+              Allow: {
+                description: "Allowed HTTP method for this endpoint",
+                schema: { type: "string", example: "POST" }
+              }
+            },
             content: {
               "application/json": {
                 schema: {
@@ -560,6 +626,12 @@ export const openApiSpec = {
           },
           "409": {
             description: "Conflict — backfill already in progress"
+          },
+          "429": {
+            description: "Rate limit exceeded"
+          },
+          "500": {
+            description: "Failed to initiate administrative backfill"
           }
         }
       }

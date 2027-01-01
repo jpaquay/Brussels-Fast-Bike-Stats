@@ -160,10 +160,24 @@ export function computeSafeAxisUpperBound(
       ? (rawHeadroomRatio as number)
       : 0.15;
 
-  if (!Array.isArray(values) || values.length === 0) return minMax;
+  let keys: string[];
+  try {
+    if (!Array.isArray(values) || values.length === 0) return minMax;
+    keys = Object.keys(values);
+  } catch {
+    return minMax;
+  }
 
   let maxVal = 0;
-  for (const raw of values) {
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    let raw: unknown;
+    try {
+      raw = values[Number(key)];
+    } catch {
+      continue;
+    }
     const num = toAxisFinite(raw);
     if (num !== null && num > maxVal) {
       maxVal = num;

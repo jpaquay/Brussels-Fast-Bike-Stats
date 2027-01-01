@@ -146,13 +146,46 @@
     consent_state: 1
   };
 
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
+  var ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%(?:25)*40[a-z0-9.-]+\.[a-z]{2,}/i;
+  var JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
+  var IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+
+  function safeGetOwn(obj, key) {
+    if (!obj || typeof obj !== 'object') return { ok: false };
+    try {
+      if (!hasOwn.call(obj, key)) return { ok: false };
+      return { ok: true, value: obj[key] };
+    } catch (_) {
+      return { ok: false };
+    }
+  }
+
+  function isLikelyPii(val) {
+    if (typeof val !== 'string' || !val) return false;
+    return (
+      EMAIL_PII_RE.test(val) ||
+      ENCODED_EMAIL_PII_RE.test(val) ||
+      JWT_PII_RE.test(val) ||
+      IPV4_PII_RE.test(val)
+    );
+  }
+
   function cleanVal(val) {
     if (val === undefined || val === null) return '';
+    if (typeof val === 'number' && !isFinite(val)) return '';
+    if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
     return String(val)
       .toLowerCase()
       .replace(/[^a-z0-9_./:-]/g, '-')
       .replace(/-+/g, '-')
       .slice(0, 64);
+  }
+
+  function cleanSafeParamVal(val) {
+    if (typeof val === 'string' && isLikelyPii(val)) return '';
+    return cleanVal(val);
   }
 
   function normalizeBannerLang(raw) {
@@ -189,7 +222,7 @@
       return null;
     }
     var canonicalHost = h.indexOf('www.') === 0 ? h.slice(4) : h;
-    var entry = HOST_CATALOG[h];
+    var entry = hasOwn.call(HOST_CATALOG, h) ? HOST_CATALOG[h] : null;
     var surface = entry
       ? entry.surface
       : cleanVal(canonicalHost.slice(0, -'.netdev.be'.length)) || 'spoke';
@@ -250,34 +283,44 @@
   }
 
   function getCookie(name) {
-    var m = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&') + '=([^;]*)'));
-    return m ? decodeURIComponent(m[1]) : null;
+    try {
+      var raw = document.cookie;
+      if (!raw || typeof raw !== 'string') return null;
+      var m = raw.match(new RegExp('(?:^|; )' + name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&') + '=([^;]*)'));
+      return m ? decodeURIComponent(m[1]) : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function setCookie(name, value, days) {
-    var maxAge = Math.round(days * 86400);
-    document.cookie =
-      name +
-      '=' +
-      encodeURIComponent(value) +
-      '; Domain=' +
-      COOKIE_DOMAIN +
-      '; Path=/; Max-Age=' +
-      maxAge +
-      '; SameSite=Lax; Secure';
+    try {
+      var maxAge = Math.round(days * 86400);
+      document.cookie =
+        name +
+        '=' +
+        encodeURIComponent(value) +
+        '; Domain=' +
+        COOKIE_DOMAIN +
+        '; Path=/; Max-Age=' +
+        maxAge +
+        '; SameSite=Lax; Secure';
+    } catch (_) {}
   }
 
   function purgeGaCookies() {
-    var parts = document.cookie ? document.cookie.split(';') : [];
-    for (var i = 0; i < parts.length; i++) {
-      var eq = parts[i].indexOf('=');
-      var cname = (eq > -1 ? parts[i].slice(0, eq) : parts[i]).trim();
-      if (cname === '_ga' || cname.indexOf('_ga_') === 0 || cname === '_gid' || cname === '_gat') {
-        document.cookie = cname + '=; Domain=' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
-        document.cookie = cname + '=; Domain=.' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
-        document.cookie = cname + '=; Path=/; Max-Age=0; SameSite=Lax; Secure';
+    try {
+      var parts = document.cookie ? document.cookie.split(';') : [];
+      for (var i = 0; i < parts.length; i++) {
+        var eq = parts[i].indexOf('=');
+        var cname = (eq > -1 ? parts[i].slice(0, eq) : parts[i]).trim();
+        if (cname === '_ga' || cname.indexOf('_ga_') === 0 || cname === '_gid' || cname === '_gat') {
+          document.cookie = cname + '=; Domain=' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
+          document.cookie = cname + '=; Domain=.' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
+          document.cookie = cname + '=; Path=/; Max-Age=0; SameSite=Lax; Secure';
+        }
       }
-    }
+    } catch (_) {}
   }
 
   var hostInfo = resolveHost(window.location.hostname);
@@ -446,26 +489,49 @@
   function safeTrack(eventName, rawParams) {
     if (getCookie(CONSENT_COOKIE) !== 'granted') return;
     var ename = cleanVal(eventName);
-    if (!ALLOWED_EVENTS[ename]) return;
+    if (!hasOwn.call(ALLOWED_EVENTS, ename)) return;
     if (!gtagLoaded) bootGtag();
 
     var clean = buildBaseParams();
-    if (rawParams && typeof rawParams === 'object') {
+    if (rawParams && typeof rawParams === 'object' && !Array.isArray(rawParams)) {
+      var keys = [];
+      try {
+        keys = Object.keys(rawParams);
+      } catch (_) {
+        keys = [];
+      }
+      var filterTypeEntry = safeGetOwn(rawParams, 'filter_type');
+      var ownFilterType = filterTypeEntry.ok ? filterTypeEntry.value : undefined;
+      var rawFilterType =
+        typeof ownFilterType === 'string'
+          ? ownFilterType.trim().toLowerCase()
+          : cleanVal(ownFilterType);
       var isSearchFilter =
-        ename === 'map_filter_change' && cleanVal(rawParams.filter_type) === 'search';
-      var keys = Object.keys(rawParams);
+        ename === 'map_filter_change' && rawFilterType === 'search';
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
-        if (ALLOWED_PARAMS[k]) {
-          if (isSearchFilter && k === 'filter_value') {
-            var rawFilter = String(rawParams[k] === undefined || rawParams[k] === null ? '' : rawParams[k])
-              .trim()
-              .toLowerCase();
-            clean[k] = rawFilter === '' || rawFilter === 'cleared' ? 'cleared' : 'active';
-          } else {
-            var v = cleanVal(rawParams[k]);
-            if (v) clean[k] = v;
-          }
+        if (!hasOwn.call(ALLOWED_PARAMS, k)) continue;
+        if (isSearchFilter && k === 'filter_type') {
+          clean[k] = 'search';
+          continue;
+        }
+        var entry = k === 'filter_type' ? filterTypeEntry : safeGetOwn(rawParams, k);
+        if (!entry.ok) continue;
+        if (isSearchFilter && k === 'filter_value') {
+          var rawSearch = entry.value;
+          var rawFilter =
+            rawSearch === undefined ||
+            rawSearch === null ||
+            (typeof rawSearch === 'number' && !isFinite(rawSearch)) ||
+            typeof rawSearch === 'object' ||
+            typeof rawSearch === 'function' ||
+            typeof rawSearch === 'symbol'
+              ? ''
+              : String(rawSearch).trim().toLowerCase();
+          clean[k] = rawFilter === '' || rawFilter === 'cleared' ? 'cleared' : 'active';
+        } else {
+          var v = cleanSafeParamVal(entry.value);
+          if (v) clean[k] = v;
         }
       }
     }
@@ -475,17 +541,20 @@
   window.ndTrack = safeTrack;
 
   window.ndSetContext = function (obj) {
-    if (!obj || typeof obj !== 'object') return;
-    if (obj.ui_lang !== undefined) {
-      var ul = cleanVal(obj.ui_lang);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+    var ulEntry = safeGetOwn(obj, 'ui_lang');
+    if (ulEntry.ok && ulEntry.value !== undefined) {
+      var ul = cleanSafeParamVal(ulEntry.value);
       if (ul) runtimeContext.ui_lang = ul;
     }
-    if (obj.ui_theme !== undefined) {
-      var ut = cleanVal(obj.ui_theme);
+    var utEntry = safeGetOwn(obj, 'ui_theme');
+    if (utEntry.ok && utEntry.value !== undefined) {
+      var ut = cleanSafeParamVal(utEntry.value);
       if (ut) runtimeContext.ui_theme = ut;
     }
-    if (obj.tab_name !== undefined) {
-      var tn = cleanVal(obj.tab_name);
+    var tnEntry = safeGetOwn(obj, 'tab_name');
+    if (tnEntry.ok && tnEntry.value !== undefined) {
+      var tn = cleanSafeParamVal(tnEntry.value);
       if (tn) runtimeContext.tab_name = tn;
     }
   };
@@ -497,7 +566,7 @@
 
   function applyBannerCopy() {
     if (!bannerEl) return;
-    var copy = BANNER_COPY[currentLang] || BANNER_COPY.en;
+    var copy = hasOwn.call(BANNER_COPY, currentLang) ? BANNER_COPY[currentLang] : BANNER_COPY.en;
     bannerEl.setAttribute('aria-label', copy.ariaLabel);
     if (bannerMsgEl) bannerMsgEl.textContent = copy.message;
     if (bannerDeclineBtn) bannerDeclineBtn.textContent = copy.decline;
@@ -522,7 +591,7 @@
 
   function showBanner() {
     if (bannerEl || !document.body) return;
-    var copy = BANNER_COPY[currentLang] || BANNER_COPY.en;
+    var copy = hasOwn.call(BANNER_COPY, currentLang) ? BANNER_COPY[currentLang] : BANNER_COPY.en;
 
     var bar = document.createElement('div');
     bar.setAttribute('role', 'region');
