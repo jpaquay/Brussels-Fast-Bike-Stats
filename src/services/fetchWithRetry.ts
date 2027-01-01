@@ -24,8 +24,12 @@ export interface FetchWithRetryOptions {
  */
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const name = (err as { name?: unknown }).name;
-  return typeof name === 'string' && name === 'AbortError';
+  try {
+    const name = (err as { name?: unknown }).name;
+    return typeof name === 'string' && name === 'AbortError';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -43,16 +47,26 @@ function clampFinite(value: unknown, fallback: number, min: number, max: number)
 
 function cancelResponseBody(response: unknown): void {
   if (!response || typeof response !== 'object') return;
-  const body = (response as { body?: { cancel?: () => unknown } }).body;
-  if (body && typeof body.cancel === 'function') {
-    try {
+  try {
+    const body = (response as { body?: { cancel?: () => unknown } }).body;
+    if (body && typeof body.cancel === 'function') {
       const result = body.cancel();
       if (result && typeof (result as Promise<unknown>).catch === 'function') {
         (result as Promise<unknown>).catch(() => {});
       }
-    } catch {
-      // Best-effort stream cleanup
     }
+  } catch {
+    // Best-effort stream cleanup
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (typeof err === 'symbol') return err.description ?? 'Unknown error';
+  try {
+    return String(err);
+  } catch {
+    return 'Unknown error';
   }
 }
 
@@ -85,10 +99,26 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      signal?.removeEventListener('abort', onAbort);
+      try {
+        signal?.removeEventListener?.('abort', onAbort);
+      } catch {
+        // Ignore listener removal errors on non-standard signals
+      }
       resolve();
     }, boundedMs);
-    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        if (signal?.aborted) {
+          reject(createAbortError(signal));
+        } else {
+          resolve();
+        }
+      }
+    }
   });
 }
 
@@ -136,7 +166,11 @@ export async function fetchWithRetry(
         timeoutId = null;
       }
       if (onCallerAbort && callerSignal) {
-        callerSignal.removeEventListener('abort', onCallerAbort);
+        try {
+          callerSignal.removeEventListener?.('abort', onCallerAbort);
+        } catch {
+          // Ignore listener removal errors on non-standard signals
+        }
         onCallerAbort = null;
       }
       attemptController = null;
@@ -144,20 +178,22 @@ export async function fetchWithRetry(
 
     const requestInit: RequestInit = { ...safeInit };
 
-    if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
-      attemptController = new AbortController();
-      if (callerSignal) {
-        onCallerAbort = () => attemptController?.abort(callerSignal.reason);
-        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-      }
-      timeoutId = setTimeout(() => {
-        timedOut = true;
-        attemptController?.abort(createAbortError());
-      }, timeoutMs);
-      requestInit.signal = attemptController.signal;
-    }
-
     try {
+      if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
+        attemptController = new AbortController();
+        if (callerSignal) {
+          onCallerAbort = () => attemptController?.abort(callerSignal.reason);
+          callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
+        }
+        timeoutId = setTimeout(() => {
+          timedOut = true;
+          attemptController?.abort(createAbortError());
+        }, timeoutMs);
+        requestInit.signal = attemptController.signal;
+      } else if (callerSignal !== undefined) {
+        requestInit.signal = callerSignal;
+      }
+
       const response = await fetch(url, requestInit);
       cleanupAttempt();
 
@@ -191,7 +227,7 @@ export async function fetchWithRetry(
       }
 
       if (attempt >= maxRetries) {
-        throw err instanceof Error ? err : new Error(String(err));
+        throw err instanceof Error ? err : new Error(safeErrorMessage(err));
       }
 
       const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);

@@ -119,6 +119,7 @@ let cachedAt = 0;
 let inFlightRevalidation: Promise<BrusselsWeatherReport> | null = null;
 let cacheGeneration = 0;
 let latestFetchSeq = 0;
+let latestCommittedFetchSeq = 0;
 
 function cloneWeatherReport(
   report: BrusselsWeatherReport,
@@ -274,7 +275,7 @@ const BRUSSELS_PARTS_FORMATTER = new Intl.DateTimeFormat("en-GB", {
 function formatBrusselsIsoParts(ms: number): { iso: string; label: string; hourKey: string } | null {
   if (!isValidDateMs(ms)) return null;
   const parts = BRUSSELS_PARTS_FORMATTER.formatToParts(new Date(ms));
-  const map: Record<string, string> = {};
+  const map: Record<string, string> = Object.create(null);
   for (const part of parts) {
     if (part.type !== "literal") map[part.type] = part.value;
   }
@@ -882,17 +883,35 @@ export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): B
   };
 }
 
+function cancelResponseBodySafe(res: unknown): void {
+  if (!res || typeof res !== "object") return;
+  try {
+    const body = (res as { body?: { cancel?: () => unknown } }).body;
+    if (body && typeof body.cancel === "function") {
+      const result = body.cancel();
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        (result as Promise<unknown>).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort stream cleanup
+  }
+}
+
 async function fetchAndCacheWeather(
   fetchFn: typeof fetch,
   nowFn: () => number,
   generation: number = cacheGeneration,
   fetchSeq: number = ++latestFetchSeq
 ): Promise<BrusselsWeatherReport> {
-  const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, {
-    signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new Error(`Open-Meteo HTTP ${res.status}`);
+  const init: RequestInit | undefined =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? { signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS) }
+      : undefined;
+  const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, init);
+  if (!res || !res.ok) {
+    cancelResponseBodySafe(res);
+    throw new Error(`Open-Meteo HTTP ${res?.status ?? "unknown"}`);
   }
   const raw = await res.json();
   if (
@@ -904,10 +923,11 @@ async function fetchAndCacheWeather(
     throw new Error("Invalid Open-Meteo payload");
   }
   const report = parseOpenMeteoResponse(raw, "live", false);
-  if (generation === cacheGeneration && fetchSeq === latestFetchSeq) {
+  if (generation === cacheGeneration && fetchSeq > latestCommittedFetchSeq) {
     const rawCachedAt = nowFn();
     cachedReport = report;
     cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
+    latestCommittedFetchSeq = fetchSeq;
   }
   return cloneWeatherReport(report);
 }
@@ -918,13 +938,14 @@ async function fetchAndCacheWeather(
 export async function getBrusselsWeather(
   options: WeatherEngineOptions = {}
 ): Promise<BrusselsWeatherReport> {
-  const fetchFn = options.fetchFn ?? fetch;
-  const nowFn = options.nowFn ?? Date.now;
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const fetchFn = safeOptions.fetchFn ?? fetch;
+  const nowFn = safeOptions.nowFn ?? Date.now;
   const rawNow = nowFn();
   const now = isValidDateMs(rawNow) ? rawNow : Date.now();
   const generation = cacheGeneration;
 
-  if (cachedReport && !options.forceRefresh) {
+  if (cachedReport && !safeOptions.forceRefresh) {
     const ageMs = now - cachedAt;
     if (ageMs >= -WEATHER_CLOCK_SKEW_TOLERANCE_MS && ageMs < WEATHER_CACHE_TTL_MS) {
       return cloneWeatherReport(cachedReport, "cache", false);
@@ -990,6 +1011,7 @@ export function getCachedWeatherSnapshot(): BrusselsWeatherReport | null {
  */
 export function resetWeatherCache(): void {
   cacheGeneration += 1;
+  latestCommittedFetchSeq = 0;
   cachedReport = null;
   cachedAt = 0;
   inFlightRevalidation = null;

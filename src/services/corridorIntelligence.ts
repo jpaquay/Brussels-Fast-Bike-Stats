@@ -45,6 +45,16 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 const FORMULA_TRIGGER_RE =
   /^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/;
 
+function safeToString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'symbol') return '';
+  try {
+    return String(value);
+  } catch {
+    return '';
+  }
+}
+
 function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
 }
@@ -197,7 +207,7 @@ export function computeStationMomentum(
     hourDeltaPct,
     compositeDeltaPct,
     status: classifySurgeStatus(compositeDeltaPct),
-    observedAt: typeof safeReading?.cnt_time === 'string' && safeReading.cnt_time.length > 0 ? safeReading.cnt_time : null
+    observedAt: typeof safeReading?.cnt_time === 'string' && safeReading.cnt_time.trim().length > 0 ? safeReading.cnt_time : null
   };
 }
 
@@ -249,7 +259,7 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
       if (dayCmp !== 0) return dayCmp;
       const deltaCmp = compareDescFinite(a.compositeDeltaPct, b.compositeDeltaPct);
       if (deltaCmp !== 0) return deltaCmp;
-      return String(a.stationId ?? '').localeCompare(String(b.stationId ?? ''));
+      return safeToString(a.stationId ?? '').localeCompare(safeToString(b.stationId ?? ''));
     });
 
     const totalDayCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.liveDayCount)), 0);
@@ -318,7 +328,7 @@ export function getTopMovers(stations: readonly StationMomentum[], limit = 5): S
       if (deltaCmp !== 0) return deltaCmp;
       const dayCmp = compareDescFinite(sanitizeCount(a.liveDayCount), sanitizeCount(b.liveDayCount));
       if (dayCmp !== 0) return dayCmp;
-      return String(a.stationId ?? '').localeCompare(String(b.stationId ?? ''));
+      return safeToString(a.stationId ?? '').localeCompare(safeToString(b.stationId ?? ''));
     })
     .slice(0, safeLimit);
 }
@@ -388,16 +398,6 @@ export function computeCorridorIntelligence(
  * 4. RFC-4180 CSV & JSON Open-Data Export with Formula-Injection Neutralization
  * Prefixes spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'`.
  */
-function safeToString(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'symbol') return '';
-  try {
-    return String(value);
-  } catch {
-    return '';
-  }
-}
-
 export function neutralizeCsvFormula(raw: string): string {
   if (raw === null || raw === undefined) return '';
   const str = safeToString(raw);
@@ -518,8 +518,11 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
       typeof c.ecoImpact === 'object' &&
       !Array.isArray(c.ecoImpact) &&
       Number.isFinite(c.ecoImpact.estimatedKmCycled) &&
+      c.ecoImpact.estimatedKmCycled >= 0 &&
       Number.isFinite(c.ecoImpact.co2AvoidedKg) &&
-      Number.isFinite(c.ecoImpact.carCommutesAvoided)
+      c.ecoImpact.co2AvoidedKg >= 0 &&
+      Number.isFinite(c.ecoImpact.carCommutesAvoided) &&
+      c.ecoImpact.carCommutesAvoided >= 0
         ? c.ecoImpact
         : calculateEcologicalImpact(c.totalDayCount);
     return [
@@ -560,5 +563,29 @@ export function formatCorridorReportAsJson(
         : new Date().toISOString(),
     data: report ?? null
   };
-  return JSON.stringify(envelope, null, options?.pretty ? 2 : undefined);
+  const space = options?.pretty ? 2 : undefined;
+  try {
+    return JSON.stringify(envelope, null, space);
+  } catch {
+    const ancestors: object[] = [];
+    return JSON.stringify(
+      envelope,
+      function (_key, value) {
+        if (typeof value === 'bigint') {
+          return value.toString();
+        }
+        if (value && typeof value === 'object') {
+          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+            ancestors.pop();
+          }
+          if (ancestors.includes(value)) {
+            return '[Circular]';
+          }
+          ancestors.push(value);
+        }
+        return value;
+      },
+      space
+    );
+  }
 }

@@ -35,15 +35,30 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
+function safeFormatNumber(
+  value: number,
+  locale: string,
+  options?: Intl.NumberFormatOptions
+): string {
+  if (!Number.isFinite(value)) return '—';
+  const normalized = value === 0 ? 0 : value;
+  try {
+    return normalized.toLocaleString(locale, options);
+  } catch {
+    try {
+      return normalized.toLocaleString(locale);
+    } catch {
+      return String(normalized);
+    }
+  }
+}
+
 const I18nContext = createContext<I18nContextValue>({
   lang: DEFAULT_LANG,
   locale: LANG_LOCALES[DEFAULT_LANG],
   setLang: () => {},
   t: (key, vars) => translate(DEFAULT_LANG, key, vars),
-  formatNumber: (value, options) =>
-    Number.isFinite(value)
-      ? (value === 0 ? 0 : value).toLocaleString(LANG_LOCALES[DEFAULT_LANG], options)
-      : '—',
+  formatNumber: (value, options) => safeFormatNumber(value, LANG_LOCALES[DEFAULT_LANG], options),
   getMonthShort: (monthIdx) => {
     const months = MONTH_LABELS[DEFAULT_LANG];
     return Number.isInteger(monthIdx) && monthIdx >= 0 && monthIdx < months.length ? months[monthIdx] : '';
@@ -120,11 +135,18 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (typeof document !== 'undefined' && document.documentElement) {
-      document.documentElement.lang = lang;
-    }
-    if (typeof window !== 'undefined' && typeof (window as any).ndSetLang === 'function') {
       try {
-        (window as any).ndSetLang(lang);
+        document.documentElement.lang = lang;
+      } catch {
+        // Ignore read-only document errors
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const ndSetLang = (window as any).ndSetLang;
+        if (typeof ndSetLang === 'function') {
+          ndSetLang(lang);
+        }
       } catch {
         // Ignore external hook errors
       }
@@ -132,19 +154,28 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [lang]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (typeof window === 'undefined') return;
     const handleLocationChange = () => {
       const urlLang = readUrlLang();
       if (urlLang) {
         setLangState((prev) => (prev === urlLang ? prev : urlLang));
       }
     };
-    window.addEventListener('popstate', handleLocationChange);
-    window.addEventListener('hashchange', handleLocationChange);
+    try {
+      if (typeof window.addEventListener !== 'function') return;
+      window.addEventListener('popstate', handleLocationChange);
+      window.addEventListener('hashchange', handleLocationChange);
+    } catch {
+      return;
+    }
     return () => {
-      if (typeof window.removeEventListener === 'function') {
-        window.removeEventListener('popstate', handleLocationChange);
-        window.removeEventListener('hashchange', handleLocationChange);
+      try {
+        if (typeof window.removeEventListener === 'function') {
+          window.removeEventListener('popstate', handleLocationChange);
+          window.removeEventListener('hashchange', handleLocationChange);
+        }
+      } catch {
+        // Ignore listener removal errors
       }
     };
   }, []);
@@ -153,12 +184,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const normalized = normalizeLang(nextLang);
     setLangState(normalized);
     if (typeof window !== 'undefined') {
-      if (typeof (window as any).ndSetLang === 'function') {
-        try {
-          (window as any).ndSetLang(normalized);
-        } catch {
-          // Ignore external hook errors
+      try {
+        const ndSetLang = (window as any).ndSetLang;
+        if (typeof ndSetLang === 'function') {
+          ndSetLang(normalized);
         }
+      } catch {
+        // Ignore external hook errors
       }
       try {
         window.localStorage.setItem(LANG_STORAGE_KEY, normalized);
@@ -184,8 +216,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       locale,
       setLang,
       t: (key, vars) => translate(lang, key, vars),
-      formatNumber: (num, options) =>
-        Number.isFinite(num) ? (num === 0 ? 0 : num).toLocaleString(locale, options) : '—',
+      formatNumber: (num, options) => safeFormatNumber(num, locale, options),
       getMonthShort: (monthIdx) => {
         if (!Number.isInteger(monthIdx) || monthIdx < 0) return '';
         const months = Object.prototype.hasOwnProperty.call(MONTH_LABELS, lang)
