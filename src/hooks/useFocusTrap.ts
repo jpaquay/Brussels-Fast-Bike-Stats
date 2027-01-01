@@ -45,7 +45,11 @@ function safeContains(container: HTMLElement | null | undefined, target: Node | 
 }
 
 function hasNegativeTabIndex(el: HTMLElement): boolean {
-  if (typeof el.tabIndex === 'number' && el.tabIndex < 0) return true;
+  try {
+    if (typeof el.tabIndex === 'number' && el.tabIndex < 0) return true;
+  } catch {
+    // Ignore hostile or cross-origin tabIndex getters
+  }
   const raw = safeGetAttribute(el, 'tabindex');
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
@@ -74,7 +78,14 @@ function hasHiddenAncestor(el: HTMLElement): boolean {
   while (current && typeof current === 'object') {
     if (visited.has(current)) break;
     visited.add(current);
+    let isInertProp = false;
+    try {
+      isInertProp = (current as { inert?: boolean }).inert === true;
+    } catch {
+      isInertProp = false;
+    }
     if (
+      isInertProp ||
       safeHasAttribute(current, 'hidden') ||
       safeHasAttribute(current, 'inert') ||
       isAriaHiddenTrue(current)
@@ -287,7 +298,7 @@ export function useFocusTrap({
       if (activeTrapStack[activeTrapStack.length - 1] !== trapToken) return;
 
       const container = containerRef.current;
-      if (!container) return;
+      if (!container || container.isConnected === false) return;
 
       if (event.key === 'Escape') {
         if (event.isComposing || event.keyCode === 229) return;

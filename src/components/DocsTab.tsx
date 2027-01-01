@@ -160,18 +160,33 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
       form.setAttribute('action', '#');
     }
   });
+  const neutralizeFormActionEl = (el: HTMLButtonElement | HTMLInputElement) => {
+    const rawAction = el.getAttribute('formaction');
+    const safeAction = toSafeDocsHref(rawAction);
+    if (rawAction !== null && safeAction === '#' && rawAction.trim() !== '#') {
+      el.setAttribute('formaction', '#');
+    }
+  };
+  container.querySelectorAll<HTMLButtonElement>('button[formaction]').forEach(neutralizeFormActionEl);
+  container.querySelectorAll<HTMLInputElement>('input[formaction]').forEach(neutralizeFormActionEl);
 
   // Ensure external Swagger links opening in a new tab include noopener noreferrer
   // Check both exact selector (mock-DOM compatibility) and case-insensitive target attribute.
-  const blankAnchors = new Set<HTMLAnchorElement>();
-  container.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]').forEach((a) => blankAnchors.add(a));
+  const blankTargets = new Set<HTMLAnchorElement | HTMLAreaElement>();
+  container.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]').forEach((a) => blankTargets.add(a));
   container.querySelectorAll<HTMLAnchorElement>('a[target]').forEach((a) => {
     const tAttr = a.getAttribute('target');
     if (typeof tAttr === 'string' && tAttr.trim().toLowerCase() === '_blank') {
-      blankAnchors.add(a);
+      blankTargets.add(a);
     }
   });
-  blankAnchors.forEach((anchor) => {
+  container.querySelectorAll<HTMLAreaElement>('area[target]').forEach((area) => {
+    const tAttr = area.getAttribute('target');
+    if (typeof tAttr === 'string' && tAttr.trim().toLowerCase() === '_blank') {
+      blankTargets.add(area);
+    }
+  });
+  blankTargets.forEach((anchor) => {
     const rawRel = anchor.getAttribute('rel');
     const tokens = (typeof rawRel === 'string' ? rawRel : '')
       .split(/\s+/)
