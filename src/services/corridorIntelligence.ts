@@ -219,7 +219,12 @@ export function computeStationMomentum(
 export function calculateEcologicalImpact(totalPassages: number): EcologicalImpact {
   const safePassages = sanitizeCount(totalPassages);
   const estimatedKmCycled = round2(safePassages * BRUSSELS_AVG_TRIP_KM);
-  const co2AvoidedKg = round2((estimatedKmCycled * CAR_CO2_GRAMS_PER_KM) / 1000);
+  const rawCo2Grams = estimatedKmCycled * CAR_CO2_GRAMS_PER_KM;
+  const co2AvoidedKg = round2(
+    Number.isFinite(rawCo2Grams)
+      ? rawCo2Grams / 1000
+      : estimatedKmCycled * (CAR_CO2_GRAMS_PER_KM / 1000)
+  );
   const co2AvoidedTonnes = round3(co2AvoidedKg / 1000);
   const carCommutesAvoided = Math.round(safePassages / COMMUTE_PASSAGES_PER_ROUND_TRIP);
 
@@ -470,8 +475,8 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
       station.shortLabel ?? '',
       station.corridor ?? '',
       station.district ?? '',
-      station.liveDayCount,
-      station.liveHourCount,
+      sanitizeCount(station.liveDayCount),
+      sanitizeCount(station.liveHourCount),
       station.baselineDayCount,
       station.baselineHourCount,
       station.dayDeltaPct,
@@ -558,8 +563,8 @@ export function formatCorridorReportAsJson(
     license: 'CC-BY-SA-4.0',
     source: 'Brussels Mobility / fb.netdev.be',
     generatedAt:
-      typeof report?.generatedAt === 'string' && report.generatedAt.length > 0
-        ? report.generatedAt
+      typeof report?.generatedAt === 'string' && report.generatedAt.trim().length > 0
+        ? report.generatedAt.trim()
         : new Date().toISOString(),
     data: report ?? null
   };
