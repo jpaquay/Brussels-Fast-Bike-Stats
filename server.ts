@@ -212,10 +212,11 @@ function isValidIpv6Shape(addr: string): boolean {
 
 export function isTrustedFastlyProxyIp(rawIp: string): boolean {
   if (typeof rawIp !== "string") return false;
-  const normalized = rawIp.trim().toLowerCase().replace(/^::ffff:/, "");
-  if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(normalized) && isValidIpv6Shape(normalized)) {
+  const trimmed = rawIp.trim().toLowerCase();
+  if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(trimmed) && isValidIpv6Shape(trimmed)) {
     return true;
   }
+  const normalized = trimmed.replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
   const parts = normalized.split(".");
   if (parts.length !== 4) return false;
   const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
@@ -417,7 +418,7 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   const viaRaw = typeof req.headers.via === "string" ? req.headers.via : "";
   const forwardedHost = forwardedHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
   const fhHost = fhHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
-  const hostHeader = hostRaw.split(":")[0].toLowerCase();
+  const hostHeader = hostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
   const viaHeader = viaRaw.toLowerCase();
   const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
 
@@ -451,12 +452,14 @@ export function isAuthorizedLiveWsRequest(req: http.IncomingMessage): boolean {
 
 app.use((req, res, next) => {
   const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
-  if (origin && isAllowedCorsOrigin(origin)) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
-    res.setHeader("Access-Control-Max-Age", "86400");
+  if (origin) {
+    res.vary("Origin");
+    if (isAllowedCorsOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
+      res.setHeader("Access-Control-Max-Age", "86400");
+    }
   }
 
   if (req.method === "OPTIONS") {
@@ -541,6 +544,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
 
     const fetchRes = await fetch(cacheKey, {
       headers: { "Accept-Encoding": "identity" },
+      redirect: "error",
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
@@ -548,9 +552,8 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     }
     if (outputFormat === "csv") {
       const rawCsv = await fetchRes.text();
-      const safeCsv = rawCsv
-        .split(/\r?\n/)
-        .map((line) => (line ? line.split(",").map((cell) => sanitizeCsvCell(cell)).join(",") : ""))
+      const safeCsv = parseCsvRows(rawCsv)
+        .map((row) => (row.length === 1 && row[0] === "" ? "" : row.map((cell) => sanitizeCsvCell(cell)).join(",")))
         .join("\r\n");
       const contentType = "text/csv; charset=utf-8";
       setBoundedMap(mobilityProxyCache, cacheKey, { contentType, body: safeCsv, expiresAt: now + (reqType === "live" ? 10_000 : 300_000) }, MAX_CACHE_ENTRIES, now);
@@ -687,6 +690,51 @@ function normalizeLang(raw: unknown): "en" | "fr" | "nl" {
 }
 
 /**
+ * RFC-4180 CSV parser honoring quoted fields, embedded commas/newlines, and escaped `""` quotes.
+ */
+export function parseCsvRows(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < csv.length && csv[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && i + 1 < csv.length && csv[i + 1] === "\n") {
+        i++;
+      }
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
  * RFC-4180 CSV cell serializer with spreadsheet formula-injection neutralization
  * escaping leading `=`, `+`, `-`, `@`, `\t`, `\r`, `\n` (including after leading ASCII/Unicode/zero-width whitespace or BOM).
  */
@@ -806,6 +854,7 @@ app.post("/api/chat", async (req, res) => {
       return res.json({ text: cached.text, cached: true });
     }
 
+    consumeLlmQuota(getClientIp(req));
     const systemInstruction = await buildGracqSystemInstruction(lang);
     const config: any = {
       systemInstruction,
@@ -813,7 +862,6 @@ app.post("/api/chat", async (req, res) => {
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
     };
 
-    consumeLlmQuota(getClientIp(req));
     const response = await generateWithGeminiFlash(history, config);
     const responseText = response.text || "Hello! I am Gracq powered by Gemini Flash. How can I help you with Brussels bike counts today?";
 
@@ -1035,6 +1083,7 @@ async function fetchOrServeBikeData(): Promise<{
       inFlightBikeDataFetch = (async () => {
         const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=live", {
           headers: { "Accept-Encoding": "identity" },
+          redirect: "error",
           signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
         });
         if (!fetchRes.ok) {
@@ -1099,6 +1148,7 @@ app.get("/api/bike-devices", async (req, res) => {
     }
     const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=devices", {
       headers: { "Accept-Encoding": "identity" },
+      redirect: "error",
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
@@ -1140,6 +1190,7 @@ app.get("/api/bike-history", async (req, res) => {
     }
     const fetchRes = await fetch("https://data.mobility.brussels/bike/api/counts/?request=history", {
       headers: { "Accept-Encoding": "identity" },
+      redirect: "error",
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
