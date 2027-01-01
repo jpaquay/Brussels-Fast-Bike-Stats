@@ -718,6 +718,7 @@ export function renderSwaggerInitJs(): string {
   if (
     typeof SwaggerUIBundle !== "function" ||
     typeof SwaggerUIStandalonePreset === "undefined" ||
+    !SwaggerUIStandalonePreset ||
     !SwaggerUIBundle.presets ||
     !SwaggerUIBundle.presets.apis
   ) {
@@ -753,19 +754,27 @@ export function renderSwaggerInitJs(): string {
       } catch (e) {
         selects = null;
       }
-      if (selects && typeof selects.length === "number") {
-        for (var i = 0; i < selects.length; i++) {
-          var sel = selects[i];
+      var selectLen = 0;
+      try {
+        var rawSelectLen = selects ? selects.length : 0;
+        if (typeof rawSelectLen === "number" && isFinite(rawSelectLen) && rawSelectLen > 0) {
+          selectLen = Math.floor(rawSelectLen);
+        }
+      } catch (e) {
+        selectLen = 0;
+      }
+      for (var i = 0; i < selectLen; i++) {
+        var sel = null;
+        try {
+          sel = selects[i];
           if (sel && typeof sel.getAttribute === "function" && typeof sel.setAttribute === "function") {
-            try {
-              var existingLabel = sel.getAttribute("aria-label");
-              if (typeof existingLabel !== "string" || !existingLabel.trim()) {
-                sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
-              }
-            } catch (e) {
-              // Skip throwing select element so remaining controls still get labelled
+            var existingLabel = sel.getAttribute("aria-label");
+            if (typeof existingLabel !== "string" || !existingLabel.trim()) {
+              sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
             }
           }
+        } catch (e) {
+          // Skip throwing select element so remaining controls still get labelled
         }
       }
       var nestedLinks = null;
@@ -774,21 +783,29 @@ export function renderSwaggerInitJs(): string {
       } catch (e) {
         nestedLinks = null;
       }
-      if (nestedLinks && typeof nestedLinks.length === "number") {
-        for (var j = 0; j < nestedLinks.length; j++) {
-          var link = nestedLinks[j];
+      var linkLen = 0;
+      try {
+        var rawLinkLen = nestedLinks ? nestedLinks.length : 0;
+        if (typeof rawLinkLen === "number" && isFinite(rawLinkLen) && rawLinkLen > 0) {
+          linkLen = Math.floor(rawLinkLen);
+        }
+      } catch (e) {
+        linkLen = 0;
+      }
+      for (var j = 0; j < linkLen; j++) {
+        var link = null;
+        try {
+          link = nestedLinks[j];
           if (!link) continue;
-          try {
-            if (typeof link.setAttribute === "function") {
-              link.setAttribute("tabindex", "-1");
-              link.setAttribute("role", "presentation");
-            }
-            if (typeof link.removeAttribute === "function") {
-              link.removeAttribute("href");
-            }
-          } catch (e) {
-            // Skip throwing nested link element so remaining controls still get hardened
+          if (typeof link.setAttribute === "function") {
+            link.setAttribute("tabindex", "-1");
+            link.setAttribute("role", "presentation");
           }
+          if (typeof link.removeAttribute === "function") {
+            link.removeAttribute("href");
+          }
+        } catch (e) {
+          // Skip throwing nested link element so remaining controls still get hardened
         }
       }
     }
