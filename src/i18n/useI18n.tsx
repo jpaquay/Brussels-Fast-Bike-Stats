@@ -35,18 +35,25 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
+const NEGATIVE_ZERO_FORMAT_RE = /^-(0+(?:[.,]0+)?)(\s*%|\u00a0%|$)/;
+
+function stripFormattedNegativeZero(formatted: string): string {
+  return formatted.replace(NEGATIVE_ZERO_FORMAT_RE, '$1$2');
+}
+
 function safeFormatNumber(
   value: number,
   locale: string,
   options?: Intl.NumberFormatOptions
 ): string {
-  if (!Number.isFinite(value)) return '—';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const normalized = value === 0 ? 0 : value;
+  const safeOptions = options && typeof options === 'object' ? options : undefined;
   try {
-    return normalized.toLocaleString(locale, options);
+    return stripFormattedNegativeZero(normalized.toLocaleString(locale, safeOptions));
   } catch {
     try {
-      return normalized.toLocaleString(locale);
+      return stripFormattedNegativeZero(normalized.toLocaleString(locale));
     } catch {
       return String(normalized);
     }
@@ -123,8 +130,12 @@ export function resolveInitialLang(): SupportedLang {
   const fromStorage = readStoredLang();
   if (fromStorage) return fromStorage;
 
-  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
-    return normalizeLang(navigator.language);
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
+      return normalizeLang(navigator.language);
+    }
+  } catch {
+    // Ignore restricted navigator access errors
   }
 
   return DEFAULT_LANG;
@@ -200,7 +211,22 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const url = new URL(window.location.href);
         url.searchParams.set('lang', normalized);
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        let nextHash = url.hash;
+        if (nextHash) {
+          const qIdx = nextHash.indexOf('?');
+          if (qIdx !== -1) {
+            const hashParams = new URLSearchParams(nextHash.slice(qIdx + 1));
+            if (hashParams.has('lang')) {
+              hashParams.delete('lang');
+              const remaining = hashParams.toString();
+              nextHash = remaining ? `${nextHash.slice(0, qIdx)}?${remaining}` : nextHash.slice(0, qIdx);
+            }
+          }
+        }
+        const safePath = url.pathname.startsWith('//')
+          ? `/${url.pathname.replace(/^\/+/, '')}`
+          : url.pathname;
+        window.history.replaceState({}, '', `${safePath}${url.search}${nextHash}`);
       } catch {
         // Ignore history restrictions
       }

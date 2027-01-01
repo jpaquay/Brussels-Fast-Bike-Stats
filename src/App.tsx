@@ -637,7 +637,14 @@ export default function App() {
         { signal: controller.signal },
         { retries: 1, timeoutMs: 8000 },
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        setRealWeather((prev) =>
+          prev
+            ? { ...prev, stale: true, source: prev.source === 'fallback' ? 'fallback' : 'stale-cache' }
+            : prev,
+        );
+        return;
+      }
       const data: BrusselsWeatherReport = await res.json();
       if (controller.signal.aborted) return;
       if (isValidWeatherCachePayload(data)) {
@@ -647,6 +654,11 @@ export default function App() {
     } catch (err) {
       if (isAbortError(err)) return;
       console.error('Failed to fetch Brussels weather', err);
+      setRealWeather((prev) =>
+        prev
+          ? { ...prev, stale: true, source: prev.source === 'fallback' ? 'fallback' : 'stale-cache' }
+          : prev,
+      );
     } finally {
       if (weatherAbortRef.current === controller) {
         weatherAbortRef.current = null;
