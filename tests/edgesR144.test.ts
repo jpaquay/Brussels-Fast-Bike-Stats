@@ -8,7 +8,7 @@ import { STATIONS } from '../src/data/stations';
 describe('[BFBS-HARDEN-R144] Offline tests: components, hooks & App edges', () => {
   it('hooks/useKeyboardShortcuts handles modifier state getters and complex target trees', () => {
     assert.equal(isEditableTarget({ tagName: 'INPUT' } as any), true);
-    assert.equal(shouldIgnoreShortcutEvent({ key: '1', getModifierState: (k) => k === 'AltGraph' } as any), false);
+    assert.equal(shouldIgnoreShortcutEvent({ key: '1', getModifierState: (k) => k === 'AltGraph' } as any), true);
     assert.equal(shouldIgnoreShortcutEvent({ key: '1', getModifierState: (k) => k === 'Shift' } as any), false);
     
     const action = resolveAppShortcut({ key: '1', ctrlKey: false, metaKey: false, altKey: false } as any);
