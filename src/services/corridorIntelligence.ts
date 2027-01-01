@@ -378,9 +378,7 @@ export function computeCorridorIntelligence(
   const stations = STATIONS.map((station) =>
     computeStationMomentum(
       station,
-      safeLiveData && Object.prototype.hasOwnProperty.call(safeLiveData, station.id)
-        ? safeLiveData[station.id]
-        : undefined,
+      safeLiveData ? (safeGetOwn(safeLiveData, station.id) as LiveCounterReading | undefined) : undefined,
       { seasonalFactor }
     )
   );
@@ -489,23 +487,25 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
     : [];
 
   const rows = safeStations.map((station) => {
-    const eco = calculateEcologicalImpact(station.liveDayCount);
+    const liveDayCount = sanitizeCount(safeGetOwn(station, 'liveDayCount'));
+    const liveHourCount = sanitizeCount(safeGetOwn(station, 'liveHourCount'));
+    const eco = calculateEcologicalImpact(liveDayCount);
     return [
-      station.stationId ?? '',
-      station.shortLabel ?? '',
-      station.corridor ?? '',
-      station.district ?? '',
-      sanitizeCount(station.liveDayCount),
-      sanitizeCount(station.liveHourCount),
-      station.baselineDayCount,
-      station.baselineHourCount,
-      station.dayDeltaPct,
-      station.hourDeltaPct,
-      station.compositeDeltaPct,
-      station.status ?? '',
+      safeGetOwn(station, 'stationId') ?? '',
+      safeGetOwn(station, 'shortLabel') ?? '',
+      safeGetOwn(station, 'corridor') ?? '',
+      safeGetOwn(station, 'district') ?? '',
+      liveDayCount,
+      liveHourCount,
+      safeGetOwn(station, 'baselineDayCount'),
+      safeGetOwn(station, 'baselineHourCount'),
+      safeGetOwn(station, 'dayDeltaPct'),
+      safeGetOwn(station, 'hourDeltaPct'),
+      safeGetOwn(station, 'compositeDeltaPct'),
+      safeGetOwn(station, 'status') ?? '',
       eco.estimatedKmCycled,
       eco.co2AvoidedKg,
-      station.observedAt ?? ''
+      safeGetOwn(station, 'observedAt') ?? ''
     ];
   });
 
@@ -538,40 +538,48 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
     : [];
 
   const rows = safeCorridors.map((c) => {
-    let rawEco: unknown;
+    const totalDayCount = safeGetOwn(c, 'totalDayCount') as number;
+    let eco: EcologicalImpact | null = null;
     try {
-      rawEco = c.ecoImpact;
+      const candidateEco = c.ecoImpact;
+      if (
+        candidateEco &&
+        typeof candidateEco === 'object' &&
+        !Array.isArray(candidateEco) &&
+        Number.isFinite(candidateEco.estimatedKmCycled) &&
+        candidateEco.estimatedKmCycled >= 0 &&
+        Number.isFinite(candidateEco.co2AvoidedKg) &&
+        candidateEco.co2AvoidedKg >= 0 &&
+        Number.isFinite(candidateEco.carCommutesAvoided) &&
+        candidateEco.carCommutesAvoided >= 0
+      ) {
+        eco = candidateEco;
+      }
     } catch {
-      rawEco = undefined;
+      eco = null;
     }
-    const candidateEco = rawEco as EcologicalImpact | undefined;
-    const eco =
-      candidateEco &&
-      typeof candidateEco === 'object' &&
-      !Array.isArray(candidateEco) &&
-      Number.isFinite(candidateEco.estimatedKmCycled) &&
-      candidateEco.estimatedKmCycled >= 0 &&
-      Number.isFinite(candidateEco.co2AvoidedKg) &&
-      candidateEco.co2AvoidedKg >= 0 &&
-      Number.isFinite(candidateEco.carCommutesAvoided) &&
-      candidateEco.carCommutesAvoided >= 0
-        ? candidateEco
-        : calculateEcologicalImpact(c.totalDayCount);
+    const resolvedEco = eco ?? calculateEcologicalImpact(totalDayCount);
+    let topStationId = '';
+    try {
+      topStationId = c.topStation?.stationId ?? '';
+    } catch {
+      topStationId = '';
+    }
     return [
-      c.corridor ?? '',
-      c.name ?? '',
-      c.stationCount,
-      c.activeStationCount,
-      c.totalDayCount,
-      c.totalHourCount,
-      c.baselineDayCount,
-      c.deltaPct,
-      c.status ?? '',
-      c.avgSpeedKmh,
-      eco.estimatedKmCycled,
-      eco.co2AvoidedKg,
-      eco.carCommutesAvoided,
-      c.topStation?.stationId ?? ''
+      safeGetOwn(c, 'corridor') ?? '',
+      safeGetOwn(c, 'name') ?? '',
+      safeGetOwn(c, 'stationCount'),
+      safeGetOwn(c, 'activeStationCount'),
+      totalDayCount,
+      safeGetOwn(c, 'totalHourCount'),
+      safeGetOwn(c, 'baselineDayCount'),
+      safeGetOwn(c, 'deltaPct'),
+      safeGetOwn(c, 'status') ?? '',
+      safeGetOwn(c, 'avgSpeedKmh'),
+      resolvedEco.estimatedKmCycled,
+      resolvedEco.co2AvoidedKg,
+      resolvedEco.carCommutesAvoided,
+      topStationId
     ];
   });
 

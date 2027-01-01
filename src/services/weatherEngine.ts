@@ -167,8 +167,25 @@ function normalizeWeatherCode(value: unknown, fallback: number): number {
   return n === 0 ? 0 : n;
 }
 
+const ISO_DATE_TIME_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+function safeGetProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== "object") return undefined;
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
 function arrayAt(value: unknown, index: number): unknown {
-  return Array.isArray(value) ? value[index] : undefined;
+  if (!Array.isArray(value)) return undefined;
+  try {
+    return value[index];
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -355,9 +372,21 @@ export function computeBestRideWindow(
     return null;
   }
 
-  const sanitizedHourly = hourly.filter(
-    (h): h is HourlyForecastPoint => Boolean(h) && typeof h === "object" && !Array.isArray(h)
-  );
+  const sanitizedHourly = hourly.filter((h): h is HourlyForecastPoint => {
+    if (!h || typeof h !== "object" || Array.isArray(h)) return false;
+    try {
+      void h.time;
+      void h.rideabilityScore;
+      void h.temperature;
+      void h.precipitationProbability;
+      void h.precipitation;
+      void h.windGusts;
+      void h.isDay;
+      return true;
+    } catch {
+      return false;
+    }
+  });
   if (sanitizedHourly.length === 0) {
     return null;
   }
@@ -539,7 +568,9 @@ export function computeCyclistGearTips(
     !curIsDay ||
     curCloudCover >= 75 ||
     FOG_CODES.has(curWeatherCode) ||
-    curRain > 0.2
+    SNOW_ICE_CODES.has(curWeatherCode) ||
+    curRain > 0.2 ||
+    curPrecip > 0.2
   ) {
     tips.push(
       "Switch on front and rear bike lights — low visibility along tunnels, underpasses, and evening commuter corridors."
@@ -638,33 +669,44 @@ export function parseOpenMeteoResponse(
   source: WeatherDataSource = "live",
   stale = false
 ): BrusselsWeatherReport {
-  const cur =
-    raw?.current && typeof raw.current === "object" && !Array.isArray(raw.current)
-      ? raw.current
+  const rawCur = safeGetProp(raw, "current");
+  const cur: Record<string, unknown> =
+    rawCur && typeof rawCur === "object" && !Array.isArray(rawCur)
+      ? (rawCur as Record<string, unknown>)
       : {};
-  const temp = round1(clamp(toFiniteNumber(cur.temperature_2m, 18.5), TEMP_MIN_C, TEMP_MAX_C));
-  const apparentTemperature = round1(clamp(toFiniteNumber(cur.apparent_temperature, temp), TEMP_MIN_C, TEMP_MAX_C));
-  const humidity = Math.round(clamp(toFiniteNumber(cur.relative_humidity_2m, 55), 0, 100));
-  const windSpeed = round1(clamp(toFiniteNumber(cur.wind_speed_10m, 11.0), 0, WIND_MAX_KMH));
+  const temp = round1(clamp(toFiniteNumber(safeGetProp(cur, "temperature_2m"), 18.5), TEMP_MIN_C, TEMP_MAX_C));
+  const apparentTemperature = round1(clamp(toFiniteNumber(safeGetProp(cur, "apparent_temperature"), temp), TEMP_MIN_C, TEMP_MAX_C));
+  const humidity = Math.round(clamp(toFiniteNumber(safeGetProp(cur, "relative_humidity_2m"), 55), 0, 100));
+  const windSpeed = round1(clamp(toFiniteNumber(safeGetProp(cur, "wind_speed_10m"), 11.0), 0, WIND_MAX_KMH));
   const windGusts = round1(
-    clamp(Math.max(windSpeed, toFiniteNumber(cur.wind_gusts_10m, windSpeed * 1.35)), windSpeed, WIND_MAX_KMH)
+    clamp(Math.max(windSpeed, toFiniteNumber(safeGetProp(cur, "wind_gusts_10m"), windSpeed * 1.35)), windSpeed, WIND_MAX_KMH)
   );
-  const rain = round1(clamp(toFiniteNumber(cur.rain, 0.0), 0, PRECIP_MAX_MM));
+  const rain = round1(clamp(toFiniteNumber(safeGetProp(cur, "rain"), 0.0), 0, PRECIP_MAX_MM));
   const precipitation = round1(
-    clamp(Math.max(rain, toFiniteNumber(cur.precipitation, rain)), rain, PRECIP_MAX_MM)
+    clamp(Math.max(rain, toFiniteNumber(safeGetProp(cur, "precipitation"), rain)), rain, PRECIP_MAX_MM)
   );
-  const cloudCover = Math.round(clamp(toFiniteNumber(cur.cloud_cover, 25), 0, 100));
-  const weatherCode = normalizeWeatherCode(cur.weather_code, 1);
+  const cloudCover = Math.round(clamp(toFiniteNumber(safeGetProp(cur, "cloud_cover"), 25), 0, 100));
+  const weatherCode = normalizeWeatherCode(safeGetProp(cur, "weather_code"), 1);
+  const rawIsDay = safeGetProp(cur, "is_day");
   const isDay =
-    cur.is_day === undefined || cur.is_day === null
+    rawIsDay === undefined || rawIsDay === null
       ? true
-      : Boolean(cur.is_day === 1 || cur.is_day === true);
+      : Boolean(rawIsDay === 1 || rawIsDay === true);
 
-  const hourlyRaw =
-    raw?.hourly && typeof raw.hourly === "object" && !Array.isArray(raw.hourly)
-      ? raw.hourly
+  const rawHourlyObj = safeGetProp(raw, "hourly");
+  const hourlyRaw: Record<string, unknown> =
+    rawHourlyObj && typeof rawHourlyObj === "object" && !Array.isArray(rawHourlyObj)
+      ? (rawHourlyObj as Record<string, unknown>)
       : {};
-  const rawTimes: unknown[] = Array.isArray(hourlyRaw.time) ? hourlyRaw.time.slice(0, 24) : [];
+  const rawHourlyTime = safeGetProp(hourlyRaw, "time");
+  const rawTimes: unknown[] = Array.isArray(rawHourlyTime) ? rawHourlyTime.slice(0, 24) : [];
+  const rawHourlyTemps = safeGetProp(hourlyRaw, "temperature_2m");
+  const rawHourlyPrecipProb = safeGetProp(hourlyRaw, "precipitation_probability");
+  const rawHourlyPrecip = safeGetProp(hourlyRaw, "precipitation");
+  const rawHourlyWind = safeGetProp(hourlyRaw, "wind_speed_10m");
+  const rawHourlyGusts = safeGetProp(hourlyRaw, "wind_gusts_10m");
+  const rawHourlyCodes = safeGetProp(hourlyRaw, "weather_code");
+  const rawHourlyIsDay = safeGetProp(hourlyRaw, "is_day");
   const hourly: HourlyForecastPoint[] = [];
   for (let idx = 0; idx < rawTimes.length; idx++) {
     const rawTime = rawTimes[idx];
@@ -672,17 +714,17 @@ export function parseOpenMeteoResponse(
     const time = rawTime.trim();
     if (!time) continue;
 
-    const hTemp = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.temperature_2m, idx), temp), TEMP_MIN_C, TEMP_MAX_C));
+    const hTemp = round1(clamp(toFiniteNumber(arrayAt(rawHourlyTemps, idx), temp), TEMP_MIN_C, TEMP_MAX_C));
     const hPrecipProb = Math.round(
-      clamp(toFiniteNumber(arrayAt(hourlyRaw.precipitation_probability, idx), 10), 0, 100)
+      clamp(toFiniteNumber(arrayAt(rawHourlyPrecipProb, idx), 10), 0, 100)
     );
-    const hPrecip = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.precipitation, idx), 0), 0, PRECIP_MAX_MM));
-    const hWind = round1(clamp(toFiniteNumber(arrayAt(hourlyRaw.wind_speed_10m, idx), windSpeed), 0, WIND_MAX_KMH));
+    const hPrecip = round1(clamp(toFiniteNumber(arrayAt(rawHourlyPrecip, idx), 0), 0, PRECIP_MAX_MM));
+    const hWind = round1(clamp(toFiniteNumber(arrayAt(rawHourlyWind, idx), windSpeed), 0, WIND_MAX_KMH));
     const hGusts = round1(
-      clamp(Math.max(hWind, toFiniteNumber(arrayAt(hourlyRaw.wind_gusts_10m, idx), hWind * 1.35)), hWind, WIND_MAX_KMH)
+      clamp(Math.max(hWind, toFiniteNumber(arrayAt(rawHourlyGusts, idx), hWind * 1.35)), hWind, WIND_MAX_KMH)
     );
-    const hCode = normalizeWeatherCode(arrayAt(hourlyRaw.weather_code, idx), weatherCode);
-    const hIsDayRaw = arrayAt(hourlyRaw.is_day, idx);
+    const hCode = normalizeWeatherCode(arrayAt(rawHourlyCodes, idx), weatherCode);
+    const hIsDayRaw = arrayAt(rawHourlyIsDay, idx);
     const hIsDay =
       hIsDayRaw === undefined || hIsDayRaw === null
         ? isDay
@@ -731,9 +773,10 @@ export function parseOpenMeteoResponse(
     cloudCover,
     isDay
   );
-  const trimmedTime = typeof cur.time === "string" ? cur.time.trim() : "";
+  const rawCurTime = safeGetProp(cur, "time");
+  const trimmedTime = typeof rawCurTime === "string" ? rawCurTime.trim() : "";
   const updatedAt =
-    trimmedTime && Number.isFinite(Date.parse(trimmedTime))
+    trimmedTime && ISO_DATE_TIME_RE.test(trimmedTime) && Number.isFinite(Date.parse(trimmedTime))
       ? trimmedTime
       : new Date().toISOString();
   const bestRideWindow = computeBestRideWindow(hourly, updatedAt);

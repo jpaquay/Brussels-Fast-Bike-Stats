@@ -161,8 +161,10 @@ export function computeSafeAxisUpperBound(
       : 0.15;
 
   let keys: string[];
+  let length: number;
   try {
     if (!Array.isArray(values) || values.length === 0) return minMax;
+    length = values.length;
     keys = Object.keys(values);
   } catch {
     return minMax;
@@ -172,9 +174,11 @@ export function computeSafeAxisUpperBound(
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx >= length) continue;
     let raw: unknown;
     try {
-      raw = values[Number(key)];
+      raw = values[idx];
     } catch {
       continue;
     }
