@@ -24,7 +24,8 @@ export interface FetchWithRetryOptions {
  */
 export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  return (err as { name?: unknown }).name === 'AbortError';
+  const name = (err as { name?: unknown }).name;
+  return typeof name === 'string' && name === 'AbortError';
 }
 
 /**
@@ -57,10 +58,10 @@ function cancelResponseBody(response: unknown): void {
 
 function createAbortError(signal?: AbortSignal | null): Error {
   const reason = signal?.reason;
-  if (reason instanceof Error && reason.name === 'AbortError') {
+  if (reason instanceof Error) {
     return reason;
   }
-  const err = new Error('The operation was aborted.');
+  const err = new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'The operation was aborted.');
   err.name = 'AbortError';
   return err;
 }
@@ -190,7 +191,7 @@ export async function fetchWithRetry(
       }
 
       if (attempt >= maxRetries) {
-        throw err;
+        throw err instanceof Error ? err : new Error(String(err));
       }
 
       const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
