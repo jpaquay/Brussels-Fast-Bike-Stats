@@ -42,12 +42,16 @@ function isDisallowedHost(hostname) {
     !host ||
     host.includes('%') ||
     host === 'localhost' ||
+    host === 'ip6-localhost' ||
+    host === 'ip6-loopback' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.localdomain') ||
     host.endsWith('.home.arpa') ||
     host === 'metadata' ||
     host === 'instance-data' ||
+    host === 'metadata.aws' ||
+    host === 'metadata.azure.com' ||
     host === 'metadata.goog' ||
     host === 'metadata.google.internal' ||
     host === 'kubernetes' ||
@@ -79,7 +83,7 @@ function isDisallowedHost(hostname) {
       host.startsWith('100::') ||
       host.startsWith('2002:') ||
       host.startsWith('2001::') ||
-      /^2001:(?:[0-9a-f]{1,2}|1[0-9a-f]{2}):/.test(host) ||
+      /^2001:(?:[0-9a-f]{1,2}|1[0-9a-f]{2}|3[0-9a-f]):/.test(host) ||
       host.startsWith('2001:db8:') ||
       host.startsWith('3fff::') ||
       /^3fff:[0-9a-f]{1,3}:/.test(host) ||
@@ -116,6 +120,9 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
   if (parsed.username || parsed.password) {
     throw new Error('Refusing download URL with embedded credentials');
   }
+  if (parsed.port !== '' && parsed.port !== '443') {
+    throw new Error(`Refusing non-default HTTPS download port: ${parsed.port}`);
+  }
   if (isDisallowedHost(parsed.hostname)) {
     throw new Error(`Refusing disallowed download host: ${parsed.hostname}`);
   }
@@ -137,6 +144,9 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
       }
       if (destStat.isDirectory?.()) {
         throw new Error(`Refusing to overwrite directory destination: ${destPath}`);
+      }
+      if (typeof destStat.isFile === 'function' && !destStat.isFile()) {
+        throw new Error(`Refusing to overwrite non-regular file destination: ${destPath}`);
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT') {
@@ -256,7 +266,10 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
           }
         }
         response.on('data', (chunk) => {
-          receivedBytes += typeof chunk?.length === 'number' ? chunk.length : Buffer.byteLength(String(chunk ?? ''));
+          receivedBytes +=
+            Buffer.isBuffer(chunk) || chunk instanceof Uint8Array
+              ? chunk.byteLength
+              : Buffer.byteLength(String(chunk ?? ''), 'utf8');
           if (receivedBytes > MAX_RESPONSE_BYTES) {
             cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes)`));
           }
