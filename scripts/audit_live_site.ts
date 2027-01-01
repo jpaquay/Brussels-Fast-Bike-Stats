@@ -194,14 +194,14 @@ export function isCacheControlSane(
 
 function checkNoXPoweredBy(endpoint: string, idPrefix: string, headers: Headers): AuditCheck {
   const poweredBy = headers.get("x-powered-by");
-  const passed = !poweredBy;
+  const passed = poweredBy === null;
   return {
     id: `${idPrefix}-no-x-powered-by`,
     endpoint,
     description: `Absence of x-powered-by header on ${endpoint}`,
     passed,
     expected: "header absent",
-    actual: poweredBy ? `leaked: "${poweredBy}"` : "absent",
+    actual: poweredBy !== null ? `leaked: "${poweredBy || "(empty)"}"` : "absent",
   };
 }
 
@@ -373,9 +373,51 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  if (/(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(hsts) || /(?:^|[,;\s])"max-age"\s*=/i.test(hsts)) return false;
+  // Reject unbalanced double quotes and extract unquoted directive segments
+  // so values like foo="x max-age=31536000 y" cannot spoof a valid HSTS header.
+  let inQuotes = false;
+  let unquoted = "";
+  for (let i = 0; i < hsts.length; i++) {
+    const ch = hsts[i];
+    if (ch === "\\" && inQuotes && i + 1 < hsts.length) {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      unquoted += '"';
+      continue;
+    }
+    if (!inQuotes) {
+      unquoted += ch;
+    }
+  }
+  if (inQuotes) return false;
+  if (
+    /(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(hsts) ||
+    /(?:^|[,;\s])"max-age"\s*=/i.test(hsts) ||
+    /(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(unquoted) ||
+    /(?:^|[,;\s])"max-age"\s*=/i.test(unquoted)
+  ) {
+    return false;
+  }
   const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi)];
-  if (allDirectives.length !== 1) return false;
+  const unquotedDirectives = [...unquoted.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:""([^,;\s]*)|([^,;\s]*))/gi)];
+  if (allDirectives.length !== 1 || unquotedDirectives.length !== 1) return false;
+  // Also reject max-age appearing anywhere inside a non-max-age quoted attribute value
+  const segments = unquoted.split(/[;,]/);
+  let foundMaxAgeSegment = false;
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    if (/^max-age\s*=/i.test(trimmed)) {
+      if (foundMaxAgeSegment) return false;
+      foundMaxAgeSegment = true;
+    } else if (/(?:^|\s)max-age\s*=/i.test(trimmed)) {
+      return false;
+    }
+  }
+  if (!foundMaxAgeSegment) return false;
   const rawVal = allDirectives[0][1] ?? allDirectives[0][3] ?? "";
   const trailing = allDirectives[0][2] ?? "";
   if (trailing || !/^\d+$/.test(rawVal)) return false;
@@ -512,7 +554,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
 
       const contentType = response.headers.get("content-type") ?? "";
       const isJsonContentType = /^\s*application\/(?:[a-z0-9.+-]+\+)?json\s*(?:;|$)/i.test(contentType);
-      const isHtmlFallback = /^\s*text\/html\b/i.test(contentType);
+      const isHtmlFallback = /(?:^|,)\s*text\/html\b/i.test(contentType);
       checks.push({
         id: "healthz-content-type-json",
         endpoint,
@@ -671,7 +713,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
-        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap)|application\/(?:node|source-map|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|$)/i.test(ct);
+        const isExplicitNonHtmlAsset = /(?:^|,)\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap|source-map)|application\/(?:node|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|,|$)/i.test(ct);
         const looksLikeHtml =
           !isExplicitNonHtmlAsset &&
           (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
@@ -742,18 +784,22 @@ export function formatMarkdownReport(report: AuditReport): string {
   return lines.join("\n");
 }
 
+function sanitizeTextLine(value: string): string {
+  return String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+}
+
 export function formatTextReport(report: AuditReport): string {
   const lines: string[] = [
-    `Live Site Audit: ${report.baseUrl} [${report.passed ? "PASS" : "FAIL"}]`,
+    `Live Site Audit: ${sanitizeTextLine(report.baseUrl)} [${report.passed ? "PASS" : "FAIL"}]`,
     `Summary: ${report.summary.passed}/${report.summary.total} passed, ${report.summary.failed} failed (timeout ${report.timeoutMs}ms)`,
     "",
   ];
   for (const check of report.checks) {
     const tag = check.passed ? "PASS" : "FAIL";
-    lines.push(`[${tag}] ${check.endpoint} (${check.id}): ${check.description}`);
+    lines.push(`[${tag}] ${sanitizeTextLine(check.endpoint)} (${sanitizeTextLine(check.id)}): ${sanitizeTextLine(check.description)}`);
     if (!check.passed) {
-      lines.push(`       expected: ${check.expected}`);
-      lines.push(`       actual:   ${check.actual}`);
+      lines.push(`       expected: ${sanitizeTextLine(check.expected)}`);
+      lines.push(`       actual:   ${sanitizeTextLine(check.actual)}`);
     }
   }
   return lines.join("\n");

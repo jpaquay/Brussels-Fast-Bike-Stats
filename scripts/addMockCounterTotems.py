@@ -1,24 +1,37 @@
 import argparse
 import os
 import re
+import stat
 import subprocess
+import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counters"))
 SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 MAX_OUTPUT_NAME_LEN = 64
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 def draw_totem(img_path, counter_id, total_count, out_name):
   if (
       not isinstance(out_name, str)
       or len(out_name) > MAX_OUTPUT_NAME_LEN
       or out_name.startswith(("-", "_"))
+      or out_name.upper() in WINDOWS_RESERVED_NAMES
       or not SAFE_OUTPUT_NAME_RE.match(out_name)
   ):
     raise ValueError(f"Invalid output name: {out_name!r}")
   if not isinstance(counter_id, str):
     raise ValueError(f"Invalid counter_id: {counter_id!r}")
-  if not isinstance(img_path, (str, os.PathLike)) or not os.path.isfile(img_path):
+  if not isinstance(img_path, (str, os.PathLike)):
+    raise FileNotFoundError(f"Source image not found: {img_path!r}")
+  img_path_str = os.fspath(img_path)
+  if (isinstance(img_path_str, str) and "\0" in img_path_str) or (isinstance(img_path_str, bytes) and b"\0" in img_path_str):
+    raise ValueError(f"Invalid source image path: {img_path!r}")
+  if not os.path.isfile(img_path):
     raise FileNotFoundError(f"Source image not found: {img_path!r}")
   os.makedirs(DEST_DIR, exist_ok=True)
   with Image.open(img_path) as raw_im:
@@ -73,6 +86,17 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     raise ValueError(f"Refusing to overwrite symlink destination: {out_name!r}")
   if os.path.isdir(candidate_jpg) or os.path.isdir(candidate_webp):
     raise ValueError(f"Refusing to overwrite directory destination: {out_name!r}")
+  for candidate in (candidate_jpg, candidate_webp):
+    try:
+      st = os.lstat(candidate)
+    except FileNotFoundError:
+      continue
+    if stat.S_ISLNK(st.st_mode):
+      raise ValueError(f"Refusing to overwrite symlink destination: {out_name!r}")
+    if stat.S_ISDIR(st.st_mode):
+      raise ValueError(f"Refusing to overwrite directory destination: {out_name!r}")
+    if not stat.S_ISREG(st.st_mode):
+      raise ValueError(f"Refusing to overwrite non-regular destination: {out_name!r}")
   dest_jpg = os.path.realpath(candidate_jpg)
   dest_webp = os.path.realpath(candidate_webp)
   try:
@@ -86,7 +110,12 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
   jpg_fd = os.open(dest_jpg, open_flags, 0o644)
   try:
-    with os.fdopen(jpg_fd, "wb") as jpg_file:
+    jpg_file = os.fdopen(jpg_fd, "wb")
+  except Exception:
+    os.close(jpg_fd)
+    raise
+  try:
+    with jpg_file:
       out.save(jpg_file, "JPEG", quality=92)
   except Exception:
     if os.path.isfile(dest_jpg) and not os.path.islink(dest_jpg):
@@ -97,17 +126,28 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     raise
   print(f"Saved {dest_jpg}")
 
-  # Convert to WebP using ffmpeg with a bounded timeout and local file protocol only
+  # Convert to WebP using ffmpeg with a bounded timeout, explicit muxer,
+  # local file protocol only, and atomic replace to avoid symlink TOCTOU.
+  tmp_fd, tmp_webp = tempfile.mkstemp(prefix=f".{out_name}.", suffix=".webp", dir=dest_dir_real)
+  os.close(tmp_fd)
+  replaced = False
   try:
     subprocess.run(
-        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, dest_webp],
+        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, "-f", "webp", tmp_webp],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=True,
         timeout=60,
     )
+    os.replace(tmp_webp, dest_webp)
+    replaced = True
   except Exception:
-    if os.path.isfile(dest_webp) and not os.path.islink(dest_webp):
+    if os.path.isfile(tmp_webp) and not os.path.islink(tmp_webp):
+      try:
+        os.unlink(tmp_webp)
+      except OSError:
+        pass
+    if replaced and os.path.isfile(dest_webp) and not os.path.islink(dest_webp):
       try:
         os.unlink(dest_webp)
       except OSError:
