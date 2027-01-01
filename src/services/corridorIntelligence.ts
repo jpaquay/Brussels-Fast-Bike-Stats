@@ -43,7 +43,30 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 ] as const;
 
 const FORMULA_TRIGGER_RE =
-  /^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
+  /^(?:[\s\x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
+
+function safeArrayItems<T>(value: unknown): T[] {
+  let len = 0;
+  try {
+    if (!Array.isArray(value)) return [];
+    len = value.length;
+  } catch {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < len; i++) {
+    let item: unknown;
+    try {
+      item = value[i];
+    } catch {
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      out.push(item as T);
+    }
+  }
+  return out;
+}
 
 function safeToString(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -266,9 +289,8 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
   for (const corridor of CORRIDORS) {
     byCorridor.set(corridor.id, []);
   }
-  const safeStations = Array.isArray(stations) ? stations : [];
+  const safeStations = safeArrayItems<StationMomentum>(stations);
   for (const station of safeStations) {
-    if (!station || typeof station !== 'object') continue;
     const corridorId = safeGetOwn(station, 'corridor');
     if (typeof corridorId !== 'string') continue;
     const bucket = byCorridor.get(corridorId);
@@ -361,12 +383,11 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
  * Return top-moving stations ranked by composite `%` delta descending (tie-broken by live daily volume).
  */
 export function getTopMovers(stations: readonly StationMomentum[], limit = 5): StationMomentum[] {
-  if (!Array.isArray(stations) || stations.length === 0) return [];
+  const safeStations = safeArrayItems<StationMomentum>(stations);
+  if (safeStations.length === 0) return [];
   const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 5;
   if (safeLimit === 0) return [];
-  return stations
-    .filter((s): s is StationMomentum => Boolean(s && typeof s === 'object'))
-    .slice()
+  return safeStations
     .sort((a, b) => {
       const deltaCmp = compareDescFinite(
         safeGetOwn(a, 'compositeDeltaPct') as number,
@@ -520,9 +541,7 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
   } catch {
     rawStations = undefined;
   }
-  const safeStations = Array.isArray(rawStations)
-    ? rawStations.filter((station): station is StationMomentum => Boolean(station && typeof station === 'object'))
-    : [];
+  const safeStations = safeArrayItems<StationMomentum>(rawStations);
 
   const rows = safeStations.map((station) => {
     const liveDayCount = sanitizeCount(safeGetOwn(station, 'liveDayCount'));
@@ -571,9 +590,7 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
     'top_station_id'
   ] as const;
 
-  const safeCorridors = Array.isArray(corridors)
-    ? corridors.filter((c): c is CorridorRollup => Boolean(c && typeof c === 'object'))
-    : [];
+  const safeCorridors = safeArrayItems<CorridorRollup>(corridors);
 
   const rows = safeCorridors.map((c) => {
     const totalDayCount = safeGetOwn(c, 'totalDayCount') as number;

@@ -384,25 +384,39 @@ export function computeBestRideWindow(
   hourly: HourlyForecastPoint[],
   currentTimeIso?: string
 ): BestRideWindow | null {
-  if (!Array.isArray(hourly) || hourly.length === 0) {
+  let hourlyLength = 0;
+  try {
+    if (!Array.isArray(hourly) || hourly.length === 0) {
+      return null;
+    }
+    hourlyLength = hourly.length;
+  } catch {
     return null;
   }
 
-  const sanitizedHourly = hourly.filter((h): h is HourlyForecastPoint => {
-    if (!h || typeof h !== "object" || Array.isArray(h)) return false;
+  const sanitizedHourly: HourlyForecastPoint[] = [];
+  for (let i = 0; i < hourlyLength; i++) {
+    let h: unknown;
     try {
-      void h.time;
-      void h.rideabilityScore;
-      void h.temperature;
-      void h.precipitationProbability;
-      void h.precipitation;
-      void h.windGusts;
-      void h.isDay;
-      return true;
+      h = hourly[i];
     } catch {
-      return false;
+      continue;
     }
-  });
+    if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+    try {
+      const point = h as HourlyForecastPoint;
+      void point.time;
+      void point.rideabilityScore;
+      void point.temperature;
+      void point.precipitationProbability;
+      void point.precipitation;
+      void point.windGusts;
+      void point.isDay;
+      sanitizedHourly.push(point);
+    } catch {
+      continue;
+    }
+  }
   if (sanitizedHourly.length === 0) {
     return null;
   }
@@ -734,12 +748,20 @@ export function parseOpenMeteoResponse(
       ? (rawHourlyObj as Record<string, unknown>)
       : {};
   const rawHourlyTime = safeGetProp(hourlyRaw, "time");
-  let rawTimes: unknown[] = [];
+  const rawTimes: Array<{ ok: true; value: unknown } | { ok: false }> = [];
   if (Array.isArray(rawHourlyTime)) {
+    let limit = 0;
     try {
-      rawTimes = rawHourlyTime.slice(0, 24);
+      limit = Math.min(rawHourlyTime.length, 24);
     } catch {
-      rawTimes = [];
+      limit = 0;
+    }
+    for (let idx = 0; idx < limit; idx++) {
+      try {
+        rawTimes.push({ ok: true, value: rawHourlyTime[idx] });
+      } catch {
+        rawTimes.push({ ok: false });
+      }
     }
   }
   const rawHourlyTemps = safeGetProp(hourlyRaw, "temperature_2m");
@@ -751,7 +773,9 @@ export function parseOpenMeteoResponse(
   const rawHourlyIsDay = safeGetProp(hourlyRaw, "is_day");
   const hourly: HourlyForecastPoint[] = [];
   for (let idx = 0; idx < rawTimes.length; idx++) {
-    const rawTime = rawTimes[idx];
+    const slot = rawTimes[idx];
+    if (!slot.ok) continue;
+    const rawTime = slot.value;
     if (typeof rawTime !== "string") continue;
     const time = rawTime.trim();
     if (!time) continue;
@@ -1023,6 +1047,17 @@ async function fetchAndCacheWeather(
       // Ignore hostile status getter
     }
     throw new Error(`Open-Meteo HTTP ${statusText}`);
+  }
+  let contentType = "";
+  try {
+    const rawCt = res.headers?.get?.("content-type");
+    contentType = typeof rawCt === "string" ? rawCt.toLowerCase() : "";
+  } catch {
+    contentType = "";
+  }
+  if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
+    cancelResponseBodySafe(res);
+    throw new Error("Unexpected HTML response from Open-Meteo");
   }
   const raw = await res.json();
   let hasError = false;

@@ -141,14 +141,16 @@ export interface AnalyticsContext {
 
 const EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
 const ENCODED_EMAIL_PII_RE =
-  /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
+  /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
 const JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
 const TOKEN_PII_RE =
-  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35,}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|(?:bearer|basic)(?:\s|\+)+[a-z0-9._~+/=-]{8,})(?=$|[^a-z0-9_-])/i;
+  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35,}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[a-z0-9._~+/=-]{8,})(?=$|[^a-z0-9_-])/i;
 const IPV4_PII_RE = /(?<![0-9])(?:\d{1,3}\.){3}\d{1,3}(?![0-9])/;
 const IPV6_PII_RE =
   /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
 const IPV6_LABEL_PREFIX_RE = /(?<=^|[^a-z0-9])[0-9a-f]*[g-z_.-][a-z0-9_.-]*:(?!\/)/gi;
+const INVISIBLE_CHARS_RE =
+  /[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g;
 
 function hasOwnKey(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -175,7 +177,7 @@ function matchesIpv6Pii(val: string): boolean {
   return false;
 }
 
-function matchesAnyPiiPattern(val: string): boolean {
+function matchesRawPiiPatterns(val: string): boolean {
   return (
     EMAIL_PII_RE.test(val) ||
     ENCODED_EMAIL_PII_RE.test(val) ||
@@ -184,6 +186,12 @@ function matchesAnyPiiPattern(val: string): boolean {
     IPV4_PII_RE.test(val) ||
     matchesIpv6Pii(val)
   );
+}
+
+function matchesAnyPiiPattern(val: string): boolean {
+  if (matchesRawPiiPatterns(val)) return true;
+  const stripped = val.replace(INVISIBLE_CHARS_RE, '');
+  return stripped !== val && matchesRawPiiPatterns(stripped);
 }
 
 function safeDecodePercentSequences(value: string): string {
@@ -225,9 +233,9 @@ export function sanitizeAnalyticsValue(val: unknown): string {
   if (val === undefined || val === null) return '';
   if (typeof val === 'number' && !Number.isFinite(val)) return '';
   if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
-  const str = String(val);
-  if (str.trim().length === 0) return '';
-  return str
+  const stripped = String(val).replace(INVISIBLE_CHARS_RE, '');
+  if (stripped.trim().length === 0) return '';
+  return stripped
     .toLowerCase()
     .replace(/[^a-z0-9_./:-]/g, '-')
     .replace(/-+/g, '-')
@@ -261,7 +269,7 @@ export function sanitizeAnalyticsParams(
   const ownFilterType = filterTypeEntry.ok ? filterTypeEntry.value : undefined;
   const rawFilterType =
     typeof ownFilterType === 'string'
-      ? ownFilterType.trim().toLowerCase()
+      ? ownFilterType.replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase()
       : sanitizeAnalyticsValue(ownFilterType);
   const isSearchFilter =
     eventName === 'map_filter_change' && rawFilterType === 'search';
@@ -287,7 +295,7 @@ export function sanitizeAnalyticsParams(
         typeof rawSearch === 'function' ||
         typeof rawSearch === 'symbol'
           ? ''
-          : String(rawSearch).trim().toLowerCase();
+          : String(rawSearch).replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
       clean[key] = rawVal === '' || rawVal === 'cleared' ? 'cleared' : 'active';
       continue;
     }
