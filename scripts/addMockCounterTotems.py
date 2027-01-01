@@ -5,7 +5,7 @@ import subprocess
 from PIL import Image, ImageDraw, ImageFont
 
 DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counters"))
-SAFE_OUTPUT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 
 def draw_totem(img_path, counter_id, total_count, out_name):
   if not SAFE_OUTPUT_NAME_RE.match(str(out_name)):
@@ -50,9 +50,10 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   # Composite overlay
   out = Image.alpha_composite(im, overlay).convert("RGB")
   
-  dest_jpg = os.path.abspath(os.path.join(DEST_DIR, f"{out_name}.jpg"))
-  dest_webp = os.path.abspath(os.path.join(DEST_DIR, f"{out_name}.webp"))
-  if os.path.commonpath([DEST_DIR, dest_jpg]) != DEST_DIR or os.path.commonpath([DEST_DIR, dest_webp]) != DEST_DIR:
+  dest_dir_real = os.path.realpath(DEST_DIR)
+  dest_jpg = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.jpg"))
+  dest_webp = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.webp"))
+  if os.path.commonpath([dest_dir_real, dest_jpg]) != dest_dir_real or os.path.commonpath([dest_dir_real, dest_webp]) != dest_dir_real:
     raise ValueError(f"Output path escapes destination directory: {out_name!r}")
   
   out.save(dest_jpg, "JPEG", quality=92)

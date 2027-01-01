@@ -88,6 +88,18 @@ export function clampTimeoutMs(raw: number): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(raw)));
 }
 
+function parseTimeoutArg(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    throw new Error(`Invalid --timeout-ms value: "${raw}"`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid --timeout-ms value: "${raw}"`);
+  }
+  return parsed;
+}
+
 export function parseCliArgs(argv: string[]): CliOptions {
   let baseUrl = DEFAULT_BASE_URL;
   let format: OutputFormat = "text";
@@ -104,7 +116,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       format = "markdown";
     } else if (arg === "--base-url") {
       const next = argv[++i];
-      if (!next || next.startsWith("-")) {
+      if (typeof next !== "string" || !next.trim() || next.trim().startsWith("-")) {
         throw new Error("Missing value for --base-url");
       }
       baseUrl = next;
@@ -112,21 +124,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
       baseUrl = arg.slice("--base-url=".length);
     } else if (arg === "--timeout-ms") {
       const next = argv[++i];
-      if (!next) {
+      if (typeof next !== "string" || !next.trim() || next.trim().startsWith("-")) {
         throw new Error("Missing value for --timeout-ms");
       }
-      const parsed = Number(next);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`Invalid --timeout-ms value: "${next}"`);
-      }
-      timeoutMs = parsed;
+      timeoutMs = parseTimeoutArg(next);
     } else if (arg.startsWith("--timeout-ms=")) {
-      const val = arg.slice("--timeout-ms=".length);
-      const parsed = Number(val);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error(`Invalid --timeout-ms value: "${val}"`);
-      }
-      timeoutMs = parsed;
+      timeoutMs = parseTimeoutArg(arg.slice("--timeout-ms=".length));
     } else {
       throw new Error(`Unknown argument: "${arg}"`);
     }
@@ -204,10 +207,18 @@ async function safeGet(
         Accept: "*/*",
       },
     });
-    if (response.redirected && response.url) {
+    if (response.redirected) {
+      if (!response.url || !response.url.trim()) {
+        cancelBodyQuietly(response);
+        return { error: "Redirected response missing final URL" };
+      }
       try {
         const requestUrl = new URL(url);
         const finalUrl = new URL(response.url);
+        if (finalUrl.protocol !== "https:" && finalUrl.protocol !== "http:") {
+          cancelBodyQuietly(response);
+          return { error: `Unsupported redirect protocol ${finalUrl.protocol}` };
+        }
         if (requestUrl.protocol === "https:" && finalUrl.protocol !== "https:") {
           cancelBodyQuietly(response);
           return { error: `Insecure redirect protocol downgrade to ${finalUrl.protocol}` };
@@ -263,9 +274,11 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  const matches = [...hsts.matchAll(/(?:^|[;\s])max-age\s*=\s*(?:"(\d+)"|(\d+))(?=$|[\s;])/gi)];
-  if (matches.length !== 1) return false;
-  const value = Number(matches[0][1] ?? matches[0][2]);
+  const allDirectives = [...hsts.matchAll(/(?:^|[;\s])max-age\s*=\s*(?:"([^"]*)"|([^;\s]*))/gi)];
+  if (allDirectives.length !== 1) return false;
+  const rawVal = allDirectives[0][1] ?? allDirectives[0][2] ?? "";
+  if (!/^\d+$/.test(rawVal)) return false;
+  const value = Number(rawVal);
   return Number.isFinite(value) && value > 0;
 }
 
