@@ -186,13 +186,16 @@ function hasEncodedTraversal(pathname) {
   return true;
 }
 
+const INVISIBLE_CACHE_HEADER_CHARS =
+  /[\x00-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g;
+
 function hasNoStoreOrPrivateDirective(cacheControl) {
   if (!cacheControl) return false;
   let inQuotes = false;
   let escaped = false;
   let token = '';
   const flush = () => {
-    const trimmed = token.trim();
+    const trimmed = token.replace(INVISIBLE_CACHE_HEADER_CHARS, '').trim();
     token = '';
     return Boolean(trimmed && NO_CACHE_DIRECTIVE_PATTERN.test(trimmed));
   };
@@ -231,6 +234,12 @@ function shouldBypassCacheStorage(response) {
     if (/\battachment\b/i.test(contentDisposition)) return true;
     const setCookie = response.headers.get('Set-Cookie');
     if (setCookie && setCookie.trim().length > 0) return true;
+    const setCookie2 = response.headers.get('Set-Cookie2');
+    if (setCookie2 && setCookie2.trim().length > 0) return true;
+    const wwwAuth = response.headers.get('WWW-Authenticate');
+    if (wwwAuth && wwwAuth.trim().length > 0) return true;
+    const proxyAuth = response.headers.get('Proxy-Authenticate');
+    if (proxyAuth && proxyAuth.trim().length > 0) return true;
     return false;
   } catch {
     return true;
@@ -262,6 +271,11 @@ const UNSAFE_VARY_HEADERS = new Set([
   'x-xsrf-token',
   'x-session-token',
   'x-refresh-token',
+  'x-goog-iap-jwt-assertion',
+  'cf-access-jwt-assertion',
+  'x-forwarded-authorization',
+  'x-access-token',
+  'x-id-token',
 ]);
 
 function hasUnsafeVary(response) {
@@ -557,12 +571,25 @@ async function networkFirstApi(request) {
   }
 }
 
+function isUnsafeShellResponse(response) {
+  try {
+    const contentType = response?.headers?.get('Content-Type') || '';
+    const mediaType = contentType.split(';')[0].trim().toLowerCase();
+    if (!mediaType || mediaType === 'text/html') return false;
+    if (mediaType === 'application/json') return true;
+    return ACTIVE_API_CONTENT_TYPE_PATTERN.test(contentType);
+  } catch {
+    return true;
+  }
+}
+
 async function matchShellFallback(cache) {
   if (!cache) return null;
   const checkShell = async (key) => {
     const candidate = await cache.match(key);
     if (!candidate) return null;
     if (
+      isUnsafeShellResponse(candidate) ||
       shouldBypassCacheStorage(candidate) ||
       hasUnsafeVary(candidate) ||
       !isSameOriginResponseUrl(candidate)
@@ -590,7 +617,7 @@ async function matchShellFallback(cache) {
   return shell || null;
 }
 
-async function networkFirstNavigate(request) {
+async function networkFirstNavigate(request, canonicalPath) {
   const cache = await openCacheSafe(STATIC_CACHE);
   try {
     const response = await fetch(request);
@@ -608,7 +635,12 @@ async function networkFirstNavigate(request) {
     }
     let isRootNav = false;
     try {
-      const navPath = new URL(request.url).pathname;
+      let navPath = typeof canonicalPath === 'string' && canonicalPath
+        ? canonicalPath
+        : new URL(request.url).pathname;
+      if (typeof canonicalPath !== 'string' || !canonicalPath) {
+        navPath = resolveDotSegments(trimPathSegments(stripMatrixParams(trimPathSegments(navPath))));
+      }
       isRootNav = navPath === '/' || navPath.toLowerCase() === '/index.html';
     } catch {
       isRootNav = false;
@@ -683,9 +715,12 @@ async function cacheFirstImmutable(request) {
     }
     if (
       cache &&
+      (shouldBypassCacheStorage(response) || hasUnsafeVary(response) || shouldEvictStatus(response.status))
+    ) {
+      await cache.delete(request).catch(() => {});
+    } else if (
+      cache &&
       isCacheableBasicResponse(response) &&
-      !shouldBypassCacheStorage(response) &&
-      !hasUnsafeVary(response) &&
       !isHtmlResponse(response)
     ) {
       try {
@@ -755,14 +790,32 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Let browser handle partial byte-range requests directly (fail closed if header reader throws)
+  // Let browser handle partial byte-range and explicit conditional precondition requests directly
   const rangeHeader = safeGetHeader(request.headers, 'range');
-  if (!rangeHeader.ok || rangeHeader.value) {
+  const ifMatchHeader = safeGetHeader(request.headers, 'if-match');
+  const ifUnmodifiedSinceHeader = safeGetHeader(request.headers, 'if-unmodified-since');
+  const ifNoneMatchHeader = safeGetHeader(request.headers, 'if-none-match');
+  const ifModifiedSinceHeader = safeGetHeader(request.headers, 'if-modified-since');
+  const ifRangeHeader = safeGetHeader(request.headers, 'if-range');
+  if (
+    !rangeHeader.ok ||
+    rangeHeader.value ||
+    !ifMatchHeader.ok ||
+    ifMatchHeader.value ||
+    !ifUnmodifiedSinceHeader.ok ||
+    ifUnmodifiedSinceHeader.value ||
+    !ifNoneMatchHeader.ok ||
+    ifNoneMatchHeader.value ||
+    !ifModifiedSinceHeader.ok ||
+    ifModifiedSinceHeader.value ||
+    !ifRangeHeader.ok ||
+    ifRangeHeader.value
+  ) {
     return;
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
-  // Authorization, Proxy-Authorization, admin-token, auth-token, App Check, CSRF/session/refresh, or API-key requests
+  // Authorization, Proxy-Authorization, admin-token, auth-token, App Check, CSRF/session/refresh, IAP/access, or API-key requests
   const authHeader = safeGetHeader(request.headers, 'authorization');
   const proxyAuthHeader = safeGetHeader(request.headers, 'proxy-authorization');
   const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
@@ -774,6 +827,11 @@ self.addEventListener('fetch', (event) => {
   const xsrfTokenHeader = safeGetHeader(request.headers, 'x-xsrf-token');
   const sessionTokenHeader = safeGetHeader(request.headers, 'x-session-token');
   const refreshTokenHeader = safeGetHeader(request.headers, 'x-refresh-token');
+  const iapJwtHeader = safeGetHeader(request.headers, 'x-goog-iap-jwt-assertion');
+  const cfAccessJwtHeader = safeGetHeader(request.headers, 'cf-access-jwt-assertion');
+  const forwardedAuthHeader = safeGetHeader(request.headers, 'x-forwarded-authorization');
+  const accessTokenHeader = safeGetHeader(request.headers, 'x-access-token');
+  const idTokenHeader = safeGetHeader(request.headers, 'x-id-token');
   if (
     request.cache === 'no-store' ||
     request.cache === 'reload' ||
@@ -799,7 +857,17 @@ self.addEventListener('fetch', (event) => {
     !sessionTokenHeader.ok ||
     sessionTokenHeader.value ||
     !refreshTokenHeader.ok ||
-    refreshTokenHeader.value
+    refreshTokenHeader.value ||
+    !iapJwtHeader.ok ||
+    iapJwtHeader.value ||
+    !cfAccessJwtHeader.ok ||
+    cfAccessJwtHeader.value ||
+    !forwardedAuthHeader.ok ||
+    forwardedAuthHeader.value ||
+    !accessTokenHeader.ok ||
+    accessTokenHeader.value ||
+    !idTokenHeader.ok ||
+    idTokenHeader.value
   ) {
     return;
   }
@@ -855,7 +923,7 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first SPA shell fallback for offline navigation
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirstNavigate(request));
+    event.respondWith(networkFirstNavigate(request, canonicalPath));
     return;
   }
 
