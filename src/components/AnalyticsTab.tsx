@@ -333,6 +333,14 @@ export function computeCommuterSignatureMetrics(
   };
 }
 
+export function sanitizeCsvFilenamePart(raw: unknown, fallback: string): string {
+  const safeFallback =
+    typeof fallback === 'string' && /^[a-zA-Z0-9_-]+$/.test(fallback) ? fallback : 'export';
+  if (typeof raw !== 'string') return safeFallback;
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+  return cleaned || safeFallback;
+}
+
 /**
  * Export the 2019–2026 monthly cycling series + annual totals as RFC-4180 CSV (CRLF)
  * with spreadsheet formula-injection neutralization.
@@ -699,12 +707,22 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
   const lastTrackedTempRef = useRef<number>(21);
   const csvTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRevokeRef = useRef<{ timerId: ReturnType<typeof setTimeout>; url: string } | null>(null);
 
   useEffect(() => {
     return () => {
       if (csvTimerRef.current) {
         clearTimeout(csvTimerRef.current);
         csvTimerRef.current = null;
+      }
+      if (pendingRevokeRef.current) {
+        clearTimeout(pendingRevokeRef.current.timerId);
+        try {
+          URL.revokeObjectURL(pendingRevokeRef.current.url);
+        } catch {
+          // Ignore revoke failures during unmount
+        }
+        pendingRevokeRef.current = null;
       }
     };
   }, []);
@@ -769,14 +787,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           const items: CorridorShareItem[] = json.corridors
             .filter((c: unknown): c is Record<string, any> => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
             .map((c: Record<string, any>, idx: number) => ({
-              id: String(c.id || `corridor-${idx}`),
+              id:
+                typeof c.id === 'string' && c.id.trim().length > 0
+                  ? c.id.trim()
+                  : `corridor-${idx}`,
               name: String(c.name || 'Brussels Corridor'),
               description: String(c.description || ''),
               activeStations: toNonNegativeFinite(c.activeStations, 0),
               totalStations: toNonNegativeFinite(c.totalStations, 0),
               totalDayCount: toNonNegativeFinite(c.totalDayCount, 0),
               totalHourCount: toNonNegativeFinite(c.totalHourCount, 0),
-              shareOfRegionPct: toNonNegativeFinite(c.shareOfRegionPct, 0),
+              shareOfRegionPct: Math.min(100, toNonNegativeFinite(c.shareOfRegionPct, 0)),
               color: CORRIDOR_COLORS[idx % CORRIDOR_COLORS.length],
             }));
           if (items.length > 0) {
@@ -975,16 +996,30 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   const handleExportHistoricalCsv = () => {
     const csv = buildHistoricalSeriesCsv(aggStats.dottedScatterData, aggStats.perYearTotals);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    if (pendingRevokeRef.current) {
+      clearTimeout(pendingRevokeRef.current.timerId);
+      try {
+        URL.revokeObjectURL(pendingRevokeRef.current.url);
+      } catch {
+        // Ignore revoke failures on detached blobs
+      }
+      pendingRevokeRef.current = null;
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+    const safeDate = sanitizeCsvFilenamePart(
+      aggStats.asOfDate,
+      new Date().toISOString().slice(0, 10)
+    );
     link.href = url;
-    link.download = `brussels-cycling-2019-2026-series-${aggStats.asOfDate}.csv`;
+    link.download = `brussels-cycling-2019-2026-series-${safeDate}.csv`;
     document.body.appendChild(link);
     try {
       link.click();
     } finally {
       document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const timerId = setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pendingRevokeRef.current = { timerId, url };
     }
     setCsvExported(true);
     if (csvTimerRef.current) clearTimeout(csvTimerRef.current);
@@ -1333,6 +1368,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           </ResponsiveContainer>
           )}
         </div>
+        {localizedScatterData.length > 0 && (
         <table className="sr-only">
           <caption>{t('a11yChartDataSummary')}: {t('analyticsPanel1Title')}</caption>
           <thead>
@@ -1360,6 +1396,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             })}
           </tbody>
         </table>
+        )}
       </div>
 
       {/* DIAGRAM ROW 2: Per Month Grouped Bar Chart & Per Year Annual Volume */}
@@ -1455,7 +1492,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             </span>
             <span className={descTextClass}>
               2026 YTD: <strong>{(toNonNegativeFinite(aggStats.ytdTotal, 0) / 1000000).toFixed(2)}M</strong> (
-              {t('analyticsProjShort')} <strong>13.51M</strong>)
+              {t('analyticsProjShort')}{' '}
+              <strong>{(toNonNegativeFinite(aggStats.projectedFullYear, 13510000) / 1000000).toFixed(2)}M</strong>)
             </span>
           </div>
         </div>

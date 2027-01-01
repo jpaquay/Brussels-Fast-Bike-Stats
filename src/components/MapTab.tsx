@@ -77,7 +77,7 @@ export interface MarkerIntensityVisual {
   hasSurgeHalo: boolean;
 }
 
-function escapeHtml(raw: string): string {
+export function escapeHtml(raw: string): string {
   return String(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -329,14 +329,15 @@ function computeMonthlyComparison(station: StationMetadata, primaryMonth: string
   return { current, base, perc, diff: current - base };
 }
 
-function isSafePhotoUrl(raw: unknown): raw is string {
+export function isSafePhotoUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return false;
   return /^(\/(?![\/\\])|https?:\/\/)/i.test(trimmed);
 }
 
 // Custom Leaflet HTML Pin Marker with Proportional Size, Surge Halo & Station Photo Preview
-const createBikeCounterIcon = (
+export const createBikeCounterIcon = (
   station: StationMetadata,
   badgeText: string,
   intensity: MarkerIntensityVisual,
@@ -344,8 +345,9 @@ const createBikeCounterIcon = (
   isSelected = false
 ) => {
   const safeId = station.id ? escapeHtml(station.id) : '';
+  const safeShortId = typeof station.id === 'string' ? escapeHtml(station.id.slice(0, 4)) : '';
   const safeValue = escapeHtml(badgeText);
-  const safePhoto = isSafePhotoUrl(station.photo) ? escapeHtml(station.photo) : '';
+  const safePhoto = isSafePhotoUrl(station.photo) ? escapeHtml(station.photo).trim() : '';
   const corridorColor = escapeHtml(CORRIDOR_MAP[station.corridor]?.color ?? '#10b981');
   const rawSize = intensity?.iconSize;
   const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
@@ -362,7 +364,7 @@ const createBikeCounterIcon = (
     <div style="width:${size}px;height:${size}px;" class="relative group cursor-pointer transition-transform duration-300 ${isSelected ? 'scale-125 z-50' : 'hover:scale-110 z-10'}">
       ${surgeRing}
       <div style="width:${size}px;height:${size}px;border-color:${isSelected ? '#fbbf24' : corridorColor};" class="relative rounded-full border-2 ${isSelected ? 'shadow-amber-500/60 shadow-lg' : 'shadow-md'} overflow-hidden bg-slate-900 flex items-center justify-center">
-        ${safePhoto ? `<img src="${safePhoto}" alt="${safeId}" class="w-full h-full object-cover" />` : `<span class="text-[10px] font-mono font-bold text-white" aria-hidden="true">${safeId.slice(0, 4)}</span>`}
+        ${safePhoto ? `<img src="${safePhoto}" alt="${safeId}" class="w-full h-full object-cover" />` : `<span class="text-[10px] font-mono font-bold text-white" aria-hidden="true">${safeShortId}</span>`}
       </div>
 
       <div class="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded-full text-[10px] shadow-md whitespace-nowrap font-mono tabular-nums ${badgeClass}">
@@ -1441,14 +1443,14 @@ export function MapTab({
                               onSelectCounter(station.id, station);
                             }
                           }}
-                          className="py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
+                          className="py-1.5 min-h-[32px] bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
                         >
                           {t('mapPopupInspect')} &rarr;
                         </button>
                         <button
                           type="button"
                           onClick={() => openDuelForStation(station.id)}
-                          className="py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer"
+                          className="py-1.5 min-h-[32px] bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
                         >
                           <Swords size={12} aria-hidden="true" /> {t('mapPopupDuel')}
                         </button>

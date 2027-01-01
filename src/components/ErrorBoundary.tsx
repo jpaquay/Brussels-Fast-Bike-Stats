@@ -183,20 +183,27 @@ interface ErrorBoundaryState {
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { hasError: false };
+  private isHandlingError = false;
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    this.isHandlingError = true;
     try {
-      this.props.onError?.(error, info);
+      if (typeof this.props.onError === 'function') {
+        this.props.onError(error, info);
+      }
     } catch {
       // Reporting callbacks must never escape the ErrorBoundary
+    } finally {
+      this.isHandlingError = false;
     }
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.isHandlingError) return;
     const prevKey = prevProps.resetKey;
     const nextKey = this.props.resetKey;
     const keyChanged =
@@ -215,7 +222,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   handleRetry = (): void => {
     this.setState({ hasError: false });
     try {
-      this.props.onReset?.();
+      if (typeof this.props.onReset === 'function') {
+        this.props.onReset();
+      }
     } catch {
       // Reset callbacks must never trap the user in the fallback screen
     }
