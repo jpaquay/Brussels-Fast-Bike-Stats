@@ -71,7 +71,9 @@ export function pruneCacheDirIfNeeded(
       .map((name) => {
         const fullPath = path.join(dirPath, name);
         try {
-          return { name, fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+          const stat = fs.statSync(fullPath);
+          if (!stat.isFile()) return null;
+          return { name, fullPath, mtimeMs: stat.mtimeMs };
         } catch {
           return null;
         }
@@ -152,6 +154,21 @@ function safeUnlink(filePath: string): void {
     }
   } catch {
     // Best-effort corrupt cache cleanup
+  }
+}
+
+function cancelResponseBodySafe(res: unknown): void {
+  if (!res || typeof res !== 'object') return;
+  try {
+    const body = (res as { body?: { cancel?: () => unknown } }).body;
+    if (body && typeof body.cancel === 'function') {
+      const result = body.cancel();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort stream cleanup
   }
 }
 
@@ -495,10 +512,13 @@ export async function getHistoricalCounts(
 
     const fetchRes = await fetch(targetUrl, {
       headers: { 'Accept-Encoding': 'identity' },
+      redirect: 'error',
       signal: controller.signal
     });
 
-    if (fetchRes.ok) {
+    if (!fetchRes || !fetchRes.ok) {
+      cancelResponseBodySafe(fetchRes);
+    } else {
       const text = await fetchRes.text();
       const trimmed = text.trimStart();
       if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -557,12 +577,15 @@ async function persistCache(fileName: string, data: any) {
 // Every year's 12 monthly bars sum EXACTLY to its Annual Total bar
 // ============================================================================
 const AGGREGATED_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const AGGREGATED_CLOCK_SKEW_TOLERANCE_MS = 60_000;
 let cachedAggregatedStats: AggregatedStatsResponse | null = null;
 let lastAggregatedAt = 0;
 let isRevalidating = false;
+let aggregatedCacheGeneration = 0;
 let lastSnapshotDate = '';
 
 export function resetAggregatedStatsCacheForTesting(): void {
+  aggregatedCacheGeneration += 1;
   cachedAggregatedStats = null;
   lastAggregatedAt = 0;
   isRevalidating = false;
@@ -868,7 +891,10 @@ export function computeReconciledStats(
 /**
  * Background SWR Revalidation Worker
  */
-async function revalidateAggregatedStats(liveDataMap?: { [counterId: string]: any } | null) {
+async function revalidateAggregatedStats(
+  liveDataMap?: { [counterId: string]: any } | null,
+  generation: number = aggregatedCacheGeneration
+) {
   if (isRevalidating) return;
   isRevalidating = true;
   try {
@@ -877,20 +903,27 @@ async function revalidateAggregatedStats(liveDataMap?: { [counterId: string]: an
       try {
         const res = await fetch('https://data.mobility.brussels/bike/api/counts/?request=live', {
           headers: { 'Accept-Encoding': 'identity' },
+          redirect: 'error',
           signal: AbortSignal.timeout(5000)
         });
-        if (res.ok) {
+        if (res && res.ok) {
           const json = await res.json();
           activeLiveMap = isPlainRecord(json?.data) ? json.data : null;
+        } else {
+          cancelResponseBodySafe(res);
         }
       } catch (e) {
         // Fallback to reference curve if upstream is unreachable
       }
     }
 
+    if (generation !== aggregatedCacheGeneration) return;
+
     if (activeLiveMap) {
       await persistDailySnapshotIfNeeded(activeLiveMap);
     }
+
+    if (generation !== aggregatedCacheGeneration) return;
 
     const freshStats = computeReconciledStats(activeLiveMap);
     cachedAggregatedStats = freshStats;
@@ -899,7 +932,9 @@ async function revalidateAggregatedStats(liveDataMap?: { [counterId: string]: an
   } catch (err) {
     console.warn('Background SWR revalidation warning:', err);
   } finally {
-    isRevalidating = false;
+    if (generation === aggregatedCacheGeneration) {
+      isRevalidating = false;
+    }
   }
 }
 
@@ -910,11 +945,13 @@ export async function getAggregatedStats(
   liveDataMap?: { [counterId: string]: any } | null
 ): Promise<AggregatedStatsResponse> {
   const now = Date.now();
+  const generation = aggregatedCacheGeneration;
 
   if (cachedAggregatedStats && cachedAggregatedStats.schemaVersion === 'v2-verified-2026') {
-    const stale = now - lastAggregatedAt > AGGREGATED_TTL_MS;
+    const ageMs = now - lastAggregatedAt;
+    const stale = ageMs < -AGGREGATED_CLOCK_SKEW_TOLERANCE_MS || ageMs > AGGREGATED_TTL_MS;
     if (stale && !isRevalidating) {
-      revalidateAggregatedStats(liveDataMap).catch(console.error);
+      revalidateAggregatedStats(liveDataMap, generation).catch(console.error);
     }
     const fetchedAt = cachedAggregatedStats.fetchedAt || cachedAggregatedStats.lastRefreshedAt || new Date(lastAggregatedAt).toISOString();
     return {
@@ -935,13 +972,20 @@ export async function getAggregatedStats(
     try {
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
       const nowUtc = new Date();
-      const currentMonthName = MONTHS[nowUtc.getUTCMonth()];
+      const currentMonthIdx = nowUtc.getUTCMonth();
+      const currentMonthName = MONTHS[currentMonthIdx];
       const currentYear = nowUtc.getUTCFullYear();
       if (
         isPlainRecord(parsed) &&
         parsed.schemaVersion === 'v2-verified-2026' &&
+        parsed.currentMonthIdx === currentMonthIdx &&
         parsed.currentMonthName === currentMonthName &&
         parsed.currentYear === currentYear &&
+        Number.isInteger(parsed.currentDay) &&
+        parsed.currentDay >= 1 &&
+        parsed.currentDay <= 31 &&
+        Number.isFinite(parsed.currentMonthFullPace) &&
+        parsed.currentMonthFullPace >= 0 &&
         Array.isArray(parsed.dottedScatterData) &&
         parsed.dottedScatterData.length === 12 &&
         parsed.dottedScatterData.every(isPlainRecord) &&
@@ -1005,7 +1049,7 @@ export async function getAggregatedStats(
         };
         cachedAggregatedStats = diskStats;
         lastAggregatedAt = now - AGGREGATED_TTL_MS + 60000;
-        revalidateAggregatedStats(liveDataMap).catch(console.error);
+        revalidateAggregatedStats(liveDataMap, generation).catch(console.error);
         return diskStats;
       }
       safeUnlink(localAggPath);

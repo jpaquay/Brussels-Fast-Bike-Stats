@@ -904,21 +904,32 @@ async function fetchAndCacheWeather(
   generation: number = cacheGeneration,
   fetchSeq: number = ++latestFetchSeq
 ): Promise<BrusselsWeatherReport> {
-  const init: RequestInit | undefined =
+  const init: RequestInit =
     typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? { signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS) }
-      : undefined;
+      ? { redirect: "error", signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS) }
+      : { redirect: "error" };
   const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, init);
   if (!res || !res.ok) {
     cancelResponseBodySafe(res);
     throw new Error(`Open-Meteo HTTP ${res?.status ?? "unknown"}`);
   }
   const raw = await res.json();
+  const hasValidCurrent =
+    raw &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    (raw as { current?: unknown }).current &&
+    typeof (raw as { current?: unknown }).current === "object" &&
+    !Array.isArray((raw as { current?: unknown }).current) &&
+    Number.isFinite(
+      toFiniteNumber(((raw as { current: Record<string, unknown> }).current).temperature_2m, NaN)
+    );
   if (
     !raw ||
     typeof raw !== "object" ||
     Array.isArray(raw) ||
-    (raw as { error?: unknown }).error === true
+    Boolean((raw as { error?: unknown }).error) ||
+    !hasValidCurrent
   ) {
     throw new Error("Invalid Open-Meteo payload");
   }
