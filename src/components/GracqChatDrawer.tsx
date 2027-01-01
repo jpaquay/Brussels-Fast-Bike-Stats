@@ -65,6 +65,7 @@ export function isSafeMarkdownHref(href?: string): boolean {
       return parsed.pathname.trim().length > 0;
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (/^https?:\/\/[^/?#]*@/i.test(trimmed)) return false;
     return !parsed.username && !parsed.password;
   } catch {
     return false;

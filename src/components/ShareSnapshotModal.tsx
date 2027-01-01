@@ -123,7 +123,8 @@ export function getSafeShareUrl(rawHref?: string): string {
     if (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
       !parsed.username &&
-      !parsed.password
+      !parsed.password &&
+      !/^https?:\/\/[^/?#]*@/i.test(trimmed)
     ) {
       return trimmed;
     }

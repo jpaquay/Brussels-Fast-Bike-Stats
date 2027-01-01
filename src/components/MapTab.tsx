@@ -345,6 +345,7 @@ export function isSafePhotoUrl(raw: unknown): raw is string {
   if (/^\/(?![\/\\])/.test(trimmed)) {
     if (trimmed.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(trimmed)) return false;
   } else if (/^https?:\/\//i.test(trimmed)) {
+    if (/^https?:\/\/[^/?#]*@/i.test(trimmed)) return false;
     try {
       const parsed = new URL(trimmed);
       if (parsed.username || parsed.password) return false;
@@ -996,12 +997,22 @@ export function MapTab({
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return;
+                let hasAltGraph = false;
+                if (typeof e.getModifierState === 'function') {
+                  try {
+                    hasAltGraph = Boolean(e.getModifierState('AltGraph'));
+                  } catch {
+                    hasAltGraph = false;
+                  }
+                }
                 if (
                   e.key === 'Escape' &&
                   searchQuery &&
                   !e.altKey &&
                   !e.ctrlKey &&
-                  !e.metaKey
+                  !e.metaKey &&
+                  !e.shiftKey &&
+                  !hasAltGraph
                 ) {
                   e.preventDefault();
                   e.stopPropagation();

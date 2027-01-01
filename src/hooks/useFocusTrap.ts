@@ -26,8 +26,36 @@ function safeGetAttribute(el: HTMLElement, name: string): string | null {
   }
 }
 
+function safeHasAttribute(el: HTMLElement, name: string): boolean {
+  if (typeof el.hasAttribute !== 'function') return false;
+  try {
+    return Boolean(el.hasAttribute(name));
+  } catch {
+    return false;
+  }
+}
+
+function safeContains(container: HTMLElement | null | undefined, target: Node | null | undefined): boolean {
+  if (!container || !target || typeof container.contains !== 'function') return false;
+  try {
+    return Boolean(container.contains(target));
+  } catch {
+    return false;
+  }
+}
+
+function hasNegativeTabIndex(el: HTMLElement): boolean {
+  if (typeof el.tabIndex === 'number' && el.tabIndex < 0) return true;
+  const raw = safeGetAttribute(el, 'tabindex');
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isFinite(parsed) && parsed < 0;
+}
+
 function isElementVisible(el: HTMLElement): boolean {
-  if (el.hasAttribute('hidden') || el.hasAttribute('inert')) return false;
+  if (safeHasAttribute(el, 'hidden') || safeHasAttribute(el, 'inert')) return false;
   if (safeGetAttribute(el, 'aria-hidden') === 'true') return false;
   if (typeof el.closest === 'function') {
     try {
@@ -64,7 +92,7 @@ function safeFocus(el: HTMLElement | null | undefined): void {
 }
 
 function isElementDisabled(el: HTMLElement): boolean {
-  if (el.hasAttribute('disabled')) return true;
+  if (safeHasAttribute(el, 'disabled')) return true;
   if (typeof el.matches === 'function') {
     try {
       if (el.matches(':disabled')) return true;
@@ -92,8 +120,7 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) =>
       !isElementDisabled(el) &&
-      el.tabIndex >= 0 &&
-      safeGetAttribute(el, 'tabindex') !== '-1' &&
+      !hasNegativeTabIndex(el) &&
       safeGetAttribute(el, 'aria-hidden') !== 'true' &&
       isElementVisible(el),
   );
@@ -153,7 +180,7 @@ export function useFocusTrap({
       previouslyFocused instanceof HTMLElement &&
       previouslyFocused !== document.body &&
       previouslyFocused !== document.documentElement &&
-      !containerRef.current?.contains(previouslyFocused)
+      !safeContains(containerRef.current, previouslyFocused)
     ) {
       previousFocusRef.current = previouslyFocused;
     } else {
@@ -169,7 +196,7 @@ export function useFocusTrap({
       if (
         preferred &&
         preferred.isConnected !== false &&
-        container.contains(preferred) &&
+        safeContains(container, preferred) &&
         !isElementDisabled(preferred) &&
         safeGetAttribute(preferred, 'aria-hidden') !== 'true' &&
         isElementVisible(preferred)
@@ -182,7 +209,7 @@ export function useFocusTrap({
       if (focusables.length > 0) {
         safeFocus(focusables[0]);
       } else {
-        if (!container.hasAttribute('tabindex')) {
+        if (!safeHasAttribute(container, 'tabindex') && typeof container.setAttribute === 'function') {
           container.setAttribute('tabindex', '-1');
         }
         safeFocus(container);
@@ -222,7 +249,7 @@ export function useFocusTrap({
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
         event.preventDefault();
-        if (!container.hasAttribute('tabindex')) {
+        if (!safeHasAttribute(container, 'tabindex') && typeof container.setAttribute === 'function') {
           container.setAttribute('tabindex', '-1');
         }
         safeFocus(container);

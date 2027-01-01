@@ -78,7 +78,7 @@ export function toSafeDocsHref(rawHref: unknown): string {
       return parsed.pathname.trim().length > 0 ? trimmed : '#';
     }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '#';
-    if (parsed.username || parsed.password) return '#';
+    if (parsed.username || parsed.password || /^https?:\/\/[^/?#]*@/i.test(trimmed)) return '#';
     return trimmed;
   } catch {
     return '#';
