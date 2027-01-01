@@ -4,10 +4,28 @@
  * little-endian frames and transfers the underlying ArrayBuffer to the main
  * thread with zero-copy semantics for WebSocket streaming to /live.
  */
+const MAX_SAMPLES_PER_PROCESS = 65536;
+
+function readOwnProperty(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    const rawSize = Number(options?.processorOptions?.bufferSize);
+    const processorOptions = readOwnProperty(options, 'processorOptions');
+    const rawOption = readOwnProperty(processorOptions, 'bufferSize');
+    const rawSize =
+      typeof rawOption === 'number'
+        ? rawOption
+        : typeof rawOption === 'string' && rawOption.trim() !== ''
+          ? Number(rawOption)
+          : NaN;
     const requestedSize = Number.isFinite(rawSize) && rawSize > 0 ? Math.floor(rawSize) : 2048;
     this.bufferSize = Math.max(256, Math.min(16384, requestedSize));
     this.buffer = new Int16Array(this.bufferSize);
@@ -16,12 +34,14 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 
     if (this.port) {
       this.port.onmessage = (event) => {
-        const type = event && event.data ? event.data.type : null;
+        const data = readOwnProperty(event, 'data');
+        const type = readOwnProperty(data, 'type');
         if (type === 'flush') {
           this.flush();
         } else if (type === 'stop') {
           this.flush();
           this.stopped = true;
+          this.buffer = null;
         }
       };
     }
@@ -29,11 +49,14 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 
   flush() {
     if (!this.buffer || this.buffer.buffer.byteLength === 0) {
-      this.buffer = new Int16Array(this.bufferSize);
       this.offset = 0;
+      if (!this.stopped) {
+        this.buffer = new Int16Array(this.bufferSize);
+      }
       return;
     }
-    const end = Math.max(0, Math.min(this.offset, this.buffer.length));
+    const safeOffset = Number.isFinite(this.offset) ? Math.floor(this.offset) : 0;
+    const end = Math.max(0, Math.min(safeOffset, this.buffer.length));
     this.offset = 0;
     if (end === 0) {
       return;
@@ -57,18 +80,22 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     }
 
     const channelData = input[0];
-    if (typeof channelData.length !== 'number' || channelData.length === 0) {
+    const rawLen = channelData.length;
+    if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
       return true;
     }
+    const frameLength = Math.min(Math.floor(rawLen), MAX_SAMPLES_PER_PROCESS);
 
     if (!this.buffer || this.buffer.buffer.byteLength === 0) {
       this.buffer = new Int16Array(this.bufferSize);
       this.offset = 0;
+    } else if (!Number.isInteger(this.offset) || this.offset < 0 || this.offset >= this.buffer.length) {
+      this.offset = 0;
     }
 
-    for (let i = 0; i < channelData.length; i++) {
+    for (let i = 0; i < frameLength; i++) {
       const raw = channelData[i];
-      const sample = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
+      const sample = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
       this.buffer[this.offset++] = sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
 
       if (this.offset >= this.bufferSize) {
