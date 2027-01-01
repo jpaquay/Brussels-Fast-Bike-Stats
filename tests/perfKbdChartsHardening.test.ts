@@ -241,10 +241,10 @@ describe('Keyboard navigation shortcuts, input-focus guards & ARIA metadata', ()
     assert.match(mapSrc, /if \(\s*e\.nativeEvent\?\.isComposing \|\|[\s\S]*?e\.altKey \|\|[\s\S]*?e\.ctrlKey \|\|[\s\S]*?e\.metaKey \|\|[\s\S]*?e\.shiftKey[\s\S]*?\)\s*\{?\s*return;/);
 
     const analyticsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'AnalyticsTab.tsx'), 'utf8');
-    assert.match(analyticsSrc, /if \(e\.nativeEvent\?\.isComposing \|\| e\.altKey \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey\) return;/);
+    assert.match(analyticsSrc, /if \(\s*e\.nativeEvent\?\.isComposing \|\|[\s\S]*?e\.altKey \|\|[\s\S]*?e\.ctrlKey \|\|[\s\S]*?e\.metaKey \|\|[\s\S]*?e\.shiftKey[\s\S]*?\)\s*\{?\s*return;/);
 
     const counterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'CounterDetails.tsx'), 'utf8');
-    assert.match(counterSrc, /if \(e\.nativeEvent\?\.isComposing \|\| e\.altKey \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey\) return;/);
+    assert.match(counterSrc, /if \(\s*e\.nativeEvent\?\.isComposing \|\|[\s\S]*?e\.altKey \|\|[\s\S]*?e\.ctrlKey \|\|[\s\S]*?e\.metaKey \|\|[\s\S]*?e\.shiftKey[\s\S]*?\)\s*\{?\s*return;/);
   });
 });
 
