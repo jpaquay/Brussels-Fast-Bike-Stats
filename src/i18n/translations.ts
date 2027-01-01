@@ -1616,14 +1616,16 @@ export function interpolate(
   vars?: Record<string, string | number>,
 ): string {
   if (typeof template !== 'string') return '';
-  if (!vars || typeof vars !== 'object') return template;
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return template;
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
     try {
       if (!hasOwn(vars, key)) return `{${key}}`;
       const val = vars[key];
       if (val === undefined || val === null) return `{${key}}`;
       if (typeof val === 'number' && !Number.isFinite(val)) return `{${key}}`;
-      if (typeof val === 'symbol') return `{${key}}`;
+      if (typeof val === 'symbol' || typeof val === 'object' || typeof val === 'function') {
+        return `{${key}}`;
+      }
       return String(val);
     } catch {
       return `{${key}}`;
