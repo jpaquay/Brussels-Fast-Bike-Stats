@@ -83,8 +83,12 @@ function fallbackExecCopy(text: string): boolean {
 function isNativeShareAbort(err: unknown): boolean {
   if (isAbortError(err)) return true;
   if (err && typeof err === 'object') {
-    const message = (err as { message?: unknown }).message;
-    if (typeof message === 'string' && message.includes('AbortError')) return true;
+    try {
+      const message = (err as { message?: unknown }).message;
+      if (typeof message === 'string' && message.includes('AbortError')) return true;
+    } catch {
+      // Hostile or throwing message getter is treated as a non-abort error
+    }
   }
   return false;
 }

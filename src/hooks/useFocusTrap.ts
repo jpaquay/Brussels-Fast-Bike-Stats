@@ -17,8 +17,18 @@ export function getActiveFocusTrapDepth(): number {
   return activeTrapStack.length;
 }
 
+function safeGetAttribute(el: HTMLElement, name: string): string | null {
+  if (typeof el.getAttribute !== 'function') return null;
+  try {
+    return el.getAttribute(name);
+  } catch {
+    return null;
+  }
+}
+
 function isElementVisible(el: HTMLElement): boolean {
-  if (el.hasAttribute('hidden')) return false;
+  if (el.hasAttribute('hidden') || el.hasAttribute('inert')) return false;
+  if (safeGetAttribute(el, 'aria-hidden') === 'true') return false;
   if (typeof el.closest === 'function') {
     try {
       if (el.closest('[hidden], [inert], [aria-hidden="true"]')) {
@@ -83,8 +93,8 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
     (el) =>
       !isElementDisabled(el) &&
       el.tabIndex >= 0 &&
-      el.getAttribute('tabindex') !== '-1' &&
-      el.getAttribute('aria-hidden') !== 'true' &&
+      safeGetAttribute(el, 'tabindex') !== '-1' &&
+      safeGetAttribute(el, 'aria-hidden') !== 'true' &&
       isElementVisible(el),
   );
 }
@@ -112,6 +122,17 @@ export function useFocusTrap({
   onCloseRef.current = onClose;
   const initialFocusRefRef = useRef(initialFocusRef);
   initialFocusRefRef.current = initialFocusRef;
+
+  useEffect(() => {
+    return () => {
+      if (restoreRafRef.current !== null) {
+        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(restoreRafRef.current);
+        }
+        restoreRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return;
@@ -150,7 +171,7 @@ export function useFocusTrap({
         preferred.isConnected !== false &&
         container.contains(preferred) &&
         !isElementDisabled(preferred) &&
-        preferred.getAttribute('aria-hidden') !== 'true' &&
+        safeGetAttribute(preferred, 'aria-hidden') !== 'true' &&
         isElementVisible(preferred)
       ) {
         safeFocus(preferred);

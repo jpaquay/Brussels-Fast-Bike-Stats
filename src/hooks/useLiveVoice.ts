@@ -117,7 +117,11 @@ export async function resolveLiveVoiceWsUrl(
   if (!cleanLang) {
     return baseUrl;
   }
-  const sep = baseUrl.includes('?') ? '&' : '?';
+  const sep = !baseUrl.includes('?')
+    ? '?'
+    : baseUrl.endsWith('?') || baseUrl.endsWith('&')
+      ? ''
+      : '&';
   return `${baseUrl}${sep}lang=${encodeURIComponent(cleanLang)}`;
 }
 
@@ -321,7 +325,14 @@ function closeWebSocketSafely(
 
 function stopMediaStreamSafely(stream: MediaStream | null | undefined): void {
   if (!stream || typeof stream.getTracks !== 'function') return;
-  for (const track of stream.getTracks()) {
+  let tracks: MediaStreamTrack[];
+  try {
+    tracks = stream.getTracks();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(tracks)) return;
+  for (const track of tracks) {
     try {
       track.stop();
     } catch {
@@ -847,7 +858,6 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     try {
       setError(null);
       manualDisconnectRef.current = false;
-      ensureOutputAudioContext();
 
       if (typeof WebSocket === 'undefined') {
         resumeRecordingAfterReconnectRef.current = false;
@@ -856,6 +866,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         setError('WebSocket is unavailable in this browser.');
         return;
       }
+
+      ensureOutputAudioContext();
 
       voiceConfigAbortRef.current?.abort();
       const configAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -1025,6 +1037,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   }, [appendTranscriptHistory, ensureOutputAudioContext, lang, playAudioChunk, startRecording, stopAllPlayback, stopRecording]);
 
   const connect = useCallback(async () => {
+    if (isWebSocketOpenOrConnecting(wsRef.current)) {
+      return;
+    }
     reconnectAttemptsRef.current = 0;
     resumeRecordingAfterReconnectRef.current = false;
     await connectInternal();
