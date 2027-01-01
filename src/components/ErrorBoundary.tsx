@@ -43,9 +43,10 @@ export const ErrorBoundaryFallback: React.FC<ErrorBoundaryFallbackProps> = ({
   onReload,
 }) => {
   const HeadingTag = headingLevel === 'h1' ? 'h1' : 'h2';
+  const trimmedHeadingId = typeof headingId === 'string' ? headingId.trim() : '';
   const resolvedHeadingId =
-    typeof headingId === 'string' && headingId.trim().length > 0
-      ? headingId.trim()
+    trimmedHeadingId.length > 0 && !/\s/.test(trimmedHeadingId)
+      ? trimmedHeadingId
       : DEFAULT_HEADING_ID;
   const descriptionId = `${resolvedHeadingId}-description`;
   const resolvedTitle = resolveNonEmptyText(title, DEFAULT_TITLE);
@@ -58,7 +59,7 @@ export const ErrorBoundaryFallback: React.FC<ErrorBoundaryFallbackProps> = ({
   React.useEffect(() => {
     if (!autoFocusRetry) return;
     const btn = retryButtonRef.current;
-    if (!btn || typeof btn.focus !== 'function') return;
+    if (!btn || btn.isConnected === false || typeof btn.focus !== 'function') return;
     try {
       btn.focus({ preventScroll: true });
     } catch {

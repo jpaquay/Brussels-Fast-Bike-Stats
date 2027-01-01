@@ -18,11 +18,13 @@ export function getActiveFocusTrapDepth(): number {
 
 function isElementVisible(el: HTMLElement): boolean {
   if (el.hasAttribute('hidden')) return false;
-  if (typeof el.closest === 'function' && el.closest('[inert], [aria-hidden="true"]')) {
+  if (typeof el.closest === 'function' && el.closest('[hidden], [inert], [aria-hidden="true"]')) {
     return false;
   }
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+  if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
+    return false;
+  }
   return el.getClientRects().length > 0;
 }
 
@@ -79,6 +81,8 @@ export function useFocusTrap({
   const restoreRafRef = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const initialFocusRefRef = useRef(initialFocusRef);
+  initialFocusRefRef.current = initialFocusRef;
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return;
@@ -95,6 +99,7 @@ export function useFocusTrap({
     if (
       previouslyFocused instanceof HTMLElement &&
       previouslyFocused !== document.body &&
+      previouslyFocused !== document.documentElement &&
       !containerRef.current?.contains(previouslyFocused)
     ) {
       previousFocusRef.current = previouslyFocused;
@@ -105,9 +110,9 @@ export function useFocusTrap({
     const focusInitial = () => {
       if (activeTrapStack[activeTrapStack.length - 1] !== trapToken) return;
       const container = containerRef.current;
-      if (!container) return;
+      if (!container || container.isConnected === false) return;
 
-      const preferred = initialFocusRef?.current;
+      const preferred = initialFocusRefRef.current?.current;
       if (
         preferred &&
         container.contains(preferred) &&
@@ -150,11 +155,15 @@ export function useFocusTrap({
       }
 
       if (event.key !== 'Tab') return;
+      if (event.isComposing) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
 
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
         event.preventDefault();
+        if (!container.hasAttribute('tabindex')) {
+          container.setAttribute('tabindex', '-1');
+        }
         safeFocus(container);
         return;
       }
@@ -194,6 +203,7 @@ export function useFocusTrap({
             activeTrapStack.length <= stackIdx &&
             restoreTarget.isConnected &&
             restoreTarget !== document.body &&
+            restoreTarget !== document.documentElement &&
             !isElementDisabled(restoreTarget) &&
             isElementVisible(restoreTarget)
           ) {
@@ -202,5 +212,5 @@ export function useFocusTrap({
         });
       }
     };
-  }, [isOpen, containerRef, initialFocusRef]);
+  }, [isOpen, containerRef]);
 }
