@@ -98,15 +98,9 @@ function hasEmbeddedOrEmptyCredentials(rawUrl, parsed) {
   if (parsed && (parsed.username || parsed.password)) return true;
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
-  const schemeEnd = trimmed.indexOf('://');
-  let rest = '';
-  if (schemeEnd !== -1) {
-    rest = trimmed.slice(schemeEnd + 3);
-  } else if (trimmed.startsWith('//')) {
-    rest = trimmed.slice(2);
-  } else {
-    return false;
-  }
+  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(trimmed);
+  if (!prefixMatch) return false;
+  const rest = trimmed.slice(prefixMatch[0].length);
   const authorityEnd = rest.search(/[/?#\\]/);
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
   return authority.includes('@');
@@ -256,6 +250,8 @@ const UNSAFE_VARY_HEADERS = new Set([
   'x-admin-token',
   'x-api-key',
   'x-goog-api-key',
+  'x-auth-token',
+  'x-firebase-appcheck',
 ]);
 
 function hasUnsafeVary(response) {
@@ -321,7 +317,7 @@ function isHtmlResponse(response) {
 }
 
 const ACTIVE_API_CONTENT_TYPE_PATTERN =
-  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/vbscript|text\/livescript|text\/xsl|application\/xslt\+xml|text\/cache-manifest|multipart\/x-mixed-replace|application\/wasm)\b/i;
+  /\b(?:text\/html|application\/xhtml\+xml|application\/vnd\.wap\.xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|text\/xml-external-parsed-entity|application\/xml-external-parsed-entity|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/vbscript|text\/livescript|text\/xsl|application\/xslt\+xml|text\/cache-manifest|text\/event-stream|multipart\/x-mixed-replace|application\/x-silverlight-app|application\/wasm)\b/i;
 
 function isUnsafeApiResponse(response) {
   try {
@@ -336,10 +332,12 @@ function isSameOriginResponseUrl(response) {
   try {
     const resUrl = response?.url;
     if (typeof resUrl !== 'string' || !resUrl) return true;
+    const origin = self?.location?.origin;
+    if (!origin || origin === 'null') return false;
     const parsed = new URL(resUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     if (hasEmbeddedOrEmptyCredentials(resUrl, parsed)) return false;
-    return parsed.origin === self.location.origin;
+    return parsed.origin === origin;
   } catch {
     return false;
   }
@@ -375,7 +373,8 @@ async function pruneExpiredApiEntries(cache) {
         (!isFreshEnough(cached) ||
           isUnsafeApiResponse(cached) ||
           shouldBypassCacheStorage(cached) ||
-          hasUnsafeVary(cached))
+          hasUnsafeVary(cached) ||
+          !isSameOriginResponseUrl(cached))
       ) {
         cancelBodySafe(cached);
         await cache.delete(key).catch(() => false);
@@ -449,9 +448,16 @@ async function matchApiFallback(cache, request) {
   try {
     const cached = await cache.match(request);
     if (!cached) return null;
-    if (isFreshEnough(cached) && !isUnsafeApiResponse(cached)) {
+    if (
+      isFreshEnough(cached) &&
+      !isUnsafeApiResponse(cached) &&
+      !shouldBypassCacheStorage(cached) &&
+      !hasUnsafeVary(cached) &&
+      isSameOriginResponseUrl(cached)
+    ) {
       return cached;
     }
+    cancelBodySafe(cached);
     await cache.delete(request).catch(() => {});
   } catch {
     // Ignore cache read failures and fall through to 503
@@ -471,6 +477,7 @@ async function networkFirstApi(request) {
       await cache.delete(request).catch(() => {});
     } else if (cache && isCacheableBasicResponse(response) && !isUnsafeApiResponse(response)) {
       let stamped = null;
+      let cloned = null;
       let previousCached = null;
       let existing = null;
       let deletedPrevious = false;
@@ -483,11 +490,13 @@ async function networkFirstApi(request) {
         headers.delete('content-encoding');
         headers.delete('content-length');
         headers.set('x-sw-cached-at', String(Date.now()));
-        stamped = new Response(response.clone().body, {
+        cloned = response.clone();
+        stamped = new Response(cloned.body, {
           status: response.status,
           statusText: response.statusText,
           headers,
         });
+        cloned = null;
         // Delete existing key first so re-insertion refreshes LRU order.
         await cache.delete(request).catch(() => {});
         deletedPrevious = true;
@@ -500,6 +509,7 @@ async function networkFirstApi(request) {
         await trimApiCache(cache);
       } catch {
         // Cancel unused cloned streams and restore previous cached entry if put failed (e.g. quota).
+        cancelBodySafe(cloned);
         cancelBodySafe(stamped);
         cancelBodySafe(existing);
         if (
@@ -508,7 +518,8 @@ async function networkFirstApi(request) {
           isFreshEnough(previousCached) &&
           !isUnsafeApiResponse(previousCached) &&
           !shouldBypassCacheStorage(previousCached) &&
-          !hasUnsafeVary(previousCached)
+          !hasUnsafeVary(previousCached) &&
+          isSameOriginResponseUrl(previousCached)
         ) {
           await cache.put(request, previousCached).catch(() => {});
         } else {
@@ -518,6 +529,7 @@ async function networkFirstApi(request) {
     } else if (response && response.status >= 500) {
       const fallback = await matchApiFallback(cache, request);
       if (fallback) {
+        cancelBodySafe(response);
         return fallback;
       }
     }
@@ -533,16 +545,30 @@ async function networkFirstApi(request) {
 
 async function matchShellFallback(cache) {
   if (!cache) return null;
+  const checkShell = async (key) => {
+    const candidate = await cache.match(key);
+    if (!candidate) return null;
+    if (
+      shouldBypassCacheStorage(candidate) ||
+      hasUnsafeVary(candidate) ||
+      !isSameOriginResponseUrl(candidate)
+    ) {
+      cancelBodySafe(candidate);
+      await cache.delete(key).catch(() => {});
+      return null;
+    }
+    return candidate;
+  };
   let shell = null;
   try {
     const shellUrl = new URL('/', self.location.origin).href;
-    shell = await cache.match(shellUrl);
+    shell = await checkShell(shellUrl);
   } catch {
     // Fall through to relative root shell key
   }
   if (!shell) {
     try {
-      shell = await cache.match('/');
+      shell = await checkShell('/');
     } catch {
       // Ignore cache read failures
     }
@@ -561,6 +587,7 @@ async function networkFirstNavigate(request) {
     if (response.status >= 500) {
       const shell = await matchShellFallback(cache);
       if (shell) {
+        cancelBodySafe(response);
         return shell;
       }
       return response;
@@ -619,7 +646,12 @@ async function cacheFirstImmutable(request) {
     try {
       const cached = await cache.match(request);
       if (cached) {
-        if (isHtmlResponse(cached)) {
+        if (
+          isHtmlResponse(cached) ||
+          shouldBypassCacheStorage(cached) ||
+          hasUnsafeVary(cached) ||
+          !isSameOriginResponseUrl(cached)
+        ) {
           cancelBodySafe(cached);
           await cache.delete(request).catch(() => {});
         } else {
@@ -660,7 +692,13 @@ async function staleWhileRevalidateStatic(request, event) {
   if (cache) {
     try {
       const matched = await cache.match(request);
-      if (matched && isHtmlResponse(matched)) {
+      if (
+        matched &&
+        (isHtmlResponse(matched) ||
+          shouldBypassCacheStorage(matched) ||
+          hasUnsafeVary(matched) ||
+          !isSameOriginResponseUrl(matched))
+      ) {
         cancelBodySafe(matched);
         await cache.delete(request).catch(() => {});
       } else {
@@ -710,12 +748,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
-  // Authorization, Proxy-Authorization, admin-token, or API-key requests
+  // Authorization, Proxy-Authorization, admin-token, auth-token, App Check, or API-key requests
   const authHeader = safeGetHeader(request.headers, 'authorization');
   const proxyAuthHeader = safeGetHeader(request.headers, 'proxy-authorization');
   const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
   const apiKeyHeader = safeGetHeader(request.headers, 'x-api-key');
   const googApiKeyHeader = safeGetHeader(request.headers, 'x-goog-api-key');
+  const authTokenHeader = safeGetHeader(request.headers, 'x-auth-token');
+  const appCheckHeader = safeGetHeader(request.headers, 'x-firebase-appcheck');
   if (
     request.cache === 'no-store' ||
     request.cache === 'reload' ||
@@ -729,7 +769,11 @@ self.addEventListener('fetch', (event) => {
     !apiKeyHeader.ok ||
     apiKeyHeader.value ||
     !googApiKeyHeader.ok ||
-    googApiKeyHeader.value
+    googApiKeyHeader.value ||
+    !authTokenHeader.ok ||
+    authTokenHeader.value ||
+    !appCheckHeader.ok ||
+    appCheckHeader.value
   ) {
     return;
   }
@@ -745,10 +789,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only handle same-origin HTTP(S) requests without embedded or empty URL credentials
+  // Only handle same-origin HTTP(S) requests without opaque origins or embedded/empty URL credentials
+  const selfOrigin = self?.location?.origin;
   if (
+    !selfOrigin ||
+    selfOrigin === 'null' ||
     (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.origin !== self.location.origin ||
+    url.origin !== selfOrigin ||
     hasEmbeddedOrEmptyCredentials(request.url, url)
   ) {
     return;
