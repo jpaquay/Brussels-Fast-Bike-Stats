@@ -479,7 +479,8 @@ export function MapTab({
         return res.json();
       })
       .then((payload) => {
-        if (!controller.signal.aborted && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        if (controller.signal.aborted) return;
+        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
           const obj = payload as Record<string, unknown>;
           const hasDataKey = Object.prototype.hasOwnProperty.call(obj, 'data');
           const inner = obj.data;
@@ -494,6 +495,8 @@ export function MapTab({
           } else {
             setLiveDataError(true);
           }
+        } else if (payload !== null) {
+          setLiveDataError(true);
         }
       })
       .catch((err) => {
@@ -984,7 +987,7 @@ export function MapTab({
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={(e) => {
-                if (e.nativeEvent?.isComposing) return;
+                if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return;
                 if (e.key === 'Escape' && searchQuery) {
                   e.preventDefault();
                   e.stopPropagation();

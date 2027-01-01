@@ -258,6 +258,13 @@ export function CounterDetails({
           return;
         }
         const raw = await res.json();
+        if (!raw || typeof raw !== 'object') {
+          if (!controller.signal.aborted) {
+            resetToBaseline();
+            setHistoryError(true);
+          }
+          return;
+        }
 
         const rawDataObj = raw?.data || raw?.history || raw;
         const entries = Array.isArray(rawDataObj)
@@ -455,8 +462,15 @@ export function CounterDetails({
         }
       } finally {
         const timerId = setTimeout(() => {
-          if (typeof URL.revokeObjectURL === 'function') {
-            URL.revokeObjectURL(url);
+          if (pendingRevokeRef.current?.timerId === timerId) {
+            pendingRevokeRef.current = null;
+          }
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(url);
+            }
+          } catch {
+            // Ignore revoke failures in restricted contexts
           }
         }, 1000);
         pendingRevokeRef.current = { timerId, url };
@@ -835,7 +849,17 @@ export function CounterDetails({
                         aria-controls="counter-history-panel"
                         tabIndex={activePreset === preset ? 0 : -1}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                          if (
+                            e.nativeEvent?.isComposing ||
+                            e.nativeEvent?.keyCode === 229 ||
+                            e.altKey ||
+                            e.ctrlKey ||
+                            e.metaKey ||
+                            e.shiftKey ||
+                            (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+                          ) {
+                            return;
+                          }
                           let nextIdx = -1;
                           if (e.key === 'ArrowRight') nextIdx = (idx + 1) % arr.length;
                           else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + arr.length) % arr.length;

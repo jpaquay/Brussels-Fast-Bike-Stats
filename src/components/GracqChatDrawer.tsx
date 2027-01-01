@@ -272,7 +272,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     url: string,
     init: RequestInit,
     timeoutMs: number,
-  ): Promise<{ res: Response | null; aborted: boolean }> => {
+  ): Promise<{ res: Response | null; data: Record<string, unknown> | null; aborted: boolean }> => {
     activeRequestRef.current?.abort();
     const controller = new AbortController();
     activeRequestRef.current = controller;
@@ -283,10 +283,17 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     }, timeoutMs);
     try {
       const res = await fetch(url, { ...init, signal: controller.signal });
-      return { res, aborted: false };
+      const data = await safeParseJson(res);
+      if (controller.signal.aborted) {
+        if (timedOut) {
+          throw new Error('Request timed out');
+        }
+        return { res: null, data: null, aborted: true };
+      }
+      return { res, data, aborted: false };
     } catch (err) {
       if (controller.signal.aborted && !timedOut) {
-        return { res: null, aborted: true };
+        return { res: null, data: null, aborted: true };
       }
       throw err;
     } finally {
@@ -332,7 +339,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqImagePromptPrefix', { prompt: text }) },
       ]);
       try {
-        const { res, aborted } = await fetchWithTimeout(
+        const { res, data, aborted } = await fetchWithTimeout(
           '/api/image',
           {
             method: 'POST',
@@ -342,8 +349,6 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           IMAGE_REQUEST_TIMEOUT_MS,
         );
         if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
-        const data = await safeParseJson(res);
-        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         if (res.ok && isSafeGeneratedImageUrl(data?.imageUrl)) {
           setChatMessages((prev) => [...prev, { role: 'model', text: data.imageUrl as string, type: 'image' }]);
         } else if (data?.throttled || (typeof data?.text === 'string' && data.text.trim())) {
@@ -376,7 +381,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         { role: 'user', text: t('gracqMapQueryPrefix', { prompt: text }) },
       ]);
       try {
-        const { res, aborted } = await fetchWithTimeout(
+        const { res, data, aborted } = await fetchWithTimeout(
           '/api/maps-chat',
           {
             method: 'POST',
@@ -386,8 +391,6 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
           CHAT_REQUEST_TIMEOUT_MS,
         );
         if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
-        const data = await safeParseJson(res);
-        if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         const urlsText = res.ok ? formatSafeMapUrlsSection(data?.urls, t('gracqMapSourcesHeading')) : '';
         const bodyText = getSafeApiMessage(data, urlsText ? '' : t('gracqError'));
         const combined = bodyText + urlsText;
@@ -428,7 +431,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         body = { dataContext: text, lang };
       }
 
-      const { res, aborted } = await fetchWithTimeout(
+      const { res, data, aborted } = await fetchWithTimeout(
         endpoint,
         {
           method: 'POST',
@@ -438,8 +441,6 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         CHAT_REQUEST_TIMEOUT_MS,
       );
       if (aborted || !res || !isMountedRef.current || currentRequestId !== requestIdRef.current) return;
-      const data = await safeParseJson(res);
-      if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
 
       setChatMessages((prev) => [
         ...prev,

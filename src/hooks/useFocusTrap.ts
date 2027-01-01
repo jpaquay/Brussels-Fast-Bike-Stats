@@ -237,15 +237,8 @@ export function useFocusTrap({
       const closeOpenGen = trapOpenGeneration;
       const restoreTarget = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (
-        wasTopmost &&
-        restoreTarget &&
-        restoreTarget.isConnected &&
-        typeof window !== 'undefined' &&
-        typeof window.requestAnimationFrame === 'function'
-      ) {
-        restoreRafRef.current = window.requestAnimationFrame(() => {
-          restoreRafRef.current = null;
+      if (wasTopmost && restoreTarget && restoreTarget.isConnected) {
+        const restoreFocus = () => {
           if (
             typeof document !== 'undefined' &&
             trapOpenGeneration === closeOpenGen &&
@@ -258,7 +251,15 @@ export function useFocusTrap({
           ) {
             safeFocus(restoreTarget);
           }
-        });
+        };
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          restoreRafRef.current = window.requestAnimationFrame(() => {
+            restoreRafRef.current = null;
+            restoreFocus();
+          });
+        } else {
+          restoreFocus();
+        }
       }
     };
   }, [isOpen, containerRef]);

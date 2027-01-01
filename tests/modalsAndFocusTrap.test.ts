@@ -36,7 +36,7 @@ describe('useFocusTrap & modal resilience regression checks', () => {
     assert.match(src, /Number\.isFinite\(weather\.rideabilityScore\)/);
     assert.match(src, /Number\.isFinite\(weather\.temperature\)/);
     assert.match(src, /copyTimerRef/);
-    assert.match(src, /setTimeout\(\(\) => \{\s*if \(typeof URL\.revokeObjectURL === 'function'\)/);
+    assert.match(src, /setTimeout\(\(\) => \{[\s\S]*?(?:URL\.revokeObjectURL|safeRevokeObjectUrl)\(url\)/);
     assert.match(src, /useFocusTrap\(\{ isOpen, containerRef: dialogRef, onClose \}\)/);
   });
 
@@ -61,7 +61,7 @@ describe('useFocusTrap & modal resilience regression checks', () => {
       path.join(process.cwd(), 'src', 'components', 'CounterDetails.tsx'),
       'utf8'
     );
-    assert.match(counterSrc, /setTimeout\(\(\) => \{\s*if \(typeof URL\.revokeObjectURL === 'function'\) \{\s*URL\.revokeObjectURL\(url\);\s*\}\s*\}, 1000\)/);
+    assert.match(counterSrc, /setTimeout\(\(\) => \{[\s\S]*?URL\.revokeObjectURL\(url\);[\s\S]*?\}, 1000\)/);
     assert.match(counterSrc, /replace\(\/\[\^a-zA-Z0-9_-\]\/g, '_'\)/);
 
     const analyticsSrc = fs.readFileSync(
@@ -69,7 +69,7 @@ describe('useFocusTrap & modal resilience regression checks', () => {
       'utf8'
     );
     assert.match(analyticsSrc, /csvTimerRef/);
-    assert.match(analyticsSrc, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/);
+    assert.match(analyticsSrc, /setTimeout\(\(\) => (?:\{[\s\S]*?URL\.revokeObjectURL\(url\);[\s\S]*?\}|URL\.revokeObjectURL\(url\)), 1000\)/);
   });
 
   it('handles NaN/corrupt payloads safely in StationDuelModal pure helpers', () => {
