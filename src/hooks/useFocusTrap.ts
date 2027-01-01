@@ -19,8 +19,14 @@ export function getActiveFocusTrapDepth(): number {
 
 function isElementVisible(el: HTMLElement): boolean {
   if (el.hasAttribute('hidden')) return false;
-  if (typeof el.closest === 'function' && el.closest('[hidden], [inert], [aria-hidden="true"]')) {
-    return false;
+  if (typeof el.closest === 'function') {
+    try {
+      if (el.closest('[hidden], [inert], [aria-hidden="true"]')) {
+        return false;
+      }
+    } catch {
+      // Ignore selector errors in synthetic DOM mocks
+    }
   }
   const style =
     typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
@@ -29,7 +35,9 @@ function isElementVisible(el: HTMLElement): boolean {
   if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
     return false;
   }
-  return el.getClientRects().length > 0;
+  if (typeof el.getClientRects !== 'function') return false;
+  const rects = el.getClientRects();
+  return Boolean(rects && rects.length > 0);
 }
 
 function safeFocus(el: HTMLElement | null | undefined): void {
@@ -54,6 +62,9 @@ function isElementDisabled(el: HTMLElement): boolean {
 }
 
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  if (!container || typeof container.querySelectorAll !== 'function') {
+    return [];
+  }
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) =>
       !isElementDisabled(el) &&
@@ -150,7 +161,7 @@ export function useFocusTrap({
       if (!container) return;
 
       if (event.key === 'Escape') {
-        if (event.isComposing) return;
+        if (event.isComposing || event.keyCode === 229) return;
         if (onCloseRef.current) {
           event.preventDefault();
           event.stopPropagation();
@@ -160,8 +171,15 @@ export function useFocusTrap({
       }
 
       if (event.key !== 'Tab') return;
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (typeof event.getModifierState === 'function') {
+        try {
+          if (event.getModifierState('AltGraph')) return;
+        } catch {
+          // Ignore getModifierState errors in synthetic DOM mocks
+        }
+      }
 
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
@@ -175,7 +193,7 @@ export function useFocusTrap({
 
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = document.activeElement as HTMLElement | null;
+      const active = (typeof document !== 'undefined' ? document.activeElement : null) as HTMLElement | null;
       const activeIdx = active ? focusables.indexOf(active) : -1;
 
       if (event.shiftKey) {
@@ -192,8 +210,12 @@ export function useFocusTrap({
     window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('keydown', handleKeyDown, true);
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', handleKeyDown, true);
+      }
       const stackIdx = activeTrapStack.lastIndexOf(trapToken);
       const wasTopmost = stackIdx !== -1 && stackIdx === activeTrapStack.length - 1;
       if (stackIdx !== -1) {
@@ -203,10 +225,17 @@ export function useFocusTrap({
       const closeOpenGen = trapOpenGeneration;
       const restoreTarget = previousFocusRef.current;
       previousFocusRef.current = null;
-      if (wasTopmost && restoreTarget && restoreTarget.isConnected) {
+      if (
+        wasTopmost &&
+        restoreTarget &&
+        restoreTarget.isConnected &&
+        typeof window !== 'undefined' &&
+        typeof window.requestAnimationFrame === 'function'
+      ) {
         restoreRafRef.current = window.requestAnimationFrame(() => {
           restoreRafRef.current = null;
           if (
+            typeof document !== 'undefined' &&
             trapOpenGeneration === closeOpenGen &&
             activeTrapStack[activeTrapStack.length - 1] === expectedTopToken &&
             restoreTarget.isConnected &&

@@ -54,7 +54,7 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
               !parsed.password &&
               !parsed.hash
             ) {
-              cachedVoiceWsBaseUrl = trimmed;
+              cachedVoiceWsBaseUrl = parsed.href;
             }
           } catch {
             // Ignore malformed wsUrl; fall back to same-origin /live for this attempt.
@@ -69,7 +69,7 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
   const protocol = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = typeof window !== 'undefined' && window.location?.host ? window.location.host : 'localhost';
   const baseUrl = cachedVoiceWsBaseUrl || `${protocol}//${host}/live`;
-  if (!lang) {
+  if (typeof lang !== 'string' || !lang) {
     return baseUrl;
   }
   const sep = baseUrl.includes('?') ? '&' : '?';
@@ -80,7 +80,7 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
  * Convert Float32 mono audio samples [-1, 1] to 16-bit signed little-endian PCM.
  */
 export function float32ToPcm16(pcmData: Float32Array): Int16Array {
-  if (!pcmData || typeof pcmData.length !== 'number' || pcmData.length === 0) {
+  if (!pcmData || typeof pcmData.length !== 'number' || !Number.isSafeInteger(pcmData.length) || pcmData.length <= 0) {
     return new Int16Array(0);
   }
   const out = new Int16Array(pcmData.length);
@@ -113,7 +113,7 @@ export function pcm16BufferToBase64(buffer: ArrayBuffer): string {
  * Convert Float32 mono audio samples [-1, 1] directly to base64 PCM16 little-endian.
  */
 export function pcmToBase64(pcmData: Float32Array): string {
-  if (!pcmData || typeof pcmData.length !== 'number' || pcmData.length === 0) {
+  if (!pcmData || typeof pcmData.length !== 'number' || !Number.isSafeInteger(pcmData.length) || pcmData.length <= 0) {
     return '';
   }
   const buffer = new ArrayBuffer(pcmData.length * 2);
@@ -408,8 +408,11 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         return;
       }
 
-      const startAt = computeNextPlayTime(audioCtx.currentTime, nextPlayTimeRef.current);
-      nextPlayTimeRef.current = startAt + buffer.duration;
+      const prevNextPlayTime = nextPlayTimeRef.current;
+      const startAt = computeNextPlayTime(audioCtx.currentTime, prevNextPlayTime);
+      const safeDuration =
+        Number.isFinite(buffer.duration) && buffer.duration > 0 ? buffer.duration : 0;
+      nextPlayTimeRef.current = startAt + safeDuration;
 
       activeSourcesRef.current.push(source);
       if (isMountedRef.current) {
@@ -452,6 +455,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           if (isMountedRef.current) {
             setIsSpeaking(false);
           }
+        } else {
+          nextPlayTimeRef.current = prevNextPlayTime;
         }
       }
     },
@@ -738,7 +743,18 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const appendTranscriptHistory = useCallback((role: 'user' | 'assistant', text: string, finished: boolean) => {
     if (!isMountedRef.current || typeof text !== 'string') return;
     const clean = text.trim();
-    if (!clean) return;
+    if (!clean) {
+      if (finished) {
+        setTranscriptHistory((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.role === role && !last.finished) {
+            return [...prev.slice(0, -1), { ...last, finished: true }];
+          }
+          return prev;
+        });
+      }
+      return;
+    }
     setTranscriptHistory((prev) => {
       const last = prev[prev.length - 1];
       if (last && last.role === role && !last.finished) {
@@ -764,6 +780,11 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     if (!isMountedRef.current) return;
     if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
       return;
+    }
+
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
     }
 
     const attemptGen = ++connectGenRef.current;
@@ -835,6 +856,13 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           if (msg.interrupted) {
             stopAllPlayback();
             outputTurnFinishedRef.current = true;
+            setTranscriptHistory((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.role === 'assistant' && !last.finished) {
+                return [...prev.slice(0, -1), { ...last, finished: true }];
+              }
+              return prev;
+            });
           }
 
           if (typeof msg.audio === 'string' && msg.audio.length > 0) {
