@@ -36,19 +36,69 @@ export interface I18nContextValue {
 }
 
 const BIDI_OR_WS_CLASS = '\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\s';
-const ZERO_DIGIT_CLASS =
+const BASE_ZERO_DIGIT_CLASS =
   '0\\u0660\\u06f0\\u0966\\u09e6\\u0a66\\u0ae6\\u0b66\\u0be6\\u0c66\\u0ce6\\u0d66\\u0e50\\u0ed0\\u0f20\\u1040\\u17e0\\u3007\\uff10';
-const NON_ZERO_DIGIT_CLASS =
+const BASE_NON_ZERO_DIGIT_CLASS =
   '1-9\\u0661-\\u0669\\u06f1-\\u06f9\\u0967-\\u096f\\u09e7-\\u09ef\\u0a67-\\u0a6f\\u0ae7-\\u0aef\\u0b67-\\u0b6f\\u0be7-\\u0bef\\u0c67-\\u0c6f\\u0ce7-\\u0cef\\u0d67-\\u0d6f\\u0e51-\\u0e59\\u0ed1-\\u0ed9\\u0f21-\\u0f29\\u1041-\\u1049\\u17e1-\\u17e9\\u4e00\\u4e8c\\u4e09\\u56db\\u4e94\\u516d\\u4e03\\u516b\\u4e5d\\uff11-\\uff19';
-const ANY_DIGIT_RE = new RegExp(`[${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]`);
-const NON_ZERO_DIGIT_RE = new RegExp(`[${NON_ZERO_DIGIT_CLASS}]`);
+
+function buildNumberingDigitClasses(): { zeroClass: string; nonZeroClass: string } {
+  const baseZeroRe = new RegExp(`[${BASE_ZERO_DIGIT_CLASS}]`, 'u');
+  const baseNonZeroRe = new RegExp(`[${BASE_NON_ZERO_DIGIT_CLASS}]`, 'u');
+  const extraZeros = new Set<string>();
+  const extraNonZeros = new Set<string>();
+  const intlWithSupported = Intl as typeof Intl & {
+    supportedValuesOf?: (key: string) => string[];
+  };
+  if (typeof intlWithSupported.supportedValuesOf === 'function') {
+    try {
+      const systems = intlWithSupported.supportedValuesOf('numberingSystem');
+      for (const ns of systems) {
+        try {
+          const nf = new Intl.NumberFormat('en-GB', {
+            numberingSystem: ns,
+            useGrouping: false,
+          } as Intl.NumberFormatOptions);
+          for (const ch of nf.format(0)) {
+            const cp = ch.codePointAt(0);
+            if (cp !== undefined && !baseZeroRe.test(ch) && !baseNonZeroRe.test(ch)) {
+              extraZeros.add(`\\u{${cp.toString(16)}}`);
+            }
+          }
+          for (let d = 1; d <= 9; d += 1) {
+            for (const ch of nf.format(d)) {
+              const cp = ch.codePointAt(0);
+              if (cp !== undefined && !baseZeroRe.test(ch) && !baseNonZeroRe.test(ch)) {
+                extraNonZeros.add(`\\u{${cp.toString(16)}}`);
+              }
+            }
+          }
+        } catch {
+          // Skip unsupported individual numbering system
+        }
+      }
+    } catch {
+      // Fallback to base BMP numbering-system ranges
+    }
+  }
+  return {
+    zeroClass: `${BASE_ZERO_DIGIT_CLASS}${Array.from(extraZeros).join('')}`,
+    nonZeroClass: `${BASE_NON_ZERO_DIGIT_CLASS}${Array.from(extraNonZeros).join('')}`,
+  };
+}
+
+const { zeroClass: ZERO_DIGIT_CLASS, nonZeroClass: NON_ZERO_DIGIT_CLASS } =
+  buildNumberingDigitClasses();
+const ANY_DIGIT_RE = new RegExp(`[${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]`, 'u');
+const NON_ZERO_DIGIT_RE = new RegExp(`[${NON_ZERO_DIGIT_CLASS}]`, 'u');
 const LEADING_MINUS_ZERO_RE = new RegExp(
   `^([^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*)[-\\u2212](?=[^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*[${ZERO_DIGIT_CLASS}])`,
+  'u',
 );
-const TRAILING_MINUS_ZERO_RE = new RegExp(`[-\\u2212]([${BIDI_OR_WS_CLASS}]*)$`);
+const TRAILING_MINUS_ZERO_RE = new RegExp(`[-\\u2212]([${BIDI_OR_WS_CLASS}]*)$`, 'u');
 const ACCOUNTING_NON_DIGIT_CLASS = `[^()${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]`;
 const ACCOUNTING_ZERO_RE = new RegExp(
   `^(${ACCOUNTING_NON_DIGIT_CLASS}*)\\(([^()]*[${ZERO_DIGIT_CLASS}][^()]*)\\)(${ACCOUNTING_NON_DIGIT_CLASS}*)$`,
+  'u',
 );
 
 function stripFormattedNegativeZero(formatted: string): string {
@@ -167,7 +217,7 @@ function readUrlLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
     const search = typeof window.location?.search === 'string' ? window.location.search : '';
-    const params = new URLSearchParams(search);
+    const params = new URLSearchParams(search.replace(/^\?+/, ''));
     const searchValues = params.getAll('lang');
     const fromSearch = parseFirstExplicitLang(searchValues);
     if (fromSearch) return fromSearch;
@@ -327,8 +377,8 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
         }
-        const safePath = url.pathname.startsWith('//')
-          ? `/${url.pathname.replace(/^\/+/, '')}`
+        const safePath = url.pathname.startsWith('//') || url.pathname.startsWith('/\\')
+          ? `/${url.pathname.replace(/^[\\/]+/, '')}`
           : url.pathname || '/';
         window.history.replaceState({}, '', `${safePath}${url.search}${nextHash}`);
       } catch {
