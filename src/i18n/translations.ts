@@ -1587,6 +1587,7 @@ function isValidBcp47Tail(subtags: string[]): boolean {
   let inExtension = false;
   let inPrivateUse = false;
   let extHasValue = false;
+  const seenExtensions = new Set<string>();
   for (let i = 1; i < subtags.length; i += 1) {
     const tag = subtags[i];
     if (!BCP47_SUBTAG_RE.test(tag)) return false;
@@ -1596,6 +1597,10 @@ function isValidBcp47Tail(subtags: string[]): boolean {
     }
     if (tag.length === 1) {
       if (inExtension && !extHasValue) return false;
+      if (tag !== 'x') {
+        if (seenExtensions.has(tag)) return false;
+        seenExtensions.add(tag);
+      }
       inExtension = true;
       inPrivateUse = tag === 'x';
       extHasValue = false;

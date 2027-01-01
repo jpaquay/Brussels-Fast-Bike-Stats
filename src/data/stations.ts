@@ -472,9 +472,14 @@ export function isValidCounterId(id: string): boolean {
   return getStationById(id) !== undefined;
 }
 
+function hasOwn(obj: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function readValidCoordinate(coords: unknown): StationCoordinates | null {
   if (!coords || typeof coords !== 'object' || Array.isArray(coords)) return null;
   try {
+    if (!hasOwn(coords, 'lat') || !hasOwn(coords, 'lng')) return null;
     const { lat, lng } = coords as { lat?: unknown; lng?: unknown };
     if (typeof lat !== 'number' || typeof lng !== 'number') return null;
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
@@ -517,7 +522,7 @@ export function calculateDistanceKm(
   const a = readValidCoordinate(from);
   const b = readValidCoordinate(to);
   if (!a || !b) return null;
-  if (a.lat === b.lat && a.lng === b.lng) return 0;
+  if (a.lat === b.lat && (a.lng === b.lng || Math.abs(b.lng - a.lng) === 360)) return 0;
   if (Math.abs(a.lat) === 90 && a.lat === b.lat) return 0;
 
   const toRad = (deg: number) => (deg * Math.PI) / 180;
@@ -550,7 +555,7 @@ export function findNearestStations(
   limit = 5
 ): NearestStationResult[] {
   const safeOrigin = readValidCoordinate(origin);
-  if (!safeOrigin || !Array.isArray(stations) || stations.length === 0) {
+  if (!safeOrigin || !Array.isArray(stations)) {
     return [];
   }
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) {
@@ -559,17 +564,28 @@ export function findNearestStations(
   const safeLimit = Math.floor(limit);
   if (safeLimit <= 0) return [];
 
+  let len: number;
+  try {
+    len = stations.length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return [];
+
   const results: Array<{
     id: string;
     station: StationMetadata;
     rawDistanceKm: number;
     distanceKm: number;
   }> = [];
-  for (const station of stations) {
-    if (!station || typeof station !== 'object') continue;
+  for (let i = 0; i < len; i += 1) {
+    let station: StationMetadata | undefined;
     let stationId: unknown;
     let rawCoords: unknown;
     try {
+      station = stations[i];
+      if (!station || typeof station !== 'object') continue;
+      if (!hasOwn(station, 'id') || !hasOwn(station, 'coordinates')) continue;
       stationId = station.id;
       if (typeof stationId !== 'string') continue;
       rawCoords = station.coordinates;
@@ -606,7 +622,7 @@ export function findNearestStations(
 export function getStationBounds(
   stations: readonly StationMetadata[] = STATIONS
 ): GeoBounds | null {
-  if (!Array.isArray(stations) || stations.length === 0) return null;
+  if (!Array.isArray(stations)) return null;
 
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -614,10 +630,21 @@ export function getStationBounds(
   let maxLng = -Infinity;
   let found = false;
 
-  for (const station of stations) {
-    if (!station || typeof station !== 'object') continue;
+  let len: number;
+  try {
+    len = stations.length;
+  } catch {
+    return null;
+  }
+  if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) return null;
+
+  for (let i = 0; i < len; i += 1) {
+    let station: StationMetadata | undefined;
     let rawCoords: unknown;
     try {
+      station = stations[i];
+      if (!station || typeof station !== 'object') continue;
+      if (!hasOwn(station, 'coordinates')) continue;
       rawCoords = station.coordinates;
     } catch {
       continue;
