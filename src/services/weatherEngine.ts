@@ -170,6 +170,22 @@ function normalizeWeatherCode(value: unknown, fallback: number): number {
 const ISO_DATE_TIME_RE =
   /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
+function isValidIsoDateTime(value: string): boolean {
+  if (!ISO_DATE_TIME_RE.test(value)) return false;
+  const year = parseInt(value.slice(0, 4), 10);
+  const month = parseInt(value.slice(5, 7), 10) - 1;
+  const day = parseInt(value.slice(8, 10), 10);
+  const parsedDate = new Date(Date.UTC(year, month, day));
+  if (
+    parsedDate.getUTCFullYear() !== year ||
+    parsedDate.getUTCMonth() !== month ||
+    parsedDate.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
 function safeGetProp(obj: unknown, key: string): unknown {
   if (!obj || typeof obj !== "object") return undefined;
   try {
@@ -543,11 +559,13 @@ export function computeCyclistGearTips(
     ? hourly.slice(0, 6).filter((h): h is HourlyForecastPoint => Boolean(h) && typeof h === "object")
     : [];
   const maxNext6hPrecipProb = next6h.reduce(
-    (max, h) => Math.max(max, clamp(toFiniteNumber(h.precipitationProbability, 0), 0, 100)),
+    (max, h) =>
+      Math.max(max, clamp(toFiniteNumber(safeGetProp(h, "precipitationProbability"), 0), 0, 100)),
     0
   );
   const maxNext6hGusts = next6h.reduce(
-    (max, h) => Math.max(max, clamp(toFiniteNumber(h.windGusts, 0), 0, WIND_MAX_KMH)),
+    (max, h) =>
+      Math.max(max, clamp(toFiniteNumber(safeGetProp(h, "windGusts"), 0), 0, WIND_MAX_KMH)),
     curWindGusts
   );
 
@@ -699,7 +717,14 @@ export function parseOpenMeteoResponse(
       ? (rawHourlyObj as Record<string, unknown>)
       : {};
   const rawHourlyTime = safeGetProp(hourlyRaw, "time");
-  const rawTimes: unknown[] = Array.isArray(rawHourlyTime) ? rawHourlyTime.slice(0, 24) : [];
+  let rawTimes: unknown[] = [];
+  if (Array.isArray(rawHourlyTime)) {
+    try {
+      rawTimes = rawHourlyTime.slice(0, 24);
+    } catch {
+      rawTimes = [];
+    }
+  }
   const rawHourlyTemps = safeGetProp(hourlyRaw, "temperature_2m");
   const rawHourlyPrecipProb = safeGetProp(hourlyRaw, "precipitation_probability");
   const rawHourlyPrecip = safeGetProp(hourlyRaw, "precipitation");
@@ -776,7 +801,7 @@ export function parseOpenMeteoResponse(
   const rawCurTime = safeGetProp(cur, "time");
   const trimmedTime = typeof rawCurTime === "string" ? rawCurTime.trim() : "";
   const updatedAt =
-    trimmedTime && ISO_DATE_TIME_RE.test(trimmedTime) && Number.isFinite(Date.parse(trimmedTime))
+    trimmedTime && isValidIsoDateTime(trimmedTime)
       ? trimmedTime
       : new Date().toISOString();
   const bestRideWindow = computeBestRideWindow(hourly, updatedAt);

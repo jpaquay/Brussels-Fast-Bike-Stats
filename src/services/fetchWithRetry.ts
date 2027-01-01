@@ -79,6 +79,15 @@ function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null
     if (/^[+-]/.test(trimmed) || /^[0-9.\s]+$/.test(trimmed)) {
       return null;
     }
+    // Accept only standard HTTP-date (IMF-fixdate, RFC-850, asctime) or ISO-8601 date strings
+    // so V8 Date.parse quirks (e.g. "1/2", "1,2", "1-2", "foo 2027") never stall retries.
+    if (
+      !/^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+\d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}\s+\d{2}:\d{2}:\d{2}\s+GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))$/i.test(
+        trimmed,
+      )
+    ) {
+      return null;
+    }
     const targetMs = Date.parse(trimmed);
     if (Number.isFinite(targetMs)) {
       return Math.min(maxDelayMs, Math.max(0, Math.round(targetMs - Date.now())));
@@ -209,7 +218,12 @@ export async function fetchWithRetry(
   const baseInit: RequestInit = {};
   for (const key of Object.keys(safeInit)) {
     if (key === 'signal') continue;
-    (baseInit as Record<string, unknown>)[key] = (safeInit as Record<string, unknown>)[key];
+    Object.defineProperty(baseInit, key, {
+      value: (safeInit as Record<string, unknown>)[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -317,7 +331,7 @@ export async function fetchWithRetry(
       if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
       }
-      if (hasListenerError && err === listenerError) {
+      if (hasListenerError && Object.is(err, listenerError)) {
         throw err instanceof Error ? err : new Error(safeErrorMessage(err));
       }
 
