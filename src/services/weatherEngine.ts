@@ -94,6 +94,11 @@ const WIND_MAX_KMH = 250;
 const PRECIP_MAX_MM = 250;
 const WMO_CODE_MIN = 0;
 const WMO_CODE_MAX = 99;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+function isValidDateMs(ms: number): boolean {
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS;
+}
 
 export const OPEN_METEO_BRUSSELS_URL =
   `https://api.open-meteo.com/v1/forecast?latitude=${BRUSSELS_LAT}&longitude=${BRUSSELS_LNG}` +
@@ -139,7 +144,7 @@ function normalizeWeatherCode(value: unknown, fallback: number): number {
   if (!Number.isFinite(n) || n < WMO_CODE_MIN || n > WMO_CODE_MAX) {
     return fallback;
   }
-  return n;
+  return n === 0 ? 0 : n;
 }
 
 function arrayAt(value: unknown, index: number): unknown {
@@ -248,7 +253,7 @@ const BRUSSELS_PARTS_FORMATTER = new Intl.DateTimeFormat("en-GB", {
 });
 
 function formatBrusselsIsoParts(ms: number): { iso: string; label: string; hourKey: string } | null {
-  if (!Number.isFinite(ms)) return null;
+  if (!isValidDateMs(ms)) return null;
   const parts = BRUSSELS_PARTS_FORMATTER.formatToParts(new Date(ms));
   const map: Record<string, string> = {};
   for (const part of parts) {
@@ -301,8 +306,9 @@ function addHoursToIsoLabel(isoTime: string, hoursToAdd: number): { iso: string;
   if (match) {
     const [, datePart, hhStr, mmStr] = match;
     const baseMs = Date.parse(`${datePart}T${hhStr}:${mmStr}:00Z`);
-    if (Number.isFinite(baseMs)) {
-      const next = new Date(baseMs + safeHours * 3_600_000);
+    const nextMs = baseMs + safeHours * 3_600_000;
+    if (isValidDateMs(nextMs)) {
+      const next = new Date(nextMs);
       const y = next.getUTCFullYear();
       const m = String(next.getUTCMonth() + 1).padStart(2, "0");
       const d = String(next.getUTCDate()).padStart(2, "0");
@@ -706,7 +712,10 @@ export function parseOpenMeteoResponse(
     isDay
   );
   const trimmedTime = typeof cur.time === "string" ? cur.time.trim() : "";
-  const updatedAt = trimmedTime ? trimmedTime : new Date().toISOString();
+  const updatedAt =
+    trimmedTime && Number.isFinite(Date.parse(trimmedTime))
+      ? trimmedTime
+      : new Date().toISOString();
   const bestRideWindow = computeBestRideWindow(hourly, updatedAt);
   const gearTips = computeCyclistGearTips(
     {
@@ -752,7 +761,7 @@ export function parseOpenMeteoResponse(
  * Deterministic offline fallback report when Open-Meteo is unreachable and cache is cold.
  */
 export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): BrusselsWeatherReport {
-  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const safeNowMs = isValidDateMs(nowMs) ? nowMs : Date.now();
   const baseDate = new Date(safeNowMs);
   baseDate.setUTCMinutes(0, 0, 0);
 
@@ -865,13 +874,18 @@ async function fetchAndCacheWeather(
     throw new Error(`Open-Meteo HTTP ${res.status}`);
   }
   const raw = await res.json();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    Array.isArray(raw) ||
+    (raw as { error?: unknown }).error === true
+  ) {
     throw new Error("Invalid Open-Meteo payload");
   }
   const report = parseOpenMeteoResponse(raw, "live", false);
   const rawCachedAt = nowFn();
   cachedReport = report;
-  cachedAt = Number.isFinite(rawCachedAt) ? rawCachedAt : Date.now();
+  cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
   return report;
 }
 
@@ -884,7 +898,7 @@ export async function getBrusselsWeather(
   const fetchFn = options.fetchFn ?? fetch;
   const nowFn = options.nowFn ?? Date.now;
   const rawNow = nowFn();
-  const now = Number.isFinite(rawNow) ? rawNow : Date.now();
+  const now = isValidDateMs(rawNow) ? rawNow : Date.now();
 
   if (cachedReport && !options.forceRefresh) {
     const ageMs = now - cachedAt;
@@ -937,7 +951,7 @@ export function getWeatherCacheStatus(nowMs: number = Date.now()): WeatherCacheS
       source: "cold",
     };
   }
-  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const safeNowMs = isValidDateMs(nowMs) ? nowMs : Date.now();
   const ageMs = Math.max(0, safeNowMs - cachedAt);
   return {
     warm: true,

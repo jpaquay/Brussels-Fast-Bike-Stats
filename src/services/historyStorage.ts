@@ -132,7 +132,8 @@ function writeFileAtomic(
   } catch (err) {
     if (isQuotaError(err)) {
       // On disk quota pressure, evict down to half capacity and retry once.
-      const reducedCap = Math.max(1, Math.floor(maxFiles / 2));
+      const safeMax = Number.isFinite(maxFiles) && maxFiles > 0 ? maxFiles : MAX_LOCAL_CACHE_FILES;
+      const reducedCap = Math.max(1, Math.floor(safeMax / 2));
       pruneCacheDirIfNeeded(dirPath, reducedCap);
       try {
         return doWrite();
@@ -323,6 +324,16 @@ function normalizeRoundedCount(val: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+function resolveValidTimestamp(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
 function isPlainRecord(val: unknown): val is Record<string, any> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
@@ -413,9 +424,7 @@ export async function getHistoricalCounts(
       if (isPlainRecord(json) && isPlainRecord(json.data)) {
         const sanitized = sanitizeHistoryRecords(json.data, featureID);
         if (Object.keys(sanitized).length > 0) {
-          const fetchedAt = typeof json.fetchedAt === 'string'
-            ? json.fetchedAt
-            : fs.statSync(localPath).mtime.toISOString();
+          const fetchedAt = resolveValidTimestamp(json.fetchedAt, fs.statSync(localPath).mtime.toISOString());
           return withHistoryFreshness(sanitized, 'disk', fetchedAt, featureID, startDate, endDate);
         }
       }
@@ -438,7 +447,7 @@ export async function getHistoricalCounts(
         if (isPlainRecord(json) && isPlainRecord(json.data)) {
           const sanitized = sanitizeHistoryRecords(json.data, featureID);
           if (Object.keys(sanitized).length > 0) {
-            const fetchedAt = typeof json.fetchedAt === 'string' ? json.fetchedAt : new Date().toISOString();
+            const fetchedAt = resolveValidTimestamp(json.fetchedAt, new Date().toISOString());
             const enriched = withHistoryFreshness(sanitized, 'gcs', fetchedAt, featureID, startDate, endDate);
             try {
               writeFileAtomic(localPath, JSON.stringify(enriched), CACHE_DIR, MAX_LOCAL_CACHE_FILES);
@@ -682,7 +691,10 @@ export function computeReconciledStats(
             snap.totalDayCnt > 0 &&
             snap.totalDayCnt <= MAX_SNAPSHOT_DAY_COUNT
           ) {
-            snapshotDays.push({ date: snap.date, count: Math.round(snap.totalDayCnt) });
+            const roundedCount = Math.round(snap.totalDayCnt);
+            if (roundedCount > 0) {
+              snapshotDays.push({ date: snap.date, count: roundedCount });
+            }
           }
         } catch {
           // ignore malformed snapshot
@@ -881,7 +893,13 @@ export async function getAggregatedStats(
         parsed.dottedScatterData.every(isPlainRecord) &&
         Array.isArray(parsed.perYearTotals) &&
         parsed.perYearTotals.length > 0 &&
-        parsed.perYearTotals.every((e) => isPlainRecord(e) && Number.isFinite(e.total)) &&
+        parsed.perYearTotals.every(
+          (e) =>
+            isPlainRecord(e) &&
+            typeof e.year === 'string' &&
+            Number.isFinite(e.total) &&
+            e.total >= 0
+        ) &&
         Array.isArray(parsed.topRecordDays) &&
         parsed.topRecordDays.every(
           (e) =>
@@ -894,17 +912,30 @@ export async function getAggregatedStats(
         ) &&
         Array.isArray(parsed.dayOfWeekAverage) &&
         parsed.dayOfWeekAverage.length === 7 &&
-        parsed.dayOfWeekAverage.every((e) => isPlainRecord(e) && Number.isFinite(e.count)) &&
+        parsed.dayOfWeekAverage.every(
+          (e) =>
+            isPlainRecord(e) &&
+            Number.isFinite(e.count) &&
+            e.count >= 0 &&
+            e.count <= MAX_SNAPSHOT_DAY_COUNT
+        ) &&
         Number.isFinite(parsed.ytdTotal) &&
+        parsed.ytdTotal >= 0 &&
         Number.isFinite(parsed.projectedFullYear) &&
+        parsed.projectedFullYear >= 0 &&
         Number.isFinite(parsed.currentMonthMtd) &&
+        parsed.currentMonthMtd >= 0 &&
         Number.isFinite(parsed.completedMonthsSum) &&
+        parsed.completedMonthsSum >= 0 &&
         Number.isFinite(parsed.weekdayAvg) &&
-        Number.isFinite(parsed.weekendAvg)
+        parsed.weekdayAvg >= 0 &&
+        Number.isFinite(parsed.weekendAvg) &&
+        parsed.weekendAvg >= 0
       ) {
-        const fetchedAt = typeof parsed.fetchedAt === 'string'
-          ? parsed.fetchedAt
-          : (typeof parsed.lastRefreshedAt === 'string' ? parsed.lastRefreshedAt : fs.statSync(localAggPath).mtime.toISOString());
+        const fetchedAt = resolveValidTimestamp(
+          parsed.fetchedAt,
+          resolveValidTimestamp(parsed.lastRefreshedAt, fs.statSync(localAggPath).mtime.toISOString())
+        );
         const diskStats: AggregatedStatsResponse = {
           ...(parsed as AggregatedStatsResponse),
           source: 'disk',
