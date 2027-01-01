@@ -1028,28 +1028,43 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       pendingRevokeRef.current = null;
     }
     const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const safeDate = sanitizeCsvFilenamePart(
-      aggStats.asOfDate,
-      new Date().toISOString().slice(0, 10)
-    );
-    link.href = url;
-    link.download = `brussels-cycling-2019-2026-series-${safeDate}.csv`;
-    document.body.appendChild(link);
+    let didScheduleRevoke = false;
     try {
-      link.click();
-    } finally {
+      const link = document.createElement('a');
+      const safeDate = sanitizeCsvFilenamePart(
+        aggStats.asOfDate,
+        new Date().toISOString().slice(0, 10)
+      );
+      link.href = url;
+      link.download = `brussels-cycling-2019-2026-series-${safeDate}.csv`;
+      document.body.appendChild(link);
       try {
-        if (link.parentNode) {
-          link.parentNode.removeChild(link);
-        } else {
-          document.body.removeChild(link);
+        link.click();
+      } finally {
+        try {
+          if (link.parentNode) {
+            link.parentNode.removeChild(link);
+          } else {
+            document.body.removeChild(link);
+          }
+        } catch {
+          // Already detached
         }
-      } catch {
-        // Already detached
+        didScheduleRevoke = true;
+        const timerId = setTimeout(() => URL.revokeObjectURL(url), 1000);
+        pendingRevokeRef.current = { timerId, url };
       }
-      const timerId = setTimeout(() => URL.revokeObjectURL(url), 1000);
-      pendingRevokeRef.current = { timerId, url };
+    } catch {
+      if (!didScheduleRevoke) {
+        try {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+          }
+        } catch {
+          // Ignore revoke failures on detached blobs
+        }
+      }
+      return;
     }
     setCsvExported(true);
     if (csvTimerRef.current) clearTimeout(csvTimerRef.current);

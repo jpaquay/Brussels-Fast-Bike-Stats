@@ -24,14 +24,32 @@ export interface UseLiveVoiceOptions {
 
 let cachedVoiceWsBaseUrl: string | undefined;
 
-export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
-  if (cachedVoiceWsBaseUrl === undefined && typeof fetch === 'function') {
+export async function resolveLiveVoiceWsUrl(
+  lang?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (cachedVoiceWsBaseUrl === undefined && typeof fetch === 'function' && !signal?.aborted) {
+    let fetchSignal: AbortSignal | undefined;
+    let cleanupSignal: (() => void) | undefined;
+    const hasTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+    if (signal && typeof AbortController !== 'undefined') {
+      const controller = new AbortController();
+      const onOuterAbort = () => controller.abort();
+      signal.addEventListener('abort', onOuterAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), 1500);
+      fetchSignal = controller.signal;
+      cleanupSignal = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onOuterAbort);
+      };
+    } else if (hasTimeout) {
+      fetchSignal = AbortSignal.timeout(1500);
+    } else if (signal) {
+      fetchSignal = signal;
+    }
     try {
       const res = await fetch('/api/voice-config', {
-        signal:
-          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(1500)
-            : undefined,
+        signal: fetchSignal,
       });
       if (res.ok) {
         const data = await res.json();
@@ -63,6 +81,8 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
       }
     } catch {
       // Do not cache transient failures; fall back to same-origin /live for this attempt.
+    } finally {
+      cleanupSignal?.();
     }
   }
 
@@ -326,6 +346,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const isStartingRecordingRef = useRef<boolean>(false);
   const recordingGenRef = useRef<number>(0);
   const connectGenRef = useRef<number>(0);
+  const voiceConfigAbortRef = useRef<AbortController | null>(null);
 
   const ensureOutputAudioContext = useCallback((): AudioContext | null => {
     if (typeof window === 'undefined' || !isMountedRef.current) return null;
@@ -802,7 +823,17 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         return;
       }
 
-      const wsUrl = await resolveLiveVoiceWsUrl(lang);
+      voiceConfigAbortRef.current?.abort();
+      const configAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      voiceConfigAbortRef.current = configAbort;
+      let wsUrl: string;
+      try {
+        wsUrl = await resolveLiveVoiceWsUrl(lang, configAbort?.signal);
+      } finally {
+        if (voiceConfigAbortRef.current === configAbort) {
+          voiceConfigAbortRef.current = null;
+        }
+      }
       if (
         !isMountedRef.current ||
         manualDisconnectRef.current ||
@@ -968,6 +999,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const disconnect = useCallback(() => {
     connectGenRef.current += 1;
     recordingGenRef.current += 1;
+    voiceConfigAbortRef.current?.abort();
+    voiceConfigAbortRef.current = null;
     manualDisconnectRef.current = true;
     resumeRecordingAfterReconnectRef.current = false;
     inputTurnFinishedRef.current = true;

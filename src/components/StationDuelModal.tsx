@@ -208,9 +208,22 @@ export function buildCompareShareUrl(
       ? window.location.href
       : 'https://fb.netdev.be/hotspots';
 
+  const rawHref = currentHref ?? fallbackOrigin;
+  const trimmedHref = typeof rawHref === 'string' ? rawHref.trim() : '';
+  if (
+    !trimmedHref ||
+    /[\u0000-\u001f\u007f-\u009f]/.test(trimmedHref) ||
+    !/^https?:\/\//i.test(trimmedHref)
+  ) {
+    return `?compare=${encodeURIComponent(`${safeA},${safeB}`)}`;
+  }
   try {
-    const url = new URL(currentHref ?? fallbackOrigin);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    const url = new URL(trimmedHref);
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.username ||
+      url.password
+    ) {
       return `?compare=${encodeURIComponent(`${safeA},${safeB}`)}`;
     }
     url.searchParams.set('compare', `${safeA},${safeB}`);

@@ -71,11 +71,15 @@ export function toSafeDocsHref(rawHref: unknown): string {
     return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
   }
   if (trimmed.includes('\\')) return '#';
+  if (!/^(https?:\/\/|mailto:)/i.test(trimmed)) return '#';
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:'
-      ? trimmed
-      : '#';
+    if (parsed.protocol === 'mailto:') {
+      return parsed.pathname.trim().length > 0 ? trimmed : '#';
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '#';
+    if (parsed.username || parsed.password) return '#';
+    return trimmed;
   } catch {
     return '#';
   }
@@ -192,6 +196,39 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     let observer: MutationObserver | null = null;
     const cleanupListeners: Array<() => void> = [];
 
+    const LOAD_STATE_ATTR = 'data-swagger-load-state';
+
+    function getScriptLoadState(el: HTMLElement): string | null {
+      return typeof el.getAttribute === 'function' ? el.getAttribute(LOAD_STATE_ATTR) : null;
+    }
+
+    function setScriptLoadState(el: HTMLElement, state: 'loading' | 'loaded' | 'error'): void {
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute(LOAD_STATE_ATTR, state);
+      }
+    }
+
+    function attachScriptLifecycleGuards(el: HTMLScriptElement): void {
+      setScriptLoadState(el, 'loading');
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener(
+          'load',
+          () => {
+            setScriptLoadState(el, 'loaded');
+          },
+          { once: true },
+        );
+        el.addEventListener(
+          'error',
+          () => {
+            setScriptLoadState(el, 'error');
+            el.remove?.();
+          },
+          { once: true },
+        );
+      }
+    }
+
     function trackElementListener(
       el: HTMLElement,
       event: 'load' | 'error',
@@ -256,13 +293,22 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         return;
       }
       const presetId = 'swagger-ui-standalone-preset-js';
-      const existingPreset = document.getElementById(presetId) as HTMLScriptElement | null;
+      let existingPreset = document.getElementById(presetId) as HTMLScriptElement | null;
+      if (existingPreset && getScriptLoadState(existingPreset) === 'error') {
+        existingPreset.remove?.();
+        existingPreset = null;
+      }
       if (!existingPreset) {
         const presetScript = document.createElement('script');
         presetScript.id = presetId;
         presetScript.src = '/vendor/swagger-ui/swagger-ui-standalone-preset.js';
-        presetScript.onload = () => initSwagger(true);
+        attachScriptLifecycleGuards(presetScript);
+        presetScript.onload = () => {
+          setScriptLoadState(presetScript, 'loaded');
+          initSwagger(true);
+        };
         presetScript.onerror = () => {
+          setScriptLoadState(presetScript, 'error');
           presetScript.remove?.();
           markError();
         };
@@ -271,9 +317,12 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
           presetScript.onerror = null;
         });
         document.head.appendChild(presetScript);
+      } else if (getScriptLoadState(existingPreset) === 'loaded') {
+        initSwagger(true);
       } else {
         trackElementListener(existingPreset, 'load', () => initSwagger(true));
         trackElementListener(existingPreset, 'error', () => {
+          setScriptLoadState(existingPreset, 'error');
           existingPreset.remove?.();
           markError();
         });
@@ -309,13 +358,22 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     }
 
     const scriptId = 'swagger-ui-bundle-js';
-    const existingBundle = document.getElementById(scriptId) as HTMLScriptElement | null;
+    let existingBundle = document.getElementById(scriptId) as HTMLScriptElement | null;
+    if (existingBundle && getScriptLoadState(existingBundle) === 'error') {
+      existingBundle.remove?.();
+      existingBundle = null;
+    }
     if (!existingBundle) {
       const script = document.createElement('script');
       script.id = scriptId;
       script.src = '/vendor/swagger-ui/swagger-ui-bundle.js';
-      script.onload = () => ensurePresetThenInit();
+      attachScriptLifecycleGuards(script);
+      script.onload = () => {
+        setScriptLoadState(script, 'loaded');
+        ensurePresetThenInit();
+      };
       script.onerror = () => {
+        setScriptLoadState(script, 'error');
         script.remove?.();
         markError();
       };
@@ -333,9 +391,12 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         initSwagger(true);
       } else if (win.SwaggerUIBundle) {
         ensurePresetThenInit();
+      } else if (getScriptLoadState(existingBundle) === 'loaded') {
+        markError();
       } else {
         trackElementListener(existingBundle, 'load', () => ensurePresetThenInit());
         trackElementListener(existingBundle, 'error', () => {
+          setScriptLoadState(existingBundle, 'error');
           existingBundle.remove?.();
           markError();
         });

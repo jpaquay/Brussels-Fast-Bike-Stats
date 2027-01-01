@@ -103,7 +103,9 @@ export function useFocusTrap({
     if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return;
 
     if (restoreRafRef.current !== null) {
-      window.cancelAnimationFrame(restoreRafRef.current);
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(restoreRafRef.current);
+      }
       restoreRafRef.current = null;
     }
 
@@ -151,7 +153,13 @@ export function useFocusTrap({
       }
     };
 
-    const rafId = window.requestAnimationFrame(focusInitial);
+    const rafId =
+      typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(focusInitial)
+        : null;
+    if (rafId === null) {
+      focusInitial();
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -210,7 +218,11 @@ export function useFocusTrap({
     window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      if (
+        rafId !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelAnimationFrame === 'function'
+      ) {
         window.cancelAnimationFrame(rafId);
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
