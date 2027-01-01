@@ -747,9 +747,13 @@ export function renderSwaggerInitJs(): string {
         for (var i = 0; i < selects.length; i++) {
           var sel = selects[i];
           if (sel && typeof sel.getAttribute === "function" && typeof sel.setAttribute === "function") {
-            var existingLabel = sel.getAttribute("aria-label");
-            if (typeof existingLabel !== "string" || !existingLabel.trim()) {
-              sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
+            try {
+              var existingLabel = sel.getAttribute("aria-label");
+              if (typeof existingLabel !== "string" || !existingLabel.trim()) {
+                sel.setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
+              }
+            } catch (e) {
+              // Skip throwing select element so remaining controls still get labelled
             }
           }
         }
@@ -759,12 +763,16 @@ export function renderSwaggerInitJs(): string {
         for (var j = 0; j < nestedLinks.length; j++) {
           var link = nestedLinks[j];
           if (!link) continue;
-          if (typeof link.setAttribute === "function") {
-            link.setAttribute("tabindex", "-1");
-            link.setAttribute("role", "presentation");
-          }
-          if (typeof link.removeAttribute === "function") {
-            link.removeAttribute("href");
+          try {
+            if (typeof link.setAttribute === "function") {
+              link.setAttribute("tabindex", "-1");
+              link.setAttribute("role", "presentation");
+            }
+            if (typeof link.removeAttribute === "function") {
+              link.removeAttribute("href");
+            }
+          } catch (e) {
+            // Skip throwing nested link element so remaining controls still get hardened
           }
         }
       }
