@@ -32,8 +32,9 @@ export interface ShareSnapshotModalProps {
   selectedStationId?: string;
 }
 
-function safeFinite(value: unknown, fallback = 0): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+function safeNonNegative(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return value <= 0 ? 0 : value;
 }
 
 function fallbackExecCopy(text: string): boolean {
@@ -107,13 +108,25 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
     try {
       a.click();
     } finally {
-      document.body.removeChild(a);
+      try {
+        if (a.parentNode) {
+          a.parentNode.removeChild(a);
+        } else {
+          document.body.removeChild(a);
+        }
+      } catch {
+        // Already detached
+      }
     }
     return true;
   } catch {
     return false;
   } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    }, 1000);
   }
 }
 
@@ -280,27 +293,31 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const temp =
     weather && Number.isFinite(weather.temperature) ? `${weather.temperature}°C` : '—';
   const topCorridor = Array.isArray(corridorReport?.corridors)
-    ? corridorReport.corridors.find((c) => Boolean(c && c.corridor))
+    ? corridorReport.corridors.find((c) => Boolean(c && typeof c.corridor === 'string' && c.corridor.trim().length > 0))
     : undefined;
   const eco = corridorReport?.ecoImpact;
-  const co2AvoidedKg = safeFinite(eco?.co2AvoidedKg);
-  const co2AvoidedTonnes = safeFinite(eco?.co2AvoidedTonnes);
-  const estimatedKmCycled = safeFinite(eco?.estimatedKmCycled);
-  const carCommutesAvoided = safeFinite(eco?.carCommutesAvoided);
+  const co2AvoidedKg = safeNonNegative(eco?.co2AvoidedKg);
+  const rawTonnes = eco?.co2AvoidedTonnes;
+  const co2AvoidedTonnes =
+    typeof rawTonnes === 'number' && Number.isFinite(rawTonnes) && rawTonnes > 0
+      ? rawTonnes
+      : co2AvoidedKg / 1000;
+  const estimatedKmCycled = safeNonNegative(eco?.estimatedKmCycled);
+  const carCommutesAvoided = safeNonNegative(eco?.carCommutesAvoided);
 
   const co2Display =
     co2AvoidedKg >= 1000
       ? `${formatNumber(co2AvoidedTonnes, { maximumFractionDigits: 2 })} t`
       : `${formatNumber(Math.round(co2AvoidedKg))} kg`;
 
-  const ytdStr = formatNumber(safeFinite(ytdTotal));
-  const todayStr = `+${formatNumber(safeFinite(todayTotal))}`;
+  const ytdStr = formatNumber(safeNonNegative(ytdTotal));
+  const todayStr = `+${formatNumber(safeNonNegative(todayTotal))}`;
   const kmStr = `${formatNumber(Math.round(estimatedKmCycled))} km`;
   const carsStr = formatNumber(carCommutesAvoided);
   const rideabilityStr = score !== null ? `${score}/100 · ${temp}` : '—';
   const dateStamp = new Date().toISOString().slice(0, 10);
   const topCorridorStr = topCorridor
-    ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(safeFinite(topCorridor.totalDayCount))})`
+    ? `${localizeCorridor(topCorridor.corridor)} (${formatNumber(safeNonNegative(topCorridor.totalDayCount))})`
     : '—';
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
@@ -308,7 +325,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const summaryText = [
     `🚴 ${t('appTitle')} (${dateStamp})`,
     `${t('snapshotYtd')}: ${ytdStr}`,
-    `${t('snapshotToday')}: ${todayStr} (+${formatNumber(safeFinite(hourTotal))}/h)`,
+    `${t('snapshotToday')}: ${todayStr} (+${formatNumber(safeNonNegative(hourTotal))}/h)`,
     `${t('snapshotRideability')}: ${rideabilityStr}`,
     `${t('snapshotCo2')}: ${co2Display} | ${kmStr} | ${carsStr} ${t('carTripsDisplacedLabel')}`,
     selectedStationId
@@ -351,7 +368,15 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       try {
         a.click();
       } finally {
-        document.body.removeChild(a);
+        try {
+          if (a.parentNode) {
+            a.parentNode.removeChild(a);
+          } else {
+            document.body.removeChild(a);
+          }
+        } catch {
+          // Already detached
+        }
       }
     } catch {
       // Canvas export unavailable in restricted context

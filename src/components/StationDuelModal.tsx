@@ -342,7 +342,9 @@ function extractDailyMap(raw: unknown): Record<string, number> {
             ? item.value
             : 0;
     if (Number.isFinite(cnt)) {
-      map[dateStr] = (map[dateStr] || 0) + Math.max(0, Math.round(cnt));
+      const current = map[dateStr] || 0;
+      const next = current + Math.max(0, Math.round(cnt));
+      map[dateStr] = Number.isFinite(next) ? next : current;
     }
   }
   return map;
@@ -550,7 +552,7 @@ export function StationDuelModal({
     if (!isOpen || (liveData && Object.keys(liveData).length > 0)) return;
     const controller = new AbortController();
     fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1 })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => (res?.ok ? res.json() : null))
       .then((payload) => {
         if (controller.signal.aborted) return;
         const candidate = payload && typeof payload === 'object' ? (payload.data ?? payload) : null;
@@ -607,9 +609,8 @@ export function StationDuelModal({
         }
       })
       .catch((err) => {
-        if (!isAbortError(err)) {
-          setHistorySeries(buildFallbackSeries(stationA, stationB));
-        }
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setHistorySeries(buildFallbackSeries(stationA, stationB));
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -729,7 +730,10 @@ export function StationDuelModal({
     : 'bg-slate-50 border-slate-200';
 
   const daySum = summary.day.valueA + summary.day.valueB;
-  const sharePctA = daySum > 0 ? Math.round((summary.day.valueA / daySum) * 100) : 50;
+  const sharePctA =
+    Number.isFinite(daySum) && daySum > 0
+      ? Math.round((summary.day.valueA / daySum) * 100)
+      : 50;
   const sharePctB = 100 - sharePctA;
 
   const corridorColorA = DUEL_CORRIDOR_COLORS[stationA.corridor] ?? DEFAULT_CORRIDOR_COLOR;
