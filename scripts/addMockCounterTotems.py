@@ -1,11 +1,16 @@
 import argparse
 import os
+import re
 import subprocess
 from PIL import Image, ImageDraw, ImageFont
 
-DEST_DIR = os.path.join(os.getcwd(), "public", "images", "counters")
+DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counters"))
+SAFE_OUTPUT_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 def draw_totem(img_path, counter_id, total_count, out_name):
+  if not SAFE_OUTPUT_NAME_RE.match(str(out_name)):
+    raise ValueError(f"Invalid output name: {out_name!r}")
+  os.makedirs(DEST_DIR, exist_ok=True)
   im = Image.open(img_path).convert("RGBA")
   w, h = im.size
   
@@ -45,14 +50,16 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   # Composite overlay
   out = Image.alpha_composite(im, overlay).convert("RGB")
   
-  dest_jpg = os.path.join(DEST_DIR, f"{out_name}.jpg")
-  dest_webp = os.path.join(DEST_DIR, f"{out_name}.webp")
+  dest_jpg = os.path.abspath(os.path.join(DEST_DIR, f"{out_name}.jpg"))
+  dest_webp = os.path.abspath(os.path.join(DEST_DIR, f"{out_name}.webp"))
+  if os.path.commonpath([DEST_DIR, dest_jpg]) != DEST_DIR or os.path.commonpath([DEST_DIR, dest_webp]) != DEST_DIR:
+    raise ValueError(f"Output path escapes destination directory: {out_name!r}")
   
   out.save(dest_jpg, "JPEG", quality=92)
   print(f"Saved {dest_jpg}")
   
   # Convert to WebP using ffmpeg
-  subprocess.run(["ffmpeg", "-i", dest_jpg, dest_webp, "-y"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  subprocess.run(["ffmpeg", "-y", "-i", dest_jpg, dest_webp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
   print(f"Saved {dest_webp}")
 
 def main():

@@ -54,6 +54,9 @@ export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
     throw new Error("--base-url must be a non-empty http(s) URL");
   }
+  if (/[\x00-\x1f\x7f\\]/.test(raw)) {
+    throw new Error("Invalid characters in --base-url");
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error("--base-url must be a non-empty http(s) URL");
@@ -213,16 +216,22 @@ async function safeGet(
           cancelBodyQuietly(response);
           return { error: "Redirect URL must not contain embedded credentials" };
         }
+        const isSafeUpgradePort =
+          requestUrl.port === "" || requestUrl.port === "80"
+            ? finalUrl.port === "" || finalUrl.port === "443"
+            : finalUrl.port === requestUrl.port;
         const isSameHostHttpsUpgrade =
           requestUrl.protocol === "http:" &&
           finalUrl.protocol === "https:" &&
-          finalUrl.hostname.toLowerCase() === requestUrl.hostname.toLowerCase();
+          finalUrl.hostname.toLowerCase() === requestUrl.hostname.toLowerCase() &&
+          isSafeUpgradePort;
         if (!isSameHostHttpsUpgrade && finalUrl.origin !== requestUrl.origin) {
           cancelBodyQuietly(response);
           return { error: `Cross-origin redirect rejected (${requestUrl.origin} -> ${finalUrl.origin})` };
         }
       } catch {
-        // Ignore unparseable synthetic response URLs
+        cancelBodyQuietly(response);
+        return { error: "Unparseable redirect URL rejected" };
       }
     }
     return { response };

@@ -31,25 +31,111 @@ export const COUNTER_IMAGE_SOURCES = {
   'CVT387': 'https://images.unsplash.com/photo-1518609878373-06d740f60d8b?auto=format&fit=crop&w=800&q=80'
 };
 
-export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs) {
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+function isDisallowedHost(hostname) {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.some((n) => n < 0 || n > 255)) return true;
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (
+    host === '::1' ||
+    host === '::' ||
+    host.startsWith('::ffff:') ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function validateDownloadUrl(rawUrl, baseUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f]/.test(rawUrl)) {
+    throw new Error('Invalid download URL');
+  }
+  let parsed;
+  try {
+    parsed = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid download URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`Refusing non-HTTPS download URL protocol: ${parsed.protocol}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Refusing download URL with embedded credentials');
+  }
+  if (isDisallowedHost(parsed.hostname)) {
+    throw new Error(`Refusing disallowed download host: ${parsed.hostname}`);
+  }
+  return parsed.toString();
+}
+
+export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs, redirectCount = 0) {
+  if (redirectCount > MAX_REDIRECTS) {
+    throw new Error(`Exceeded maximum redirect depth (${MAX_REDIRECTS})`);
+  }
+  const safeUrl = validateDownloadUrl(url);
   return new Promise((resolve, reject) => {
+    let settled = false;
     const file = fsImpl.createWriteStream(destPath);
-    httpsImpl.get(url, (response) => {
-      if (response.statusCode === 301 || response.statusCode === 302) {
-        return downloadFile(response.headers.location, destPath, httpsImpl, fsImpl).then(resolve).catch(reject);
-      }
-      if (response.statusCode !== 200) {
-        file.close();
-        return fsImpl.unlink(destPath, () => reject(new Error(`Failed with HTTP ${response.statusCode}`)));
-      }
-      response.pipe(file);
-      file.on('finish', () => {
-        file.close(resolve);
-      });
-    }).on('error', (err) => {
+    const cleanupAndReject = (err) => {
+      if (settled) return;
+      settled = true;
       file.close();
       fsImpl.unlink(destPath, () => reject(err));
+    };
+    file.on('error', cleanupAndReject);
+    const req = httpsImpl.get(safeUrl, (response) => {
+      if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
+        const location = response.headers?.location;
+        if (typeof location !== 'string' || !location.trim()) {
+          response.resume?.();
+          return cleanupAndReject(new Error(`Redirect HTTP ${response.statusCode} missing Location header`));
+        }
+        let nextUrl;
+        try {
+          nextUrl = validateDownloadUrl(location, safeUrl);
+        } catch (err) {
+          response.resume?.();
+          return cleanupAndReject(err);
+        }
+        if (settled) return;
+        settled = true;
+        response.resume?.();
+        file.close();
+        fsImpl.unlink(destPath, () => {
+          downloadFile(nextUrl, destPath, httpsImpl, fsImpl, redirectCount + 1).then(resolve).catch(reject);
+        });
+        return;
+      }
+      if (response.statusCode !== 200) {
+        response.resume?.();
+        return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode}`));
+      }
+      response.on('error', cleanupAndReject);
+      response.pipe(file);
+      file.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        file.close(resolve);
+      });
     });
+    req.on('error', cleanupAndReject);
   });
 }
 

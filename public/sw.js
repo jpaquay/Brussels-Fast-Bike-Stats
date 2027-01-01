@@ -31,8 +31,8 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/export\.csv(\/|$)/i,
   /^\/api\/voice-config(\/|$)/i,
   /^\/api\/maps-loader\.js(\/|$)/i,
-  /^\/nd-analytics\.js$/i,
-  /^\/sw\.js$/i,
+  /^\/nd-analytics\.js(\/|$)/i,
+  /^\/sw\.js(\/|$)/i,
 ];
 
 const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
@@ -108,7 +108,7 @@ function hasEncodedTraversal(pathname) {
     } catch {
       return true;
     }
-    if (decoded.includes('\\')) return true;
+    if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return true;
     const collapsed = decoded.replace(/\/{2,}/g, '/');
     if (resolveDotSegments(decoded) !== collapsed) {
       return true;
@@ -452,8 +452,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache or serve shared cache entries for explicit no-store or Authorization requests
-  if (request.cache === 'no-store' || request.headers?.get('authorization')) {
+  // Never cache or serve shared cache entries for explicit no-store, Authorization, or admin-token requests
+  if (
+    request.cache === 'no-store' ||
+    request.headers?.get('authorization') ||
+    request.headers?.get('x-admin-token')
+  ) {
     return;
   }
 

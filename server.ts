@@ -219,10 +219,16 @@ export function isTrustedFastlyProxyIp(rawIp: string): boolean {
   const normalized = trimmed.replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
   const parts = normalized.split(".");
   if (parts.length !== 4) return false;
-  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  const nums = parts.map((p) => (/^(?:0|[1-9]\d*)$/.test(p) ? Number(p) : -1));
   if (nums.some((n) => n < 0 || n > 255)) return false;
   const ipNum = ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
   return FASTLY_IPV4_CIDRS.some(([network, mask]) => (ipNum & mask) === network);
+}
+
+function normalizeClientIp(rawIp: string): string {
+  const trimmed = rawIp.trim().toLowerCase();
+  const v4Mapped = /^::ffff:((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})$/.exec(trimmed);
+  return v4Mapped ? v4Mapped[1] : trimmed;
 }
 
 export function getClientIp(req: express.Request | http.IncomingMessage): string {
@@ -235,12 +241,12 @@ export function getClientIp(req: express.Request | http.IncomingMessage): string
     if (parts.length > 0) {
       const rightmost = parts[parts.length - 1];
       if (parts.length >= 2 && isTrustedFastlyProxyIp(rightmost)) {
-        return parts[parts.length - 2];
+        return normalizeClientIp(parts[parts.length - 2]);
       }
-      return rightmost;
+      return normalizeClientIp(rightmost);
     }
   }
-  return req.socket?.remoteAddress || "unknown";
+  return req.socket?.remoteAddress ? normalizeClientIp(req.socket.remoteAddress) : "unknown";
 }
 
 const rateLimiterResetters: Array<() => void> = [];
@@ -253,13 +259,14 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
     const ip = getClientIp(req);
     const now = Date.now();
     const entry = hits.get(ip);
-    if (!entry || now > entry.resetAt) {
+    if (!entry || now >= entry.resetAt) {
       setBoundedMap(hits, ip, { count: 1, resetAt: now + windowMs }, MAX_TRACKED_IPS, now);
       return next();
     }
     if (entry.count >= maxRequests) {
       const retryAfterSeconds = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
       res.setHeader("Retry-After", String(retryAfterSeconds));
+      res.setHeader("Cache-Control", "no-store");
       return res.status(429).json({
         error: "Too Many Requests",
         message: "Rate limit exceeded. Please wait a moment before sending another query."
@@ -290,13 +297,14 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
   const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].toLowerCase() : "";
 
   if (!ua || BOT_UA_PATTERN.test(ua)) {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(403).json({
       error: "Forbidden",
       message: "Automated script access to the public AI agent is disabled."
     });
   }
 
-  if (now > globalDailyResetAt) {
+  if (now >= globalDailyResetAt) {
     globalDailyLlmCount = 0;
     globalDailyResetAt = now + 86_400_000;
   }
@@ -310,7 +318,9 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
   if (globalDailyLlmCount >= MAX_DAILY_LLM_CALLS) {
     const msg =
       "⚡ **Gracq Eco-Shield Active**: Daily public AI compute budget reached to keep Brussels Big Bike Counter 100% free and sustainable. Live sensor counts, 2018–2026 historical charts (2026 YTD: **9.58M**, Full-Year Projection: **13.51M**), and station telemetry remain live!";
+    res.setHeader("Cache-Control", "no-store");
     if (isImageEndpoint) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((globalDailyResetAt - now) / 1000))));
       return res.status(429).json({ error: "Daily Quota Reached", text: msg, throttled: true });
     }
     return res.status(200).json({ text: msg, throttled: true });
@@ -319,6 +329,8 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
   const ip = getClientIp(req);
   const ipEntry = getOrResetQuota(ipDailyQuota, ip, now);
   if (ipEntry.count >= MAX_IP_DAILY_LLM_CALLS) {
+    res.setHeader("Retry-After", String(Math.max(1, Math.ceil((ipEntry.resetAt - now) / 1000))));
+    res.setHeader("Cache-Control", "no-store");
     return res.status(429).json({
       error: "Daily Quota Reached",
       message: `You have reached the daily public limit of ${MAX_IP_DAILY_LLM_CALLS} AI queries per day. Please check back tomorrow!`
@@ -328,6 +340,8 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
   if (isImageEndpoint) {
     const imgEntry = getOrResetQuota(ipDailyImageQuota, ip, now);
     if (imgEntry.count >= MAX_IP_DAILY_IMAGE_CALLS) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((imgEntry.resetAt - now) / 1000))));
+      res.setHeader("Cache-Control", "no-store");
       return res.status(429).json({
         error: "Daily Image Quota Reached",
         message: `You have reached the daily public limit of ${MAX_IP_DAILY_IMAGE_CALLS} AI image generations per day.`
@@ -386,6 +400,7 @@ function isAllowedCorsOrigin(origin: string): boolean {
   if (process.env.NODE_ENV !== "production") {
     try {
       const parsed = new URL(origin);
+      if (parsed.username || parsed.password) return false;
       return (parsed.protocol === "http:" || parsed.protocol === "https:") && LOCAL_DEV_DOMAINS.includes(parsed.hostname.toLowerCase());
     } catch {
       return false;
@@ -400,6 +415,9 @@ export function resolveLiveWsUrl(): string | null {
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
       return null;
     }
     return parsed.toString();
@@ -551,6 +569,11 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       return res.status(502).json({ error: "Upstream telemetry service returned an error" });
     }
     if (outputFormat === "csv") {
+      const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
+      if (upstreamContentType.includes("text/html")) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
+      }
       const rawCsv = await fetchRes.text();
       const safeCsv = parseCsvRows(rawCsv)
         .map((row) => (row.length === 1 && row[0] === "" ? "" : row.map((cell) => sanitizeCsvCell(cell)).join(",")))
@@ -576,6 +599,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     res.send(serialized);
   } catch (e: any) {
     console.error("Brussels Mobility proxy error:", e);
+    res.setHeader("Cache-Control", "no-store");
     if (isUpstreamTimeoutError(e)) {
       return res.status(504).json({ error: "Upstream telemetry service timed out" });
     }
@@ -913,7 +937,7 @@ app.post("/api/maps-chat", async (req, res) => {
         if (!u || /[\x00-\x1f\x7f]/.test(u)) return false;
         try {
           const parsed = new URL(u);
-          return parsed.protocol === "http:" || parsed.protocol === "https:";
+          return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
         } catch {
           return false;
         }
@@ -1128,6 +1152,7 @@ app.get("/api/bike-data", async (req, res) => {
     return res.status(200).json(result.payload);
   } catch (e: any) {
     console.error("Bike live data fetch error:", e);
+    res.setHeader("Cache-Control", "no-store");
     if (isUpstreamTimeoutError(e)) {
       return res.status(504).json({ error: "Live bike counter service timed out", fallback: null });
     }
@@ -1170,6 +1195,7 @@ app.get("/api/bike-devices", async (req, res) => {
       res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedDevices, stale: true });
     }
+    res.setHeader("Cache-Control", "no-store");
     if (isUpstreamTimeoutError(e)) {
       return res.status(504).json({ error: "Bike device registry timed out", fallback: null });
     }
@@ -1212,6 +1238,7 @@ app.get("/api/bike-history", async (req, res) => {
       res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedHistory, stale: true });
     }
+    res.setHeader("Cache-Control", "no-store");
     if (isUpstreamTimeoutError(e)) {
       return res.status(504).json({ error: "Historical telemetry service timed out", fallback: cachedHistory });
     }
@@ -1506,6 +1533,7 @@ export function resetServerStateForTesting(): void {
 // Admin Route: State-mutating POST protected by brute-force rate limiter, HMAC timing-safe token & concurrency mutex
 app.get("/api/admin/backfill", (_req, res) => {
   res.setHeader("Allow", "POST");
+  res.setHeader("Cache-Control", "no-store");
   return res.status(405).json({
     error: "Method Not Allowed",
     message: "Use POST /api/admin/backfill with a valid X-Admin-Token header."
@@ -1564,6 +1592,7 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     return next(err);
   }
   console.error("Unhandled Express error:", err);
+  res.setHeader("Cache-Control", "no-store");
   res.status(500).json({ error: "Internal Server Error" });
 });
 
@@ -1604,6 +1633,10 @@ async function startStandaloneServer() {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
         } else if (base === "index.html") {
           res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        } else if (base === "boot.css" || base === "pcm-capture-worklet.js" || base === "favicon.png") {
+          res.setHeader("Cache-Control", "public, max-age=3600, must-revalidate");
+        } else if (base === "robots.txt") {
+          res.setHeader("Cache-Control", "public, max-age=3600");
         } else if (base === "manifest.webmanifest") {
           res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
           res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
@@ -1650,6 +1683,9 @@ async function startStandaloneServer() {
       } else {
         try {
           const parsedOrigin = new URL(origin);
+          if (parsedOrigin.username || parsedOrigin.password) {
+            return cb(false, 403, "Forbidden Origin");
+          }
           const isProd = process.env.NODE_ENV === "production";
           if (isProd ? parsedOrigin.protocol !== "https:" : (parsedOrigin.protocol !== "https:" && parsedOrigin.protocol !== "http:")) {
             return cb(false, 403, "Forbidden Origin Protocol");
@@ -1775,6 +1811,7 @@ async function startStandaloneServer() {
       const reqUrl = new URL(req.url || "/live", "http://localhost");
       const lang = normalizeLang(reqUrl.searchParams.get("lang"));
       const systemInstruction = await buildGracqSystemInstruction(lang);
+      if (cleanedUp) return;
 
       session = await ai.live.connect({
         model: GEMINI_LIVE_MODEL,
