@@ -385,10 +385,19 @@ function normalizeRoundedCount(val: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+const ISO_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+function isValidIsoTimestamp(value: string): boolean {
+  if (!ISO_TIMESTAMP_RE.test(value)) return false;
+  if (!isValidIsoCalendarDate(value.slice(0, 10))) return false;
+  return Number.isFinite(Date.parse(value));
+}
+
 function resolveValidTimestamp(raw: unknown, fallback: string): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))) {
+    if (trimmed.length > 0 && isValidIsoTimestamp(trimmed)) {
       return trimmed;
     }
   }
@@ -399,7 +408,7 @@ function resolveFileTimestamp(filePath: string, ...candidates: unknown[]): strin
   for (const candidate of candidates) {
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
-      if (trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))) {
+      if (trimmed.length > 0 && isValidIsoTimestamp(trimmed)) {
         return trimmed;
       }
     }
@@ -718,7 +727,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
       year_cnt: yearCnt,
       day_cnt: dayCnt,
       hour_cnt: hourCnt,
-      ...(typeof cntTime === 'string' && cntTime.length > 0 ? { cnt_time: cntTime } : {})
+      ...(typeof cntTime === 'string' && cntTime.trim().length > 0 ? { cnt_time: cntTime.trim() } : {})
     };
   }
   if (yearSum === 0 || Math.round(daySum) <= 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;

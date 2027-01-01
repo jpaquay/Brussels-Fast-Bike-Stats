@@ -266,7 +266,9 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
   const safeStations = Array.isArray(stations) ? stations : [];
   for (const station of safeStations) {
     if (!station || typeof station !== 'object') continue;
-    const bucket = byCorridor.get(station.corridor);
+    const corridorId = safeGetOwn(station, 'corridor');
+    if (typeof corridorId !== 'string') continue;
+    const bucket = byCorridor.get(corridorId);
     if (bucket) {
       bucket.push(station);
     }
@@ -274,18 +276,37 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
 
   return CORRIDORS.map((meta) => {
     const members = (byCorridor.get(meta.id) ?? []).slice().sort((a, b) => {
-      const dayCmp = compareDescFinite(sanitizeCount(a.liveDayCount), sanitizeCount(b.liveDayCount));
+      const dayCmp = compareDescFinite(
+        sanitizeCount(safeGetOwn(a, 'liveDayCount')),
+        sanitizeCount(safeGetOwn(b, 'liveDayCount'))
+      );
       if (dayCmp !== 0) return dayCmp;
-      const deltaCmp = compareDescFinite(a.compositeDeltaPct, b.compositeDeltaPct);
+      const deltaCmp = compareDescFinite(
+        safeGetOwn(a, 'compositeDeltaPct') as number,
+        safeGetOwn(b, 'compositeDeltaPct') as number
+      );
       if (deltaCmp !== 0) return deltaCmp;
-      return safeToString(a.stationId ?? '').localeCompare(safeToString(b.stationId ?? ''));
+      return safeToString(safeGetOwn(a, 'stationId') ?? '').localeCompare(
+        safeToString(safeGetOwn(b, 'stationId') ?? '')
+      );
     });
 
-    const totalDayCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.liveDayCount)), 0);
-    const totalHourCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.liveHourCount)), 0);
-    const baselineDayCount = members.reduce((sum, s) => addSafeCount(sum, sanitizeCount(s.baselineDayCount)), 0);
+    const totalDayCount = members.reduce(
+      (sum, s) => addSafeCount(sum, sanitizeCount(safeGetOwn(s, 'liveDayCount'))),
+      0
+    );
+    const totalHourCount = members.reduce(
+      (sum, s) => addSafeCount(sum, sanitizeCount(safeGetOwn(s, 'liveHourCount'))),
+      0
+    );
+    const baselineDayCount = members.reduce(
+      (sum, s) => addSafeCount(sum, sanitizeCount(safeGetOwn(s, 'baselineDayCount'))),
+      0
+    );
     const activeStationCount = members.filter(
-      (s) => sanitizeCount(s.liveDayCount) > 0 || sanitizeCount(s.liveHourCount) > 0
+      (s) =>
+        sanitizeCount(safeGetOwn(s, 'liveDayCount')) > 0 ||
+        sanitizeCount(safeGetOwn(s, 'liveHourCount')) > 0
     ).length;
 
     const deltaPct = computeDeltaPct(totalDayCount, baselineDayCount);
@@ -294,7 +315,8 @@ export function computeCorridorRollups(stations: readonly StationMomentum[]): Co
       members.length > 0
         ? round1(
             members.reduce((sum, s) => {
-              const speed = SPEED_BY_STATION_ID.get(s.stationId);
+              const id = safeGetOwn(s, 'stationId');
+              const speed = typeof id === 'string' ? SPEED_BY_STATION_ID.get(id) : undefined;
               return sum + (typeof speed === 'number' && Number.isFinite(speed) && speed >= 0 ? speed : 0);
             }, 0) / members.length
           )
@@ -343,11 +365,19 @@ export function getTopMovers(stations: readonly StationMomentum[], limit = 5): S
     .filter((s): s is StationMomentum => Boolean(s && typeof s === 'object'))
     .slice()
     .sort((a, b) => {
-      const deltaCmp = compareDescFinite(a.compositeDeltaPct, b.compositeDeltaPct);
+      const deltaCmp = compareDescFinite(
+        safeGetOwn(a, 'compositeDeltaPct') as number,
+        safeGetOwn(b, 'compositeDeltaPct') as number
+      );
       if (deltaCmp !== 0) return deltaCmp;
-      const dayCmp = compareDescFinite(sanitizeCount(a.liveDayCount), sanitizeCount(b.liveDayCount));
+      const dayCmp = compareDescFinite(
+        sanitizeCount(safeGetOwn(a, 'liveDayCount')),
+        sanitizeCount(safeGetOwn(b, 'liveDayCount'))
+      );
       if (dayCmp !== 0) return dayCmp;
-      return safeToString(a.stationId ?? '').localeCompare(safeToString(b.stationId ?? ''));
+      return safeToString(safeGetOwn(a, 'stationId') ?? '').localeCompare(
+        safeToString(safeGetOwn(b, 'stationId') ?? '')
+      );
     })
     .slice(0, safeLimit);
 }
@@ -609,7 +639,7 @@ export function formatCorridorReportAsJson(
     generatedAt,
     data: report ?? null
   };
-  const space = options?.pretty ? 2 : undefined;
+  const space = safeGetOwn(options, 'pretty') ? 2 : undefined;
   try {
     return JSON.stringify(envelope, null, space);
   } catch {
