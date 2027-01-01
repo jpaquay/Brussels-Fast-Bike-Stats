@@ -50,7 +50,7 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 30_000;
 
-const RAW_AUTHORITY_AT_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/;
+const RAW_AUTHORITY_AT_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*@/;
 
 export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
@@ -165,19 +165,20 @@ export function isCacheControlSane(
   if (/(?:^|[,;\s])"?immutable"?(?:$|[,;\s=])/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
-  if (/(?:^|[,;\s])(?:s-maxage|max-age)(?=$|[,;\s])/i.test(normalized)) {
+  if (/(?:^|[,;\s])"?(?:s-maxage|max-age)"?(?=$|[,;\s])/i.test(normalized)) {
     return { ok: false, reason: `contains bare max-age/s-maxage without value ("${normalized}")` };
   }
   const directives = [
-    ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi),
+    ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi),
   ];
   for (const match of directives) {
     const name = match[1].toLowerCase();
-    const rawVal = match[2] ?? match[3] ?? "";
-    if (!/^\d+$/.test(rawVal)) {
+    const rawVal = match[2] ?? match[4] ?? "";
+    const trailing = match[3] ?? "";
+    if (trailing || !/^\d+$/.test(rawVal)) {
       return {
         ok: false,
-        reason: `invalid ${name} value "${rawVal}" ("${normalized}")`,
+        reason: `invalid ${name} value "${rawVal}${trailing}" ("${normalized}")`,
       };
     }
     const maxAge = Number(rawVal);
@@ -372,11 +373,12 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  if (/(?:^|[,;\s])max-age(?=$|[,;\s])/i.test(hsts)) return false;
-  const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi)];
+  if (/(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(hsts)) return false;
+  const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi)];
   if (allDirectives.length !== 1) return false;
-  const rawVal = allDirectives[0][1] ?? allDirectives[0][2] ?? "";
-  if (!/^\d+$/.test(rawVal)) return false;
+  const rawVal = allDirectives[0][1] ?? allDirectives[0][3] ?? "";
+  const trailing = allDirectives[0][2] ?? "";
+  if (trailing || !/^\d+$/.test(rawVal)) return false;
   const value = Number(rawVal);
   return Number.isFinite(value) && value > 0;
 }
@@ -669,7 +671,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
-        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:javascript|ecmascript)|application\/(?:[a-z0-9.+-]+\+)?json|application\/octet-stream)\s*(?:;|$)/i.test(ct);
+        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript)|application\/(?:x-sourcemap|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|$)/i.test(ct);
         const looksLikeHtml =
           !isExplicitNonHtmlAsset &&
           (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||

@@ -16,6 +16,12 @@ export default defineConfig(() => {
     },
     server: {
       cors: false,
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+        'X-Permitted-Cross-Domain-Policies': 'none',
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
@@ -29,13 +35,20 @@ export default defineConfig(() => {
           '.npmrc',
           '*.{crt,pem,key}',
           '*.{p12,pfx,jks,keystore}',
+          '*.{log,bak,swp}',
+          '*.{sqlite,sqlite3,db}',
+          '**/.git',
           '**/.git/**',
           '**/.github/**',
+          '**/.firebase/**',
+          '**/.gcloud/**',
           '**/*.map',
+          '**/*.tsbuildinfo',
           'tests/**',
           'docs/**',
           'server.ts',
           'server.js',
+          'server.mjs',
           'server.cjs',
           'server.cjs.map',
           'dist-server/**',
