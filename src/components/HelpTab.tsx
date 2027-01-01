@@ -135,10 +135,10 @@ export function toSafeHelpHref(rawHref: unknown): string {
   if (typeof rawHref !== 'string') return '#';
   const trimmed = rawHref.trim();
   if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return '#';
-  if (trimmed.startsWith('/')) {
-    return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
-  }
   if (trimmed.includes('\\')) return '#';
+  if (trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') ? '#' : trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return '#';

@@ -7,6 +7,28 @@ export const WORKLET_PROCESSOR_NAME = 'pcm-capture-processor';
 export const DEFAULT_PLAYBACK_LOOKAHEAD_SEC = 0.02;
 const MAX_TRANSCRIPT_HISTORY = 40;
 const MAX_GO_AWAY_RECONNECTS = 3;
+const WS_CONNECTING_STATE = 0;
+const WS_OPEN_STATE = 1;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+function getWsStateConstant(name: 'CONNECTING' | 'OPEN' | 'CLOSING' | 'CLOSED', fallback: number): number {
+  if (typeof WebSocket !== 'undefined' && typeof WebSocket[name] === 'number') {
+    return WebSocket[name];
+  }
+  return fallback;
+}
+
+function isWebSocketOpen(ws: WebSocket | null | undefined): boolean {
+  return Boolean(ws && ws.readyState === getWsStateConstant('OPEN', WS_OPEN_STATE));
+}
+
+function isWebSocketOpenOrConnecting(ws: WebSocket | null | undefined): boolean {
+  if (!ws) return false;
+  return (
+    ws.readyState === getWsStateConstant('OPEN', WS_OPEN_STATE) ||
+    ws.readyState === getWsStateConstant('CONNECTING', WS_CONNECTING_STATE)
+  );
+}
 
 export type VoiceCaptureMode = 'idle' | 'worklet' | 'script-processor';
 
@@ -55,27 +77,29 @@ export async function resolveLiveVoiceWsUrl(
         const data = await res.json();
         if (data && typeof data.wsUrl === 'string') {
           const trimmed = data.wsUrl.trim();
-          try {
-            const parsed = new URL(trimmed);
-            const isSecurePage = typeof window !== 'undefined' && window.location?.protocol === 'https:';
-            const isLoopback =
-              parsed.hostname === 'localhost' ||
-              parsed.hostname === '127.0.0.1' ||
-              parsed.hostname === '[::1]';
-            const protocolOk =
-              parsed.protocol === 'wss:' ||
-              (parsed.protocol === 'ws:' && (!isSecurePage || isLoopback));
-            if (
-              protocolOk &&
-              parsed.host &&
-              !parsed.username &&
-              !parsed.password &&
-              !parsed.hash
-            ) {
-              cachedVoiceWsBaseUrl = parsed.href;
+          if (trimmed && !CONTROL_CHAR_RE.test(trimmed)) {
+            try {
+              const parsed = new URL(trimmed);
+              const isSecurePage = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+              const isLoopback =
+                parsed.hostname === 'localhost' ||
+                parsed.hostname === '127.0.0.1' ||
+                parsed.hostname === '[::1]';
+              const protocolOk =
+                parsed.protocol === 'wss:' ||
+                (parsed.protocol === 'ws:' && (!isSecurePage || isLoopback));
+              if (
+                protocolOk &&
+                parsed.host &&
+                !parsed.username &&
+                !parsed.password &&
+                !parsed.hash
+              ) {
+                cachedVoiceWsBaseUrl = parsed.href;
+              }
+            } catch {
+              // Ignore malformed wsUrl; fall back to same-origin /live for this attempt.
             }
-          } catch {
-            // Ignore malformed wsUrl; fall back to same-origin /live for this attempt.
           }
         }
       }
@@ -284,7 +308,9 @@ function closeWebSocketSafely(
     // Ignore handler cleanup errors
   }
   try {
-    if (ws.readyState !== WebSocket.CLOSING && ws.readyState !== WebSocket.CLOSED) {
+    const closingState = getWsStateConstant('CLOSING', 2);
+    const closedState = getWsStateConstant('CLOSED', 3);
+    if (ws.readyState !== closingState && ws.readyState !== closedState) {
       ws.close(code, reason);
     }
   } catch {
@@ -540,7 +566,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   const startRecording = useCallback(async () => {
     const activeWs = wsRef.current;
     if (!isMountedRef.current || manualDisconnectRef.current) return;
-    if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+    if (!isWebSocketOpen(activeWs)) return;
     if (isRecordingRef.current || isStartingRecordingRef.current) return;
 
     if (
@@ -575,7 +601,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       manualDisconnectRef.current ||
       recGen !== recordingGenRef.current ||
       wsRef.current !== activeWs ||
-      activeWs.readyState !== WebSocket.OPEN;
+      !isWebSocketOpen(activeWs);
 
     try {
       setError(null);
@@ -632,9 +658,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       micSourceRef.current = source;
 
       const sendPcmBase64 = (base64: string) => {
-        if (wsRef.current?.readyState === WebSocket.OPEN && base64) {
+        if (isWebSocketOpen(wsRef.current) && base64) {
           try {
-            wsRef.current.send(JSON.stringify({ audio: base64 }));
+            wsRef.current!.send(JSON.stringify({ audio: base64 }));
           } catch {
             // Ignore transient send failures as socket closes
           }
@@ -713,7 +739,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
 
         processor.onaudioprocess = (e) => {
           const channelData = e?.inputBuffer?.getChannelData?.(0);
-          if (channelData && wsRef.current?.readyState === WebSocket.OPEN) {
+          if (channelData && isWebSocketOpen(wsRef.current)) {
             sendPcmBase64(pcmToBase64(channelData));
           }
         };
@@ -761,45 +787,52 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     }
   }, [ensureOutputAudioContext, stopRecording, workletUrl]);
 
-  const appendTranscriptHistory = useCallback((role: 'user' | 'assistant', text: string, finished: boolean) => {
-    if (!isMountedRef.current || typeof text !== 'string') return;
-    const clean = text.trim();
-    if (!clean) {
-      if (finished) {
-        setTranscriptHistory((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && last.role === role && !last.finished) {
-            return [...prev.slice(0, -1), { ...last, finished: true }];
-          }
-          return prev;
-        });
+  const appendTranscriptHistory = useCallback(
+    (role: 'user' | 'assistant', text: string, finished: boolean, separateTurn = false) => {
+      if (!isMountedRef.current || typeof text !== 'string') return;
+      const clean = text.trim();
+      if (!clean) {
+        if (finished) {
+          setTranscriptHistory((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === role && !last.finished) {
+              return [...prev.slice(0, -1), { ...last, finished: true }];
+            }
+            return prev;
+          });
+        }
+        return;
       }
-      return;
-    }
-    setTranscriptHistory((prev) => {
-      const last = prev[prev.length - 1];
-      if (last && last.role === role && !last.finished) {
-        const updated: LiveVoiceTranscriptEntry = {
-          ...last,
-          text: mergeTranscriptChunk(last.text, clean),
+      setTranscriptHistory((prev) => {
+        const last = prev[prev.length - 1];
+        if (!separateTurn && last && last.role === role && !last.finished) {
+          const updated: LiveVoiceTranscriptEntry = {
+            ...last,
+            text: mergeTranscriptChunk(last.text, clean),
+            finished,
+            timestamp: Date.now(),
+          };
+          return [...prev.slice(0, -1), updated];
+        }
+        const nextEntry: LiveVoiceTranscriptEntry = {
+          role,
+          text: clean,
           finished,
           timestamp: Date.now(),
         };
-        return [...prev.slice(0, -1), updated];
-      }
-      const nextEntry: LiveVoiceTranscriptEntry = {
-        role,
-        text: clean,
-        finished,
-        timestamp: Date.now(),
-      };
-      return [...prev.slice(-(MAX_TRANSCRIPT_HISTORY - 1)), nextEntry];
-    });
-  }, []);
+        const base =
+          separateTurn && last && last.role === role && !last.finished
+            ? [...prev.slice(0, -1), { ...last, finished: true }]
+            : prev;
+        return [...base.slice(-(MAX_TRANSCRIPT_HISTORY - 1)), nextEntry];
+      });
+    },
+    []
+  );
 
   const connectInternal = useCallback(async () => {
     if (!isMountedRef.current) return;
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+    if (isWebSocketOpenOrConnecting(wsRef.current)) {
       return;
     }
 
@@ -838,7 +871,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         !isMountedRef.current ||
         manualDisconnectRef.current ||
         attemptGen !== connectGenRef.current ||
-        (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING))
+        isWebSocketOpenOrConnecting(wsRef.current)
       ) {
         return;
       }
@@ -1030,9 +1063,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     if (typeof text !== 'string') return;
     const clean = text.trim();
     if (!clean) return;
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
+    if (isWebSocketOpen(wsRef.current)) {
       try {
-        wsRef.current.send(JSON.stringify({ text: clean }));
+        wsRef.current!.send(JSON.stringify({ text: clean }));
       } catch {
         if (isMountedRef.current) {
           setError('Live voice connection interrupted.');
@@ -1044,7 +1077,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       if (!isMountedRef.current) return;
       setInputTranscript(clean);
       setTranscript(clean);
-      appendTranscriptHistory('user', clean, true);
+      appendTranscriptHistory('user', clean, true, true);
     }
   }, [appendTranscriptHistory]);
 

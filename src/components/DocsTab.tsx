@@ -66,11 +66,11 @@ export function toSafeDocsHref(rawHref: unknown): string {
   if (typeof rawHref !== 'string') return '#';
   const trimmed = rawHref.trim();
   if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return '#';
+  if (trimmed.includes('\\')) return '#';
   if (trimmed.startsWith('#')) return trimmed;
   if (trimmed.startsWith('/')) {
-    return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
+    return trimmed.startsWith('//') ? '#' : trimmed;
   }
-  if (trimmed.includes('\\')) return '#';
   if (!/^(https?:\/\/|mailto:)/i.test(trimmed)) return '#';
   try {
     const parsed = new URL(trimmed);

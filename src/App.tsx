@@ -557,11 +557,11 @@ export default function App() {
     const trigger = privacyTriggerRef.current;
     if (!trigger) return;
     privacyTriggerRef.current = null;
-    const rafId = window.requestAnimationFrame(() => {
+    const restoreFocus = () => {
       if (
         trigger.isConnected &&
         !trigger.hasAttribute('disabled') &&
-        trigger.getClientRects().length > 0 &&
+        (typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0) &&
         !trigger.closest?.('[inert], [aria-hidden="true"]')
       ) {
         try {
@@ -570,8 +570,16 @@ export default function App() {
           // Ignore focus restoration errors on detached/hidden nodes
         }
       }
-    });
-    return () => window.cancelAnimationFrame(rafId);
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      const rafId = window.requestAnimationFrame(restoreFocus);
+      return () => {
+        if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+      };
+    }
+    restoreFocus();
   }, [isPrivacyOpen]);
 
   const closeInfoModal = useCallback(() => setShowInfoModal(false), []);

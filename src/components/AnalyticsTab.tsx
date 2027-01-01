@@ -884,7 +884,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         entries.forEach((item: unknown) => {
           if (!item || typeof item !== 'object' || Array.isArray(item)) return;
           const rec = item as Record<string, unknown>;
-          const c = typeof rec.count === 'number' && Number.isFinite(rec.count) ? rec.count : 0;
+          const c =
+            typeof rec.count === 'number' && Number.isFinite(rec.count)
+              ? rec.count
+              : typeof rec.cnt === 'number' && Number.isFinite(rec.cnt)
+                ? rec.cnt
+                : typeof rec.value === 'number' && Number.isFinite(rec.value)
+                  ? rec.value
+                  : 0;
           const rawDate = rec.count_date ?? rec.date;
           const dStr = typeof rawDate === 'string' && rawDate.trim() ? rawDate.trim() : '';
           if (c > 0) {
@@ -1254,7 +1261,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 {t('analyticsYtdLabel', { range: localizedYtdRange })}
               </p>
               <p className="text-xl font-black text-blue-700 dark:text-blue-400 mt-0.5 tabular-nums">
-                {formatNumber(aggStats.ytdTotal || 9576000)} {t('bikesUnit')}
+                {formatNumber(toNonNegativeFinite(aggStats.ytdTotal, 9576000))} {t('bikesUnit')}
               </p>
               <p className={`text-[10px] tabular-nums ${descTextClass}`}>{t('analyticsYtdBreakdown')}</p>
             </div>
@@ -1738,6 +1745,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       aria-controls="commuter-signature-panel"
                       tabIndex={selected ? 0 : -1}
                       onKeyDown={(e) => {
+                        let hasAltGraph = false;
+                        if (typeof e.getModifierState === 'function') {
+                          try {
+                            hasAltGraph = Boolean(e.getModifierState('AltGraph'));
+                          } catch {
+                            hasAltGraph = false;
+                          }
+                        }
                         if (
                           e.nativeEvent?.isComposing ||
                           e.nativeEvent?.keyCode === 229 ||
@@ -1745,7 +1760,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                           e.ctrlKey ||
                           e.metaKey ||
                           e.shiftKey ||
-                          (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+                          hasAltGraph
                         ) {
                           return;
                         }
