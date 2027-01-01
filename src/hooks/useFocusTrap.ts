@@ -11,6 +11,7 @@ const FOCUSABLE_SELECTOR = [
 
 // Track active focus-trap order so nested modals only let the topmost trap handle Escape/Tab.
 const activeTrapStack: symbol[] = [];
+let trapOpenGeneration = 0;
 
 export function getActiveFocusTrapDepth(): number {
   return activeTrapStack.length;
@@ -21,7 +22,10 @@ function isElementVisible(el: HTMLElement): boolean {
   if (typeof el.closest === 'function' && el.closest('[hidden], [inert], [aria-hidden="true"]')) {
     return false;
   }
-  const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+  const style =
+    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(el)
+      : null;
   if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
     return false;
   }
@@ -93,6 +97,7 @@ export function useFocusTrap({
     }
 
     const trapToken = Symbol('focus-trap');
+    trapOpenGeneration += 1;
     activeTrapStack.push(trapToken);
 
     const previouslyFocused = document.activeElement;
@@ -194,13 +199,16 @@ export function useFocusTrap({
       if (stackIdx !== -1) {
         activeTrapStack.splice(stackIdx, 1);
       }
+      const expectedTopToken = activeTrapStack[activeTrapStack.length - 1];
+      const closeOpenGen = trapOpenGeneration;
       const restoreTarget = previousFocusRef.current;
       previousFocusRef.current = null;
       if (wasTopmost && restoreTarget && restoreTarget.isConnected) {
         restoreRafRef.current = window.requestAnimationFrame(() => {
           restoreRafRef.current = null;
           if (
-            activeTrapStack.length <= stackIdx &&
+            trapOpenGeneration === closeOpenGen &&
+            activeTrapStack[activeTrapStack.length - 1] === expectedTopToken &&
             restoreTarget.isConnected &&
             restoreTarget !== document.body &&
             restoreTarget !== document.documentElement &&
