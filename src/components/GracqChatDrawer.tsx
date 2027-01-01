@@ -207,6 +207,8 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   const isSubmittingRef = useRef(false);
   const prevIsOpenRef = useRef(isOpen);
   const isMountedRef = useRef(true);
+  const chatModeRef = useRef(chatMode);
+  chatModeRef.current = chatMode;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -462,13 +464,17 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   };
 
   const handleGenerateImage = () => {
-    setChatMode((prev) => (prev === 'image' ? 'chat' : 'image'));
-    if (chatMode !== 'image') setChatInput(t('gracqSampleImagePrompt'));
+    const next = chatModeRef.current === 'image' ? 'chat' : 'image';
+    chatModeRef.current = next;
+    setChatMode(next);
+    if (next === 'image') setChatInput(t('gracqSampleImagePrompt'));
   };
 
   const handleMapsGrounding = () => {
-    setChatMode((prev) => (prev === 'map' ? 'chat' : 'map'));
-    if (chatMode !== 'map') setChatInput(t('gracqSampleMapPrompt'));
+    const next = chatModeRef.current === 'map' ? 'chat' : 'map';
+    chatModeRef.current = next;
+    setChatMode(next);
+    if (next === 'map') setChatInput(t('gracqSampleMapPrompt'));
   };
 
   if (!isOpen) return null;
@@ -765,6 +771,11 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
                 }
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229)) {
+                    e.preventDefault();
+                  }
+                }}
                 placeholder={
                   chatMode === 'image'
                     ? t('gracqPlaceholderImage')

@@ -28,10 +28,14 @@ function isElementVisible(el: HTMLElement): boolean {
       // Ignore selector errors in synthetic DOM mocks
     }
   }
-  const style =
-    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-      ? window.getComputedStyle(el)
-      : null;
+  let style: CSSStyleDeclaration | null = null;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      style = window.getComputedStyle(el);
+    } catch {
+      style = null;
+    }
+  }
   if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
     return false;
   }
@@ -170,6 +174,7 @@ export function useFocusTrap({
 
       if (event.key === 'Escape') {
         if (event.isComposing || event.keyCode === 229) return;
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
         if (onCloseRef.current) {
           event.preventDefault();
           event.stopPropagation();

@@ -332,6 +332,21 @@ export function computeDuelSummary(
 
 const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!ISO_DATE_PREFIX_RE.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 function extractDailyMap(raw: unknown): Record<string, number> {
   const record = raw as Record<string, unknown> | null | undefined;
   const payload = record?.data ?? record?.history ?? raw;
@@ -348,15 +363,15 @@ function extractDailyMap(raw: unknown): Record<string, number> {
     const rawDate = item.count_date ?? item.date ?? item.day ?? item.cnt_date;
     if (typeof rawDate !== 'string' && typeof rawDate !== 'number') continue;
     const dateStr = String(rawDate).trim().replace(/\//g, '-').slice(0, 10);
-    if (!ISO_DATE_PREFIX_RE.test(dateStr)) continue;
+    if (!isValidIsoCalendarDate(dateStr)) continue;
     const cnt =
-      typeof item.count === 'number'
+      typeof item.count === 'number' && Number.isFinite(item.count)
         ? item.count
-        : typeof item.cnt === 'number'
+        : typeof item.cnt === 'number' && Number.isFinite(item.cnt)
           ? item.cnt
-          : typeof item.value === 'number'
+          : typeof item.value === 'number' && Number.isFinite(item.value)
             ? item.value
-            : 0;
+            : Number.NaN;
     if (Number.isFinite(cnt)) {
       const current = map[dateStr] || 0;
       const next = current + Math.max(0, Math.round(cnt));
@@ -660,8 +675,14 @@ export function StationDuelModal({
   );
 
   const periodTotals = useMemo(() => {
-    const totalA = historySeries.reduce((sum, pt) => sum + pt.countA, 0);
-    const totalB = historySeries.reduce((sum, pt) => sum + pt.countB, 0);
+    const totalA = historySeries.reduce((sum, pt) => {
+      const next = sum + (Number.isFinite(pt.countA) ? pt.countA : 0);
+      return Number.isFinite(next) ? next : sum;
+    }, 0);
+    const totalB = historySeries.reduce((sum, pt) => {
+      const next = sum + (Number.isFinite(pt.countB) ? pt.countB : 0);
+      return Number.isFinite(next) ? next : sum;
+    }, 0);
     const days = Math.max(1, historySeries.length);
     return {
       totalA,

@@ -738,6 +738,14 @@ export function MapTab({
     currentIdx: number,
     onSelect: (id: T) => void
   ) => {
+    let hasAltGraph = false;
+    if (typeof e.getModifierState === 'function') {
+      try {
+        hasAltGraph = Boolean(e.getModifierState('AltGraph'));
+      } catch {
+        hasAltGraph = false;
+      }
+    }
     if (
       e.nativeEvent?.isComposing ||
       e.nativeEvent?.keyCode === 229 ||
@@ -745,7 +753,7 @@ export function MapTab({
       e.ctrlKey ||
       e.metaKey ||
       e.shiftKey ||
-      (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+      hasAltGraph
     ) {
       return;
     }

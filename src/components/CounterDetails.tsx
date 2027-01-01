@@ -290,11 +290,11 @@ export function CounterDetails({
                 ? String(rawDate).slice(0, 10)
                 : '';
           const rawCnt =
-            typeof record.count === 'number'
+            typeof record.count === 'number' && Number.isFinite(record.count)
               ? record.count
-              : typeof record.cnt === 'number'
+              : typeof record.cnt === 'number' && Number.isFinite(record.cnt)
                 ? record.cnt
-                : typeof record.value === 'number'
+                : typeof record.value === 'number' && Number.isFinite(record.value)
                   ? record.value
                   : 0;
           const cnt = sanitizeNonNegativeCount(rawCnt, 0);
@@ -849,6 +849,14 @@ export function CounterDetails({
                         aria-controls="counter-history-panel"
                         tabIndex={activePreset === preset ? 0 : -1}
                         onKeyDown={(e) => {
+                          let hasAltGraph = false;
+                          if (typeof e.getModifierState === 'function') {
+                            try {
+                              hasAltGraph = Boolean(e.getModifierState('AltGraph'));
+                            } catch {
+                              hasAltGraph = false;
+                            }
+                          }
                           if (
                             e.nativeEvent?.isComposing ||
                             e.nativeEvent?.keyCode === 229 ||
@@ -856,7 +864,7 @@ export function CounterDetails({
                             e.ctrlKey ||
                             e.metaKey ||
                             e.shiftKey ||
-                            (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+                            hasAltGraph
                           ) {
                             return;
                           }
