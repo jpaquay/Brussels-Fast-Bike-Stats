@@ -93,6 +93,7 @@ export async function resolveLiveVoiceWsUrl(
                 parsed.host &&
                 !parsed.username &&
                 !parsed.password &&
+                !/^wss?:\/\/[^/?#]*@/i.test(trimmed) &&
                 !parsed.hash
               ) {
                 cachedVoiceWsBaseUrl = parsed.href;
@@ -984,6 +985,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
                 reconnectTimerRef.current = null;
               }
               resumeRecordingAfterReconnectRef.current = false;
+              if (!isWebSocketOpen(wsRef.current)) {
+                stopRecording();
+              }
               setGoAwayNotice('Voice session time limit reached. Click Connect to start a fresh session.');
               setIsReconnecting(false);
               return;

@@ -1024,19 +1024,20 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       return;
     }
     const csv = buildHistoricalSeriesCsv(aggStats.dottedScatterData, aggStats.perYearTotals);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    if (pendingRevokeRef.current) {
-      clearTimeout(pendingRevokeRef.current.timerId);
-      try {
-        URL.revokeObjectURL(pendingRevokeRef.current.url);
-      } catch {
-        // Ignore revoke failures on detached blobs
-      }
-      pendingRevokeRef.current = null;
-    }
-    const url = URL.createObjectURL(blob);
+    let url = '';
     let didScheduleRevoke = false;
     try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      if (pendingRevokeRef.current) {
+        clearTimeout(pendingRevokeRef.current.timerId);
+        try {
+          URL.revokeObjectURL(pendingRevokeRef.current.url);
+        } catch {
+          // Ignore revoke failures on detached blobs
+        }
+        pendingRevokeRef.current = null;
+      }
+      url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       const safeDate = sanitizeCsvFilenamePart(
         aggStats.asOfDate,
@@ -1074,12 +1075,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       }
     } catch {
       if (!didScheduleRevoke) {
-        try {
-          if (typeof URL.revokeObjectURL === 'function') {
-            URL.revokeObjectURL(url);
+        if (url) {
+          try {
+            if (typeof URL.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(url);
+            }
+          } catch {
+            // Ignore revoke failures on detached blobs
           }
-        } catch {
-          // Ignore revoke failures on detached blobs
         }
       }
       return;

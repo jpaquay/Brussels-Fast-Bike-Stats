@@ -531,9 +531,12 @@ export default function App() {
       typeof document !== 'undefined' &&
       document.activeElement instanceof HTMLElement &&
       document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement &&
       !dlg.contains(document.activeElement)
     ) {
       privacyTriggerRef.current = document.activeElement;
+    } else {
+      privacyTriggerRef.current = null;
     }
     if (!dlg.open) {
       if (typeof dlg.showModal === 'function') {
@@ -586,12 +589,26 @@ export default function App() {
           isAriaHidden = false;
         }
       }
+      let computedHidden = false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const style = window.getComputedStyle(trigger);
+          computedHidden = Boolean(
+            style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'),
+          );
+        } catch {
+          computedHidden = false;
+        }
+      }
+      const canCheckAttr = typeof trigger.hasAttribute === 'function';
       if (
         trigger.isConnected &&
-        !trigger.hasAttribute('disabled') &&
-        !trigger.hasAttribute('hidden') &&
-        !trigger.hasAttribute('inert') &&
+        (!canCheckAttr ||
+          (!trigger.hasAttribute('disabled') &&
+            !trigger.hasAttribute('hidden') &&
+            !trigger.hasAttribute('inert'))) &&
         !isAriaHidden &&
+        !computedHidden &&
         typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0 &&
         !insideHiddenAncestor
       ) {
@@ -1008,7 +1025,7 @@ export default function App() {
     });
     if (nextCompare) {
       trackEvent('station_duel', {
-        station_id: selectedCounterId || 'CB1142',
+        station_id: resolvePrimaryCompareId(selectedCounterId, nextCompare),
         compare_station_id: nextCompare,
         action: 'compare_banner',
       });

@@ -222,7 +222,8 @@ export function buildCompareShareUrl(
     if (
       (url.protocol !== 'http:' && url.protocol !== 'https:') ||
       url.username ||
-      url.password
+      url.password ||
+      /^https?:\/\/[^/?#]*@/i.test(trimmedHref)
     ) {
       return `?compare=${encodeURIComponent(`${safeA},${safeB}`)}`;
     }
