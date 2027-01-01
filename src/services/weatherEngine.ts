@@ -902,7 +902,8 @@ async function fetchAndCacheWeather(
   fetchFn: typeof fetch,
   nowFn: () => number,
   generation: number = cacheGeneration,
-  fetchSeq: number = ++latestFetchSeq
+  fetchSeq: number = ++latestFetchSeq,
+  clearInFlightOnCommit: boolean = false
 ): Promise<BrusselsWeatherReport> {
   const init: RequestInit =
     typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
@@ -939,6 +940,9 @@ async function fetchAndCacheWeather(
     cachedReport = report;
     cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
     latestCommittedFetchSeq = fetchSeq;
+    if (clearInFlightOnCommit) {
+      inFlightRevalidation = null;
+    }
   }
   return cloneWeatherReport(report);
 }
@@ -966,19 +970,20 @@ export async function getBrusselsWeather(
     if (!inFlightRevalidation) {
       const seq = ++latestFetchSeq;
       const staleSnapshot = cloneWeatherReport(cachedReport, "stale-cache", true);
-      inFlightRevalidation = fetchAndCacheWeather(fetchFn, nowFn, generation, seq)
+      const revalidationPromise = fetchAndCacheWeather(fetchFn, nowFn, generation, seq)
         .catch(() => (cachedReport ? cloneWeatherReport(cachedReport) : staleSnapshot))
         .finally(() => {
-          if (generation === cacheGeneration) {
+          if (generation === cacheGeneration && inFlightRevalidation === revalidationPromise) {
             inFlightRevalidation = null;
           }
         });
+      inFlightRevalidation = revalidationPromise;
     }
     return cloneWeatherReport(cachedReport, "stale-cache", true);
   }
 
   try {
-    return await fetchAndCacheWeather(fetchFn, nowFn, generation, ++latestFetchSeq);
+    return await fetchAndCacheWeather(fetchFn, nowFn, generation, ++latestFetchSeq, Boolean(safeOptions.forceRefresh));
   } catch {
     if (generation === cacheGeneration && cachedReport) {
       return cloneWeatherReport(cachedReport, "stale-cache", true);

@@ -38,24 +38,30 @@ const SNAPSHOT_DIR = resolveWritableDir(PREFERRED_SNAPSHOT_DIR, 'snapshots');
 export const MAX_HISTORY_RECORDS = 1000;
 export const MAX_LOCAL_CACHE_FILES = 500;
 export const MAX_SNAPSHOT_FILES_READ = 400;
+const STALE_TMP_AGE_MS = 60_000;
 const PROTECTED_CACHE_FILES: ReadonlySet<string> = new Set(['aggregated-stats-v2.json']);
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SNAPSHOT_DAY_COUNT = 10_000_000;
 
 export function isQuotaError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const code = (err as { code?: unknown }).code;
-  const name = (err as { name?: unknown }).name;
-  return (
-    code === 'ENOSPC' ||
-    code === 'EDQUOT' ||
-    name === 'QuotaExceededError' ||
-    name === 'NS_ERROR_DOM_QUOTA_REACHED'
-  );
+  try {
+    const code = (err as { code?: unknown }).code;
+    const name = (err as { name?: unknown }).name;
+    return (
+      code === 'ENOSPC' ||
+      code === 'EDQUOT' ||
+      name === 'QuotaExceededError' ||
+      name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Evict oldest JSON cache files when a directory exceeds `maxFiles`, never deleting protected files.
+ * Also reclaims stale orphaned `.tmp` files left behind by interrupted/quota-failed atomic writes.
  */
 export function pruneCacheDirIfNeeded(
   dirPath: string,
@@ -66,12 +72,30 @@ export function pruneCacheDirIfNeeded(
   let removed = 0;
   try {
     if (!fs.existsSync(dirPath)) return 0;
-    const entries = fs.readdirSync(dirPath)
+    const rawNames = fs.readdirSync(dirPath);
+    const nowMs = Date.now();
+
+    // First reclaim stale orphaned atomic-write temp files so they cannot permanently exhaust quota.
+    for (const name of rawNames) {
+      if (!name.endsWith('.tmp')) continue;
+      const fullPath = path.join(dirPath, name);
+      try {
+        const stat = fs.lstatSync(fullPath);
+        if (stat.isFile() && nowMs - stat.mtimeMs >= STALE_TMP_AGE_MS) {
+          fs.unlinkSync(fullPath);
+          removed++;
+        }
+      } catch {
+        // Ignore concurrent deletion or permission error
+      }
+    }
+
+    const entries = rawNames
       .filter((name) => name.endsWith('.json') && !protectedFiles.has(name))
       .map((name) => {
         const fullPath = path.join(dirPath, name);
         try {
-          const stat = fs.statSync(fullPath);
+          const stat = fs.lstatSync(fullPath);
           if (!stat.isFile()) return null;
           return { name, fullPath, mtimeMs: stat.mtimeMs };
         } catch {
@@ -80,7 +104,7 @@ export function pruneCacheDirIfNeeded(
       })
       .filter((entry): entry is { name: string; fullPath: string; mtimeMs: number } => entry !== null);
 
-    if (entries.length <= cap) return 0;
+    if (entries.length <= cap) return removed;
 
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
     const toRemove = entries.length - cap;
@@ -133,9 +157,9 @@ function writeFileAtomic(
     return doWrite();
   } catch (err) {
     if (isQuotaError(err)) {
-      // On disk quota pressure, evict down to half capacity and retry once.
-      const safeMax = Number.isFinite(maxFiles) && maxFiles > 0 ? maxFiles : MAX_LOCAL_CACHE_FILES;
-      const reducedCap = Math.max(1, Math.floor(safeMax / 2));
+      // On disk quota pressure, evict down to half capacity (or 0 when maxFiles <= 1) and retry once.
+      const safeMax = Number.isFinite(maxFiles) && maxFiles >= 0 ? Math.floor(maxFiles) : MAX_LOCAL_CACHE_FILES;
+      const reducedCap = safeMax <= 1 ? 0 : Math.floor(safeMax / 2);
       pruneCacheDirIfNeeded(dirPath, reducedCap);
       try {
         return doWrite();
@@ -351,6 +375,22 @@ function resolveValidTimestamp(raw: unknown, fallback: string): string {
   return fallback;
 }
 
+function resolveFileTimestamp(filePath: string, ...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))) {
+        return trimmed;
+      }
+    }
+  }
+  try {
+    return fs.statSync(filePath).mtime.toISOString();
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
 function isPlainRecord(val: unknown): val is Record<string, any> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
@@ -465,7 +505,7 @@ export async function getHistoricalCounts(
       if (isPlainRecord(json) && isPlainRecord(json.data)) {
         const sanitized = sanitizeHistoryRecords(json.data, featureID);
         if (Object.keys(sanitized).length > 0) {
-          const fetchedAt = resolveValidTimestamp(json.fetchedAt, fs.statSync(localPath).mtime.toISOString());
+          const fetchedAt = resolveFileTimestamp(localPath, json.fetchedAt);
           return withHistoryFreshness(sanitized, 'disk', fetchedAt, featureID, startDate, endDate);
         }
       }
@@ -583,6 +623,7 @@ let lastAggregatedAt = 0;
 let isRevalidating = false;
 let aggregatedCacheGeneration = 0;
 let lastSnapshotDate = '';
+let snapshotInFlightDate = '';
 
 export function resetAggregatedStatsCacheForTesting(): void {
   aggregatedCacheGeneration += 1;
@@ -590,6 +631,7 @@ export function resetAggregatedStatsCacheForTesting(): void {
   lastAggregatedAt = 0;
   isRevalidating = false;
   lastSnapshotDate = '';
+  snapshotInFlightDate = '';
 }
 
 /**
@@ -598,7 +640,8 @@ export function resetAggregatedStatsCacheForTesting(): void {
 export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: string]: any }) {
   if (!isPlainRecord(liveDataMap)) return;
   const todayIso = new Date().toISOString().slice(0, 10);
-  if (lastSnapshotDate === todayIso) return;
+  if (lastSnapshotDate === todayIso || snapshotInFlightDate === todayIso) return;
+  const generation = aggregatedCacheGeneration;
 
   let yearSum = 0;
   let daySum = 0;
@@ -635,6 +678,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
     counters: cleanCounters
   };
 
+  snapshotInFlightDate = todayIso;
   let persisted = false;
   try {
     const serialized = JSON.stringify(snapshot);
@@ -650,9 +694,13 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
     }
   } catch (e) {
     console.warn('Daily snapshot persist warning:', e);
+  } finally {
+    if (generation === aggregatedCacheGeneration && snapshotInFlightDate === todayIso) {
+      snapshotInFlightDate = '';
+    }
   }
 
-  if (persisted) {
+  if (persisted && generation === aggregatedCacheGeneration) {
     lastSnapshotDate = todayIso;
   }
 }
@@ -975,6 +1023,7 @@ export async function getAggregatedStats(
       const currentMonthIdx = nowUtc.getUTCMonth();
       const currentMonthName = MONTHS[currentMonthIdx];
       const currentYear = nowUtc.getUTCFullYear();
+      const daysInCurrentMonth = new Date(Date.UTC(currentYear, currentMonthIdx + 1, 0)).getUTCDate();
       if (
         isPlainRecord(parsed) &&
         parsed.schemaVersion === 'v2-verified-2026' &&
@@ -983,7 +1032,7 @@ export async function getAggregatedStats(
         parsed.currentYear === currentYear &&
         Number.isInteger(parsed.currentDay) &&
         parsed.currentDay >= 1 &&
-        parsed.currentDay <= 31 &&
+        parsed.currentDay <= daysInCurrentMonth &&
         Number.isFinite(parsed.currentMonthFullPace) &&
         parsed.currentMonthFullPace >= 0 &&
         Array.isArray(parsed.dottedScatterData) &&
@@ -1032,10 +1081,7 @@ export async function getAggregatedStats(
         Number.isFinite(parsed.weekendAvg) &&
         parsed.weekendAvg >= 0
       ) {
-        const fetchedAt = resolveValidTimestamp(
-          parsed.fetchedAt,
-          resolveValidTimestamp(parsed.lastRefreshedAt, fs.statSync(localAggPath).mtime.toISOString())
-        );
+        const fetchedAt = resolveFileTimestamp(localAggPath, parsed.fetchedAt, parsed.lastRefreshedAt);
         const diskStats: AggregatedStatsResponse = {
           ...(parsed as AggregatedStatsResponse),
           source: 'disk',
