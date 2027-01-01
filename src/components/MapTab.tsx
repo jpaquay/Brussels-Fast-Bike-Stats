@@ -227,10 +227,25 @@ function isWithinEditDistance(a: string, b: string, maxDist: number): boolean {
   return prev[lenB] <= maxDist;
 }
 
+function getOwnStringProp(
+  record: Readonly<Record<string, unknown>> | null | undefined,
+  key: unknown,
+): string {
+  if (!record || typeof record !== 'object' || typeof key !== 'string') return '';
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return '';
+  const val = record[key];
+  return typeof val === 'string' ? val : '';
+}
+
 function buildStationSearchIndex(station: StationMetadata): {
   text: string;
   tokens: string[];
 } {
+  const corridorMeta =
+    typeof station.corridor === 'string' &&
+    Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, station.corridor)
+      ? CORRIDOR_MAP[station.corridor]
+      : undefined;
   const parts: string[] = [
     station.id ?? '',
     station.shortLabel ?? '',
@@ -239,14 +254,20 @@ function buildStationSearchIndex(station: StationMetadata): {
     station.commune ?? '',
     station.district ?? '',
     station.postalCode ?? '',
-    CORRIDOR_MAP[station.corridor]?.name ?? ''
+    typeof corridorMeta?.name === 'string' ? corridorMeta.name : ''
   ];
 
   // Include localized corridor & commune labels in EN, FR, and NL regardless of active UI lang
   for (const lang of SUPPORTED_LANGS) {
-    const localizedCorridor = CORRIDOR_NAMES[lang]?.[station.corridor];
+    const localizedCorridor = getOwnStringProp(
+      CORRIDOR_NAMES[lang] as Readonly<Record<string, unknown>> | undefined,
+      station.corridor,
+    );
     if (localizedCorridor) parts.push(localizedCorridor);
-    const localizedCommune = COMMUNE_NAMES[lang]?.[station.commune];
+    const localizedCommune = getOwnStringProp(
+      COMMUNE_NAMES[lang] as Readonly<Record<string, unknown>> | undefined,
+      station.commune,
+    );
     if (localizedCommune) parts.push(localizedCommune);
   }
 
@@ -395,7 +416,13 @@ export const createBikeCounterIcon = (
   const safeShortId = typeof station.id === 'string' ? escapeHtml(station.id.slice(0, 4)) : '';
   const safeValue = escapeHtml(badgeText);
   const safePhoto = isSafePhotoUrl(station.photo) ? escapeHtml(station.photo).trim() : '';
-  const corridorColor = toSafeMarkerColor(CORRIDOR_MAP[station.corridor]?.color, '#10b981');
+  const corridorColor = toSafeMarkerColor(
+    typeof station.corridor === 'string' &&
+      Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, station.corridor)
+      ? CORRIDOR_MAP[station.corridor]?.color
+      : undefined,
+    '#10b981',
+  );
   const rawSize = intensity?.iconSize;
   const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
     ? Math.max(1, Math.round(rawSize))
@@ -1385,7 +1412,11 @@ export function MapTab({
             }
             const compMetric = monthlyComparisonsById?.[station.id];
             const isSelected = selectedCounterId === station.id;
-            const corridorMeta = CORRIDOR_MAP[station.corridor];
+            const corridorMeta =
+              typeof station.corridor === 'string' &&
+              Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, station.corridor)
+                ? CORRIDOR_MAP[station.corridor]
+                : undefined;
 
             let badgeText = formatCompactCount(telemetry.metricValue);
             let badgeOverride: string | undefined;

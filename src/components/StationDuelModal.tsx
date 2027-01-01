@@ -167,6 +167,15 @@ export function parseCompareQueryParam(search: string): [string, string] | null 
     } else {
       query = beforeHash;
     }
+  } else {
+    const qIdx = query.indexOf('?');
+    if (
+      qIdx > 0 &&
+      !query.trim().startsWith('?') &&
+      !/(?:^|[?&])compare=/.test(query.slice(0, qIdx))
+    ) {
+      query = query.slice(qIdx + 1);
+    }
   }
 
   const trimmed = query.trim();
@@ -243,9 +252,15 @@ function normalizeDuelZero(value: number): number {
 export function compareValues(valueA: number, valueB: number): DuelMetricComparison {
   const safeA = Number.isFinite(valueA) ? normalizeDuelZero(valueA) : 0;
   const safeB = Number.isFinite(valueB) ? normalizeDuelZero(valueB) : 0;
-  const diff = safeA - safeB;
+  const rawDiff = safeA - safeB;
+  const diff = Number.isFinite(rawDiff)
+    ? rawDiff
+    : safeA > safeB
+      ? Number.MAX_SAFE_INTEGER
+      : -Number.MAX_SAFE_INTEGER;
   const isTie = Math.abs(diff) <= DUEL_TIE_EPSILON;
-  const delta = isTie ? 0 : normalizeDuelZero(Math.round(diff * 10) / 10);
+  const roundedDelta = Number.isFinite(diff * 10) ? Math.round(diff * 10) / 10 : diff;
+  const delta = isTie ? 0 : normalizeDuelZero(roundedDelta);
   const rawDeltaPct = isTie
     ? 0
     : safeB > 0
@@ -585,9 +600,11 @@ export function StationDuelModal({
     }
   }, [isOpen, stationAId, stationBId]);
 
-  // Fetch live data if parent did not supply it
+  // Fetch live data whenever either active station is missing from parent-supplied liveData
   useEffect(() => {
-    if (!isOpen || (liveData && Object.keys(liveData).length > 0)) return;
+    const hasA = Boolean(liveData && Object.prototype.hasOwnProperty.call(liveData, stationAId));
+    const hasB = Boolean(liveData && Object.prototype.hasOwnProperty.call(liveData, stationBId));
+    if (!isOpen || (hasA && hasB)) return;
     const controller = new AbortController();
     fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1 })
       .then((res) => (res?.ok ? res.json() : null))
@@ -606,7 +623,7 @@ export function StationDuelModal({
         // Fallback baselines used automatically
       });
     return () => controller.abort();
-  }, [isOpen, liveData]);
+  }, [isOpen, liveData, stationAId, stationBId]);
 
   const stationA = useMemo(
     () => getStationById(stationAId) ?? STATIONS[0],
@@ -662,7 +679,17 @@ export function StationDuelModal({
     return () => controller.abort();
   }, [isOpen, stationA, stationB]);
 
-  const effectiveLiveData = liveData && Object.keys(liveData).length > 0 ? liveData : fetchedLiveData;
+  const effectiveLiveData = useMemo<LiveCounterMap>(() => {
+    const merged: LiveCounterMap = { ...fetchedLiveData };
+    if (liveData && typeof liveData === 'object' && !Array.isArray(liveData)) {
+      for (const key of Object.keys(liveData)) {
+        if (Object.prototype.hasOwnProperty.call(liveData, key)) {
+          merged[key] = liveData[key];
+        }
+      }
+    }
+    return merged;
+  }, [fetchedLiveData, liveData]);
 
   const summary = useMemo(
     () =>
@@ -801,8 +828,12 @@ export function StationDuelModal({
       : 50;
   const sharePctB = 100 - sharePctA;
 
-  const corridorColorA = DUEL_CORRIDOR_COLORS[stationA.corridor] ?? DEFAULT_CORRIDOR_COLOR;
-  const corridorColorB = DUEL_CORRIDOR_COLORS[stationB.corridor] ?? DEFAULT_CORRIDOR_COLOR;
+  const corridorColorA = Object.prototype.hasOwnProperty.call(DUEL_CORRIDOR_COLORS, stationA.corridor)
+    ? DUEL_CORRIDOR_COLORS[stationA.corridor]
+    : DEFAULT_CORRIDOR_COLOR;
+  const corridorColorB = Object.prototype.hasOwnProperty.call(DUEL_CORRIDOR_COLORS, stationB.corridor)
+    ? DUEL_CORRIDOR_COLORS[stationB.corridor]
+    : DEFAULT_CORRIDOR_COLOR;
 
   const renderWinnerLabel = (winner: 'A' | 'B' | 'tie') => {
     if (winner === 'tie') return t('duelTie');
@@ -908,6 +939,7 @@ export function StationDuelModal({
               <p
                 id="duel-copy-fallback"
                 data-testid="duel-copy-fallback"
+                role="note"
                 tabIndex={0}
                 aria-label={t('duelShareLink', { pair: `${stationA.id},${stationB.id}` })}
                 className={`mt-3 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${

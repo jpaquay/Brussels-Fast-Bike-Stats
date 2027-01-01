@@ -400,14 +400,18 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
   const shareUrl = getSafeShareUrl();
+  const safeSelectedStationId =
+    typeof selectedStationId === 'string'
+      ? selectedStationId.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+      : '';
   const summaryText = [
     `🚴 ${t('appTitle')} (${dateStamp})`,
     `${t('snapshotYtd')}: ${ytdStr}`,
     `${t('snapshotToday')}: ${todayStr} (+${formatNumber(safeNonNegative(hourTotal))}/h)`,
     `${t('snapshotRideability')}: ${rideabilityStr}`,
     `${t('snapshotCo2')}: ${co2Display} | ${kmStr} | ${carsStr} ${t('carTripsDisplacedLabel')}`,
-    selectedStationId
-      ? t('snapshotStationPrefix', { id: selectedStationId })
+    safeSelectedStationId
+      ? t('snapshotStationPrefix', { id: safeSelectedStationId })
       : `${t('snapshotTopCorridor')}: ${topCorridorStr}`,
     shareUrl,
   ].join('\n');
@@ -788,6 +792,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
               <p
                 id="share-copy-fallback"
                 data-testid="share-copy-fallback"
+                role="note"
                 tabIndex={0}
                 aria-label={t('copySummary')}
                 className={`mt-2 px-3 py-2 rounded-xl text-xs font-mono break-all select-all border focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${

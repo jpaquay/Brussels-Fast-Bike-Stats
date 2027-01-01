@@ -27,6 +27,8 @@ const KEY_TO_TAB: Readonly<Record<string, ShortcutTab>> = {
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const EDITABLE_ROLES = new Set(['textbox', 'combobox', 'searchbox', 'spinbutton']);
+const NON_CONTENTEDITABLE_SELECTOR =
+  'input, textarea, select, [role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
 const EDITABLE_SELECTOR =
   'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="searchbox"], [role="spinbutton"]';
 
@@ -61,6 +63,7 @@ interface ElementLike {
 export function isEditableTarget(target: EventTarget | null | undefined): boolean {
   let current: EventTarget | null | undefined = target;
   const visited = new Set<object>();
+  let sawContentEditableFalse = false;
 
   while (current && typeof current === 'object') {
     if (visited.has(current)) return false;
@@ -76,7 +79,7 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
       // Ignore hostile or cross-origin tagName getters
     }
     try {
-      if (el.isContentEditable === true) {
+      if (el.isContentEditable === true && !sawContentEditableFalse) {
         return true;
       }
     } catch {
@@ -87,7 +90,12 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
         const contentEditable = el.getAttribute('contenteditable');
         if (typeof contentEditable === 'string') {
           const normalized = contentEditable.trim().toLowerCase();
-          if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+          if (normalized === 'false') {
+            sawContentEditableFalse = true;
+          } else if (
+            !sawContentEditableFalse &&
+            (normalized === '' || normalized === 'true' || normalized === 'plaintext-only')
+          ) {
             return true;
           }
         }
@@ -99,9 +107,23 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
         // Ignore getAttribute errors in synthetic or cross-origin DOM nodes
       }
     }
+    const nextParent = (() => {
+      try {
+        return el.parentElement ?? el.parentNode;
+      } catch {
+        return undefined;
+      }
+    })();
+
     if (typeof el.closest === 'function') {
       try {
-        if (el.closest(EDITABLE_SELECTOR)) return true;
+        if (el.closest(NON_CONTENTEDITABLE_SELECTOR)) return true;
+        // Only fall back to closest(EDITABLE_SELECTOR) when we cannot continue
+        // walking parent nodes ourselves, so a contenteditable="false" island
+        // nested inside contenteditable="true" is never bypassed.
+        if (!sawContentEditableFalse && !nextParent && el.closest(EDITABLE_SELECTOR)) {
+          return true;
+        }
       } catch {
         // Ignore selector errors in synthetic DOM mocks
       }
@@ -109,11 +131,7 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
     // Continue walking parentElement (falling back to parentNode for non-Element
     // nodes in synthetic mocks) and case/whitespace-padded attributes that CSS
     // attribute selectors may miss.
-    try {
-      current = el.parentElement ?? el.parentNode;
-    } catch {
-      return false;
-    }
+    current = nextParent;
   }
 
   return false;
