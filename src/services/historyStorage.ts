@@ -399,7 +399,7 @@ function resolveFileTimestamp(filePath: string, ...candidates: unknown[]): strin
     }
   }
   try {
-    return fs.statSync(filePath).mtime.toISOString();
+    return fs.lstatSync(filePath).mtime.toISOString();
   } catch {
     return new Date().toISOString();
   }
@@ -460,21 +460,17 @@ export function sanitizeHistoryRecords(
     const entry = entryRes.value;
     if (Array.isArray(entry)) {
       // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
-      const cleanSeries: number[] = [];
-      let limit = 0;
+      let maxLen = 0;
       try {
-        limit = Math.min(entry.length, MAX_HISTORY_RECORDS);
+        maxLen = Math.min(entry.length, MAX_HISTORY_RECORDS);
       } catch {
-        limit = 0;
+        maxLen = 0;
       }
-      for (let i = 0; i < limit; i++) {
-        let v: unknown;
-        try {
-          if (!Object.prototype.hasOwnProperty.call(entry, i)) continue;
-          v = entry[i];
-        } catch {
-          continue;
-        }
+      const cleanSeries: number[] = [];
+      for (let i = 0; i < maxLen; i++) {
+        const itemRes = safeReadOwn(entry as unknown as Record<string, unknown>, String(i));
+        if (!itemRes.ok) continue;
+        const v = itemRes.value;
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_SNAPSHOT_DAY_COUNT) {
           cleanSeries.push(normalizeRoundedCount(v));
         }
@@ -591,23 +587,28 @@ export async function getHistoricalCounts(
     if (!fetchRes || !fetchRes.ok) {
       cancelResponseBodySafe(fetchRes);
     } else {
-      const text = await fetchRes.text();
-      const trimmed = text.trimStart();
-      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-        const json = JSON.parse(trimmed);
-        if (isPlainRecord(json) && isPlainRecord(json.data)) {
-          const sanitized = sanitizeHistoryRecords(json.data, featureID);
-          if (Object.keys(sanitized).length > 0) {
-            const enriched = withHistoryFreshness(
-              sanitized,
-              'live',
-              new Date().toISOString(),
-              featureID,
-              startDate,
-              endDate
-            );
-            persistCache(fileName, enriched).catch(console.error);
-            return enriched;
+      const contentType = (fetchRes.headers?.get?.('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+        cancelResponseBodySafe(fetchRes);
+      } else {
+        const text = await fetchRes.text();
+        const trimmed = text.trimStart();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          const json = JSON.parse(trimmed);
+          if (isPlainRecord(json) && isPlainRecord(json.data)) {
+            const sanitized = sanitizeHistoryRecords(json.data, featureID);
+            if (Object.keys(sanitized).length > 0) {
+              const enriched = withHistoryFreshness(
+                sanitized,
+                'live',
+                new Date().toISOString(),
+                featureID,
+                startDate,
+                endDate
+              );
+              persistCache(fileName, enriched).catch(console.error);
+              return enriched;
+            }
           }
         }
       }
@@ -700,7 +701,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
       ...(typeof cntTime === 'string' && cntTime.length > 0 ? { cnt_time: cntTime } : {})
     };
   }
-  if (yearSum === 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;
+  if (yearSum === 0 || daySum === 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;
 
   const snapshot = {
     date: todayIso,

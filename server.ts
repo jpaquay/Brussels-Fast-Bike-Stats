@@ -97,6 +97,21 @@ function isUpstreamTimeoutError(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+function cancelResponseBodySafe(res: unknown): void {
+  if (!res || typeof res !== "object") return;
+  try {
+    const body = (res as { body?: { cancel?: () => unknown } }).body;
+    if (body && typeof body.cancel === "function") {
+      const result = body.cancel();
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
+        (result as Promise<unknown>).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort stream cleanup
+  }
+}
+
 function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
@@ -138,7 +153,11 @@ const WS_MAX_INVALID_FRAMES = 10;
 const UPSTREAM_FETCH_TIMEOUT_MS = 8_000;
 const BOT_UA_PATTERN = /(curl|wget|python-requests|scrapy|go-http-client|httpclient|libwww)/i;
 const ALLOWED_ASPECT_RATIOS = new Set(["1:1", "16:9", "4:3", "3:4", "9:16"]);
-const BASE64_AUDIO_PATTERN = /^[A-Za-z0-9+/=]+$/;
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+function isValidBase64(value: string): boolean {
+  return value.length > 0 && value.length % 4 === 0 && BASE64_PATTERN.test(value);
+}
 
 let globalDailyLlmCount = 0;
 let globalDailyResetAt = Date.now() + 86_400_000;
@@ -266,6 +285,9 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
   const hits = new Map<string, { count: number; resetAt: number }>();
   rateLimiterResetters.push(() => hits.clear());
   return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.method === "OPTIONS") {
+      return next();
+    }
     const ip = getClientIp(req);
     const now = Date.now();
     const entry = hits.get(ip);
@@ -303,6 +325,9 @@ function getOrResetQuota(
 
 // Multi-tier Public Agent Pre-Guard (Bot UA filter + read-only quota check; quota is charged ONLY on cache miss)
 function publicAgentGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (req.method === "OPTIONS") {
+    return next();
+  }
   const now = Date.now();
   const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].trim().toLowerCase() : "";
 
@@ -578,6 +603,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
+      cancelResponseBodySafe(fetchRes);
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Upstream telemetry service returned an error" });
     }
@@ -587,8 +613,13 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
         upstreamContentType.includes("text/html") ||
         upstreamContentType.includes("application/xhtml+xml") ||
         upstreamContentType.includes("image/svg+xml") ||
-        upstreamContentType.includes("text/xml")
+        upstreamContentType.includes("text/xml") ||
+        upstreamContentType.includes("application/xml") ||
+        upstreamContentType.includes("text/javascript") ||
+        upstreamContentType.includes("application/javascript") ||
+        upstreamContentType.includes("application/ecmascript")
       ) {
+        cancelResponseBodySafe(fetchRes);
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
       }
@@ -1019,7 +1050,7 @@ app.post("/api/image", async (req, res) => {
       for (const part of response.candidates[0].content.parts) {
         const inlineData = part?.inlineData;
         const cleanData = typeof inlineData?.data === "string" ? inlineData.data.replace(/\s+/g, "") : "";
-        if (cleanData.length > 0 && BASE64_AUDIO_PATTERN.test(cleanData)) {
+        if (isValidBase64(cleanData)) {
           const rawMime = typeof inlineData?.mimeType === "string" ? inlineData.mimeType.trim().toLowerCase() : "";
           const mimeType = ALLOWED_IMAGE_MIME_TYPES.has(rawMime) ? rawMime : "image/png";
           imageUrl = `data:${mimeType};base64,${cleanData}`;
@@ -1131,6 +1162,7 @@ async function fetchOrServeBikeData(): Promise<{
           signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
         });
         if (!fetchRes.ok) {
+          cancelResponseBodySafe(fetchRes);
           throw new Error(`Upstream HTTP ${fetchRes.status}`);
         }
         const data = await fetchRes.json();
@@ -1197,6 +1229,7 @@ app.get("/api/bike-devices", async (req, res) => {
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
+      cancelResponseBodySafe(fetchRes);
       throw new Error(`Upstream HTTP ${fetchRes.status}`);
     }
     const data = await fetchRes.json();
@@ -1240,6 +1273,7 @@ app.get("/api/bike-history", async (req, res) => {
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
+      cancelResponseBodySafe(fetchRes);
       throw new Error(`Upstream HTTP ${fetchRes.status}`);
     }
     const data = await fetchRes.json();
@@ -1936,9 +1970,8 @@ async function startStandaloneServer() {
           let handled = false;
           if (
             typeof parsed.audio === "string" &&
-            parsed.audio.length > 0 &&
             parsed.audio.length <= 65536 &&
-            BASE64_AUDIO_PATTERN.test(parsed.audio)
+            isValidBase64(parsed.audio)
           ) {
             resetIdleTimeout();
             session.sendRealtimeInput({

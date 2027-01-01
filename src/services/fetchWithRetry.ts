@@ -197,6 +197,13 @@ export async function fetchWithRetry(
     throw createAbortError(callerSignal);
   }
 
+  // Snapshot non-signal request properties once so a hostile signal getter is never re-invoked per retry.
+  const baseInit: RequestInit = {};
+  for (const key of Object.keys(safeInit)) {
+    if (key === 'signal') continue;
+    (baseInit as Record<string, unknown>)[key] = (safeInit as Record<string, unknown>)[key];
+  }
+
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     let attemptController: AbortController | null = null;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -219,9 +226,9 @@ export async function fetchWithRetry(
       attemptController = null;
     };
 
-    const requestInit: RequestInit = { ...safeInit };
+    const requestInit: RequestInit = { ...baseInit };
     let retryAfterMs: number | null = null;
-    let nonRetryableError = false;
+    let listenerError: unknown = null;
 
     try {
       if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
@@ -238,13 +245,14 @@ export async function fetchWithRetry(
           };
           try {
             callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
-          } catch (listenerErr) {
+          } catch (err) {
+            onCallerAbort = null;
+            listenerError = err;
             cleanupAttempt();
             if (safeIsAborted(callerSignal)) {
               throw createAbortError(callerSignal);
             }
-            nonRetryableError = true;
-            throw listenerErr;
+            throw err;
           }
           if (safeIsAborted(callerSignal)) {
             cleanupAttempt();
@@ -295,12 +303,12 @@ export async function fetchWithRetry(
     } catch (err) {
       cleanupAttempt();
 
-      // Caller cancellation or non-retryable listener failure always wins — never retry.
-      if (nonRetryableError) {
-        throw err instanceof Error ? err : new Error(safeErrorMessage(err));
-      }
+      // Caller cancellation or non-standard signal setup failure always fails immediately — never retry.
       if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
+      }
+      if (listenerError !== null && err === listenerError) {
+        throw err instanceof Error ? err : new Error(safeErrorMessage(err));
       }
 
       if (attempt >= maxRetries) {

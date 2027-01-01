@@ -144,7 +144,7 @@ const ENCODED_EMAIL_PII_RE =
   /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
 const JWT_PII_RE = /\beyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
 const TOKEN_PII_RE =
-  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,})(?=$|[^a-z0-9_-])/i;
+  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|bearer\s+[a-z0-9._~+/-]{8,})(?=$|[^a-z0-9_-])/i;
 const IPV4_PII_RE = /(?<![0-9])(?:\d{1,3}\.){3}\d{1,3}(?![0-9])/;
 const IPV6_PII_RE =
   /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
@@ -165,8 +165,7 @@ function safeGetOwn(
   }
 }
 
-export function isLikelyPii(val: string): boolean {
-  if (typeof val !== 'string' || !val) return false;
+function matchesAnyPiiPattern(val: string): boolean {
   return (
     EMAIL_PII_RE.test(val) ||
     ENCODED_EMAIL_PII_RE.test(val) ||
@@ -175,6 +174,24 @@ export function isLikelyPii(val: string): boolean {
     IPV4_PII_RE.test(val) ||
     IPV6_PII_RE.test(val)
   );
+}
+
+export function isLikelyPii(val: string): boolean {
+  if (typeof val !== 'string' || !val) return false;
+  if (matchesAnyPiiPattern(val)) return true;
+  let current = val;
+  for (let pass = 0; pass < 4; pass++) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      break;
+    }
+    if (decoded === current) break;
+    if (matchesAnyPiiPattern(decoded)) return true;
+    current = decoded;
+  }
+  return false;
 }
 
 export function sanitizeAnalyticsValue(val: unknown): string {

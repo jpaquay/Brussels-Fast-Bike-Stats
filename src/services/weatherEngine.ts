@@ -417,7 +417,7 @@ export function computeBestRideWindow(
       clamp(toFiniteNumber(a.windGusts, 0), 0, WIND_MAX_KMH),
       clamp(toFiniteNumber(b.windGusts, 0), 0, WIND_MAX_KMH)
     );
-    const daylightBonus = (a.isDay ? 2 : 0) + (b.isDay ? 2 : 0);
+    const daylightBonus = (a.isDay === true ? 2 : 0) + (b.isDay === true ? 2 : 0);
 
     // Composite objective favors highest rideability while explicitly penalizing rain & wind gusts
     const composite =
@@ -924,21 +924,26 @@ async function fetchAndCacheWeather(
     throw new Error(`Open-Meteo HTTP ${res?.status ?? "unknown"}`);
   }
   const raw = await res.json();
-  const hasValidCurrent =
-    raw &&
-    typeof raw === "object" &&
-    !Array.isArray(raw) &&
-    (raw as { current?: unknown }).current &&
-    typeof (raw as { current?: unknown }).current === "object" &&
-    !Array.isArray((raw as { current?: unknown }).current) &&
-    Number.isFinite(
-      toFiniteNumber(((raw as { current: Record<string, unknown> }).current).temperature_2m, NaN)
-    );
+  let hasError = false;
+  let hasValidCurrent = false;
+  try {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      hasError = Boolean((raw as { error?: unknown }).error);
+      const cur = (raw as { current?: unknown }).current;
+      if (cur && typeof cur === "object" && !Array.isArray(cur)) {
+        hasValidCurrent = Number.isFinite(
+          toFiniteNumber((cur as Record<string, unknown>).temperature_2m, NaN)
+        );
+      }
+    }
+  } catch {
+    throw new Error("Invalid Open-Meteo payload");
+  }
   if (
     !raw ||
     typeof raw !== "object" ||
     Array.isArray(raw) ||
-    Boolean((raw as { error?: unknown }).error) ||
+    hasError ||
     !hasValidCurrent
   ) {
     throw new Error("Invalid Open-Meteo payload");

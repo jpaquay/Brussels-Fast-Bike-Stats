@@ -43,7 +43,7 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 ] as const;
 
 const FORMULA_TRIGGER_RE =
-  /^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/;
+  /^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
 
 function safeToString(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -572,14 +572,20 @@ export function formatCorridorReportAsJson(
   report: CorridorIntelligenceReport,
   options?: { pretty?: boolean }
 ): string {
+  let generatedAt = new Date().toISOString();
+  try {
+    const rawGeneratedAt = report?.generatedAt;
+    if (typeof rawGeneratedAt === 'string' && rawGeneratedAt.trim().length > 0) {
+      generatedAt = rawGeneratedAt.trim();
+    }
+  } catch {
+    // Fall back to current ISO timestamp if report.generatedAt getter throws
+  }
   const envelope = {
     schema: 'fb.netdev.be/corridor-intelligence/v1',
     license: 'CC-BY-SA-4.0',
     source: 'Brussels Mobility / fb.netdev.be',
-    generatedAt:
-      typeof report?.generatedAt === 'string' && report.generatedAt.trim().length > 0
-        ? report.generatedAt.trim()
-        : new Date().toISOString(),
+    generatedAt,
     data: report ?? null
   };
   const space = options?.pretty ? 2 : undefined;
@@ -587,24 +593,46 @@ export function formatCorridorReportAsJson(
     return JSON.stringify(envelope, null, space);
   } catch {
     const ancestors: object[] = [];
-    return JSON.stringify(
-      envelope,
-      function (_key, value) {
-        if (typeof value === 'bigint') {
-          return value.toString();
-        }
-        if (value && typeof value === 'object') {
-          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
-            ancestors.pop();
-          }
-          if (ancestors.includes(value)) {
-            return '[Circular]';
-          }
-          ancestors.push(value);
-        }
+    const sanitizeForJson = (value: unknown): unknown => {
+      if (typeof value === 'bigint') {
+        return value.toString();
+      }
+      if (!value || typeof value !== 'object') {
         return value;
-      },
-      space
-    );
+      }
+      if (ancestors.includes(value)) {
+        return '[Circular]';
+      }
+      ancestors.push(value);
+      try {
+        if (Array.isArray(value)) {
+          return value.map((item) => {
+            try {
+              return sanitizeForJson(item);
+            } catch {
+              return null;
+            }
+          });
+        }
+        const safeObj: Record<string, unknown> = {};
+        let keys: string[] = [];
+        try {
+          keys = Object.keys(value);
+        } catch {
+          return null;
+        }
+        for (const k of keys) {
+          try {
+            safeObj[k] = sanitizeForJson((value as Record<string, unknown>)[k]);
+          } catch {
+            // Skip properties whose getters throw
+          }
+        }
+        return safeObj;
+      } finally {
+        ancestors.pop();
+      }
+    };
+    return JSON.stringify(sanitizeForJson(envelope), null, space);
   }
 }
