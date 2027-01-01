@@ -152,7 +152,7 @@
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
   var TOKEN_PII_RE =
-    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|bearer(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{16,})/i;
+    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{8,})/i;
   var IPV4_PII_RE = /(?:^|[^a-z0-9.])(?:\d{1,3}\.){3}\d{1,3}(?=$|[^a-z0-9.])/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
@@ -233,7 +233,7 @@
     if (val === undefined || val === null) return '';
     if (typeof val === 'number' && !isFinite(val)) return '';
     if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
-    var str = String(val);
+    var str = String(val).replace(INVISIBLE_CHARS_RE, '');
     if (str.trim().length === 0) return '';
     return str
       .toLowerCase()
@@ -436,7 +436,8 @@
       debugMode = true;
     }
     if (changedUrl && window.history && window.history.replaceState) {
-      window.history.replaceState(null, '', urlObj.pathname + (urlObj.search || '') + (urlObj.hash || ''));
+      var safeReplacePath = urlObj.pathname.replace(/^\/{2,}/, '/');
+      window.history.replaceState(null, '', safeReplacePath + (urlObj.search || '') + (urlObj.hash || ''));
     }
   } catch (_) {}
 

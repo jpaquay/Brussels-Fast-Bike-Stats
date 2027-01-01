@@ -81,7 +81,15 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     res.setHeader("Cache-Control", "no-store");
     return res.status(415).json({ error: "Unsupported Media Type", message: "Unsupported request encoding or charset." });
   }
-  if (err && (err.type === "entity.parse.failed" || err.type === "request.aborted" || err.type === "entity.verify.failed" || err instanceof SyntaxError)) {
+  if (
+    err &&
+    (err.type === "entity.parse.failed" ||
+      err.type === "request.aborted" ||
+      err.type === "entity.verify.failed" ||
+      err.type === "request.size.invalid" ||
+      err.type === "stream.not.readable" ||
+      err instanceof SyntaxError)
+  ) {
     res.setHeader("Cache-Control", "no-store");
     return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
   }
@@ -238,10 +246,13 @@ function sanitizeUserText(raw: unknown, maxLen: number): string {
 
 function hasEmbeddedOrEmptyCredentials(rawUrl: string, parsed: URL): boolean {
   if (parsed.username || parsed.password) return true;
-  const trimmed = rawUrl.trim();
-  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(trimmed);
+  // Match WHATWG URL preprocessing: strip leading/trailing C0 controls & space and remove ASCII tabs/newlines
+  const preprocessed = rawUrl
+    .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "")
+    .replace(/[\t\r\n]+/g, "");
+  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(preprocessed);
   if (!prefixMatch) return false;
-  const rest = trimmed.slice(prefixMatch[0].length);
+  const rest = preprocessed.slice(prefixMatch[0].length);
   const authorityEnd = rest.search(/[/?#\\]/);
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
   return authority.includes("@");
@@ -252,7 +263,7 @@ function parseStrictHostHeader(rawHost: string): string | null {
   if (!trimmed || trimmed.includes("@") || trimmed.includes("..") || /[\s/\\?#]/.test(trimmed)) {
     return null;
   }
-  const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(trimmed);
+  const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::([1-9]\d{0,4}))?$/.exec(trimmed);
   if (!m) return null;
   if (m[2] !== undefined) {
     const port = Number(m[2]);
@@ -460,6 +471,8 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
       }
     }
     const cleaned = current
+      .split("?")[0]
+      .split("#")[0]
       .replace(/\\/g, "/")
       .replace(/\/{2,}/g, "/")
       .split("/")
@@ -603,6 +616,13 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   if (process.env.NODE_ENV !== "production" || disableHostCheck) {
     return true;
   }
+  if (
+    Array.isArray(req.headers["x-forwarded-host"]) ||
+    Array.isArray(req.headers["x-fh-requested-host"]) ||
+    Array.isArray(req.headers.host)
+  ) {
+    return false;
+  }
   const forwardedHostRaw = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : "";
   const fhHostRaw = typeof req.headers["x-fh-requested-host"] === "string" ? req.headers["x-fh-requested-host"] : "";
   const hostRaw = typeof req.headers.host === "string" ? req.headers.host : "";
@@ -616,8 +636,16 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   if (parsedHost === null) {
     return false;
   }
-  const forwardedHost = parseStrictHostHeader(forwardedFirst) || "";
-  const fhHost = parseStrictHostHeader(fhFirst) || "";
+  const parsedForwardedHost = forwardedFirst.trim() ? parseStrictHostHeader(forwardedFirst) : "";
+  if (parsedForwardedHost === null) {
+    return false;
+  }
+  const parsedFhHost = fhFirst.trim() ? parseStrictHostHeader(fhFirst) : "";
+  if (parsedFhHost === null) {
+    return false;
+  }
+  const forwardedHost = parsedForwardedHost;
+  const fhHost = parsedFhHost;
   const hostHeader = parsedHost;
   const viaHeader = viaRaw.toLowerCase();
   const isFirebaseProxy = viaHeader.includes("firebase hosting") || hasFhChannel;
