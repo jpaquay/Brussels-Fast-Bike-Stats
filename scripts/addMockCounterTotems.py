@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counters"))
 SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 MAX_OUTPUT_NAME_LEN = 64
+MAX_IMAGE_DIMENSION = 16384
+MAX_IMAGE_PIXELS = 64_000_000
 WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -35,10 +37,12 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     raise FileNotFoundError(f"Source image not found: {img_path!r}")
   os.makedirs(DEST_DIR, exist_ok=True)
   with Image.open(img_path) as raw_im:
+    w, h = raw_im.size
+    if w <= 0 or h <= 0:
+      raise ValueError(f"Invalid source image dimensions: {w}x{h}")
+    if w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION or w * h > MAX_IMAGE_PIXELS:
+      raise ValueError(f"Invalid source image dimensions: {w}x{h}")
     im = raw_im.convert("RGBA")
-  w, h = im.size
-  if w <= 0 or h <= 0:
-    raise ValueError(f"Invalid source image dimensions: {w}x{h}")
   
   overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
   draw = ImageDraw.Draw(overlay)
@@ -107,9 +111,17 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   if jpg_common != dest_dir_real or webp_common != dest_dir_real:
     raise ValueError(f"Output path escapes destination directory: {out_name!r}")
 
-  open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+  open_flags = (
+      os.O_WRONLY
+      | os.O_CREAT
+      | os.O_TRUNC
+      | getattr(os, "O_NOFOLLOW", 0)
+      | getattr(os, "O_NONBLOCK", 0)
+  )
   jpg_fd = os.open(dest_jpg, open_flags, 0o644)
   try:
+    if not stat.S_ISREG(os.fstat(jpg_fd).st_mode):
+      raise ValueError(f"Refusing to overwrite non-regular destination: {out_name!r}")
     jpg_file = os.fdopen(jpg_fd, "wb")
   except Exception:
     os.close(jpg_fd)
@@ -133,12 +145,13 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   replaced = False
   try:
     subprocess.run(
-        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, "-f", "webp", tmp_webp],
+        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-f", "mjpeg", "-i", dest_jpg, "-f", "webp", tmp_webp],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=True,
         timeout=60,
     )
+    os.chmod(tmp_webp, 0o644)
     os.replace(tmp_webp, dest_webp)
     replaced = True
   except Exception:

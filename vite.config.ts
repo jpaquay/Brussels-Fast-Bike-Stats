@@ -21,6 +21,8 @@ export default defineConfig(() => {
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'X-Permitted-Cross-Domain-Policies': 'none',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-DNS-Prefetch-Control': 'off',
       },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
@@ -38,21 +40,35 @@ export default defineConfig(() => {
           '.npmrc',
           '**/.npmrc',
           '*.{crt,pem,key}',
+          '**/*.{crt,pem,key}',
           '*.{p12,pfx,jks,keystore}',
+          '**/*.{p12,pfx,jks,keystore}',
           '*.{log,bak,swp}',
+          '**/*.{log,bak,swp}',
           '*.{sqlite,sqlite3,db}',
+          '**/*.{sqlite,sqlite3,db}',
           '**/.git',
           '**/.git/**',
           '**/.github/**',
           '**/.firebase/**',
           '**/.gcloud/**',
+          '**/.config/gcloud/**',
           '**/.aws/**',
+          '**/.azure/**',
+          '**/.terraform/**',
           '**/.ssh/**',
           '**/.kube/**',
           '**/.docker/**',
           '**/.gnupg/**',
           '**/.htpasswd',
           '**/.htaccess',
+          '**/.envrc',
+          '**/.pgpass',
+          '**/.my.cnf',
+          '**/.yarnrc*',
+          '**/.pnpmrc',
+          '**/.bunfig.toml',
+          '**/pip.conf',
           '**/id_rsa*',
           '**/id_ed25519*',
           '**/id_ecdsa*',
@@ -61,7 +77,13 @@ export default defineConfig(() => {
           '**/.pypirc',
           '**/service-account*.json',
           '**/credentials.json',
+          '**/application_default_credentials.json',
           '**/*.{tfstate,tfstate.backup}',
+          '**/*.{tfvars,tfvars.json}',
+          '**/docker-compose*.{yml,yaml}',
+          '**/compose*.{yml,yaml}',
+          '**/*.dockerfile',
+          '**/firebase-debug.log*',
           '**/*.map',
           '**/*.tsbuildinfo',
           'tests/**',
@@ -82,6 +104,9 @@ export default defineConfig(() => {
           'firebase.json',
           'deploy.sh',
           'firestore.rules',
+          '**/firestore.indexes.json',
+          '**/storage.rules',
+          '**/database.rules.json',
           'Dockerfile',
           '.dockerignore',
           'AGENTS.md',
@@ -97,6 +122,8 @@ export default defineConfig(() => {
         'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'strict-origin-when-cross-origin',
         'X-Permitted-Cross-Domain-Policies': 'none',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-DNS-Prefetch-Control': 'off',
       },
     },
     build: {
@@ -104,8 +131,8 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (typeof id !== 'string') return;
-            const normalizedId = id.replace(/\\/g, '/');
+            if (typeof id !== 'string' || id.startsWith('\0')) return;
+            const normalizedId = id.replace(/\\/g, '/').split(/[?#]/, 1)[0];
             if (!normalizedId.includes('/node_modules/')) return;
             if (
               normalizedId.includes('/node_modules/react/') ||
