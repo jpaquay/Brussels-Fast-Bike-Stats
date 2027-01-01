@@ -28,7 +28,10 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
   if (cachedVoiceWsBaseUrl === undefined && typeof fetch === 'function') {
     try {
       const res = await fetch('/api/voice-config', {
-        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(1500) : undefined,
+        signal:
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(1500)
+            : undefined,
       });
       if (res.ok) {
         const data = await res.json();
@@ -36,7 +39,21 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
           const trimmed = data.wsUrl.trim();
           try {
             const parsed = new URL(trimmed);
-            if ((parsed.protocol === 'wss:' || parsed.protocol === 'ws:') && parsed.host) {
+            const isSecurePage = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+            const isLoopback =
+              parsed.hostname === 'localhost' ||
+              parsed.hostname === '127.0.0.1' ||
+              parsed.hostname === '[::1]';
+            const protocolOk =
+              parsed.protocol === 'wss:' ||
+              (parsed.protocol === 'ws:' && (!isSecurePage || isLoopback));
+            if (
+              protocolOk &&
+              parsed.host &&
+              !parsed.username &&
+              !parsed.password &&
+              !parsed.hash
+            ) {
               cachedVoiceWsBaseUrl = trimmed;
             }
           } catch {
@@ -675,9 +692,22 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           }
         };
 
-        source.connect(processor);
-        processor.connect(silentGain);
-        silentGain.connect(inputCtx.destination);
+        try {
+          source.connect(processor);
+          processor.connect(silentGain);
+          silentGain.connect(inputCtx.destination);
+        } catch (wireErr) {
+          try {
+            processor.onaudioprocess = null;
+          } catch {}
+          try {
+            processor.disconnect();
+          } catch {}
+          try {
+            silentGain.disconnect();
+          } catch {}
+          throw wireErr;
+        }
         processorRef.current = processor;
         silentGainRef.current = silentGain;
         if (isMountedRef.current) {
@@ -788,7 +818,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
         setIsConnected(false);
         stopAllPlayback();
 
-        if (!resumeRecordingAfterReconnectRef.current) {
+        if (reconnectTimerRef.current === null) {
+          resumeRecordingAfterReconnectRef.current = false;
+          setIsReconnecting(false);
           stopRecording();
         }
       };
@@ -854,8 +886,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
 
             reconnectAttemptsRef.current += 1;
             const delayMs = parseGoAwayDelayMs(timeLeft);
-            const wasRecording = isRecordingRef.current;
-            resumeRecordingAfterReconnectRef.current = wasRecording;
+            resumeRecordingAfterReconnectRef.current = isRecordingRef.current;
             setIsReconnecting(true);
             setGoAwayNotice(
               timeLeft
@@ -870,7 +901,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
               reconnectTimerRef.current = null;
               if (!isMountedRef.current || manualDisconnectRef.current || attemptGen !== connectGenRef.current) return;
               if (wsRef.current && wsRef.current !== ws) return;
-              if (wasRecording) {
+              const shouldResume = isRecordingRef.current;
+              resumeRecordingAfterReconnectRef.current = shouldResume;
+              if (shouldResume) {
                 stopRecording();
               }
               stopAllPlayback();
@@ -900,6 +933,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
 
   const connect = useCallback(async () => {
     reconnectAttemptsRef.current = 0;
+    resumeRecordingAfterReconnectRef.current = false;
     await connectInternal();
   }, [connectInternal]);
 
@@ -908,6 +942,8 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     recordingGenRef.current += 1;
     manualDisconnectRef.current = true;
     resumeRecordingAfterReconnectRef.current = false;
+    inputTurnFinishedRef.current = true;
+    outputTurnFinishedRef.current = true;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -944,6 +980,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       }
       inputTurnTextRef.current = clean;
       inputTurnFinishedRef.current = true;
+      if (!isMountedRef.current) return;
       setInputTranscript(clean);
       setTranscript(clean);
       appendTranscriptHistory('user', clean, true);

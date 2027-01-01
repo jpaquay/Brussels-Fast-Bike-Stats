@@ -51,6 +51,9 @@ export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 30_000;
 
 export function normalizeBaseUrl(raw: string): string {
+  if (typeof raw !== "string") {
+    throw new Error("--base-url must be a non-empty http(s) URL");
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error("--base-url must be a non-empty http(s) URL");
@@ -63,6 +66,12 @@ export function normalizeBaseUrl(raw: string): string {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`Unsupported protocol "${parsed.protocol}" in --base-url; expected http: or https:`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Credentials are not allowed in --base-url");
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error("--base-url must not include query parameters or URL fragments");
   }
   // Strip trailing slashes while preserving any base path
   const serialized = parsed.toString().replace(/\/+$/, "");
@@ -139,13 +148,23 @@ export function isCacheControlSane(
   if (/\bimmutable\b/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
-  const maxAgeMatch = normalized.match(/(?:^|[,\s])max-age\s*=\s*(\d+)/i);
-  if (maxAgeMatch) {
-    const maxAge = Number(maxAgeMatch[1]);
-    if (Number.isFinite(maxAge) && maxAge > maxAllowedMaxAgeSeconds) {
+  const directives = [
+    ...normalized.matchAll(/(?:^|[,\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"|([^,\s]*))/gi),
+  ];
+  for (const match of directives) {
+    const name = match[1].toLowerCase();
+    const rawVal = match[2] ?? match[3] ?? "";
+    if (!/^\d+$/.test(rawVal)) {
       return {
         ok: false,
-        reason: `max-age=${maxAge}s exceeds ${maxAllowedMaxAgeSeconds}s ("${normalized}")`,
+        reason: `invalid ${name} value "${rawVal}" ("${normalized}")`,
+      };
+    }
+    const maxAge = Number(rawVal);
+    if (!Number.isFinite(maxAge) || maxAge > maxAllowedMaxAgeSeconds) {
+      return {
+        ok: false,
+        reason: `${name}=${rawVal}s exceeds ${maxAllowedMaxAgeSeconds}s ("${normalized}")`,
       };
     }
   }
@@ -179,6 +198,17 @@ async function safeGet(
         Accept: "*/*",
       },
     });
+    if (response.redirected && response.url && url.startsWith("https://")) {
+      try {
+        const finalUrl = new URL(response.url);
+        if (finalUrl.protocol !== "https:") {
+          void response.body?.cancel?.().catch(() => {});
+          return { error: `Insecure redirect protocol downgrade to ${finalUrl.protocol}` };
+        }
+      } catch {
+        // Ignore unparseable synthetic response URLs
+      }
+    }
     return { response };
   } catch (err: unknown) {
     const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -186,10 +216,32 @@ async function safeGet(
   }
 }
 
+async function safeReadText(response: Response): Promise<{ text?: string; error?: string }> {
+  try {
+    return { text: await response.text() };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    return { error: message };
+  }
+}
+
+function cancelBodyQuietly(response: Response): void {
+  try {
+    const promise = response.body?.cancel?.();
+    if (promise && typeof promise.catch === "function") {
+      promise.catch(() => {});
+    }
+  } catch {
+    // Ignore body cancellation errors
+  }
+}
+
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  const match = hsts.match(/(?:^|[;\s])max-age\s*=\s*(\d+)/i);
-  return Boolean(match && Number(match[1]) > 0);
+  const matches = [...hsts.matchAll(/(?:^|[;\s])max-age\s*=\s*(?:"(\d+)"|(\d+))(?=$|[\s;])/gi)];
+  if (matches.length !== 1) return false;
+  const value = Number(matches[0][1] ?? matches[0][2]);
+  return Number.isFinite(value) && value > 0;
 }
 
 export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditReport> {
@@ -268,7 +320,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         description: "Content-Security-Policy omits unpkg.com",
         passed: Boolean(csp && !hasUnpkg),
         expected: "absent unpkg.com",
-        actual: hasUnpkg ? "leaked unpkg.com in CSP" : "clean",
+        actual: !csp ? "missing CSP" : hasUnpkg ? "leaked unpkg.com in CSP" : "clean",
       });
 
       const referrerPolicy = response.headers.get("referrer-policy");
@@ -292,6 +344,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
 
       checks.push(checkNoXPoweredBy(endpoint, "home", response.headers));
+      cancelBodyQuietly(response);
     }
   }
 
@@ -332,22 +385,32 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
           : contentType || "missing",
       });
 
-      const bodyText = await response.text();
+      const { text: bodyText, error: bodyError } = await safeReadText(response);
       let jsonPassed = false;
       let jsonActual = "";
-      try {
-        const parsed = JSON.parse(bodyText) as { status?: unknown };
-        if (parsed && typeof parsed === "object" && parsed.status === "ok") {
-          jsonPassed = true;
-          jsonActual = 'valid JSON with status="ok"';
-        } else {
-          jsonActual = `JSON missing status="ok" (got status=${JSON.stringify(parsed?.status)})`;
+      if (bodyError !== undefined || bodyText === undefined) {
+        jsonActual = `body read failed (${bodyError ?? "unknown error"})`;
+      } else {
+        try {
+          const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            Object.prototype.hasOwnProperty.call(parsed, "status") &&
+            parsed.status === "ok"
+          ) {
+            jsonPassed = true;
+            jsonActual = 'valid JSON with status="ok"';
+          } else {
+            jsonActual = `JSON missing status="ok" (got status=${JSON.stringify(parsed?.status)})`;
+          }
+        } catch {
+          const looksLikeHtml = /^\s*<(?:!doctype|html)/i.test(bodyText);
+          jsonActual = looksLikeHtml
+            ? "HTML document returned instead of JSON (SPA fallback)"
+            : `invalid JSON (${bodyText.slice(0, 60).replace(/\s+/g, " ").trim() || "empty body"})`;
         }
-      } catch {
-        const looksLikeHtml = /^\s*<(?:!doctype|html)/i.test(bodyText);
-        jsonActual = looksLikeHtml
-          ? "HTML document returned instead of JSON (SPA fallback)"
-          : `invalid JSON (${bodyText.slice(0, 60).replace(/\s+/g, " ").trim() || "empty body"})`;
       }
       checks.push({
         id: "healthz-json-body",
@@ -397,6 +460,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
 
       checks.push(checkNoXPoweredBy(endpoint, "nd-analytics", response.headers));
+      cancelBodyQuietly(response);
     }
   }
 
@@ -435,6 +499,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
 
       checks.push(checkNoXPoweredBy(endpoint, "sw", response.headers));
+      cancelBodyQuietly(response);
     }
   }
 
@@ -455,22 +520,36 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
     } else {
       const ct = (response.headers.get("content-type") ?? "").toLowerCase();
-      const bodyText = await response.text();
-      const looksLikeHtml = /^\s*<(?:!doctype|html)/i.test(bodyText) || /text\/html/i.test(ct);
-      const looksExposed =
-        response.status === 200 &&
-        !looksLikeHtml &&
-        bodyText.trim().length > 0;
-      checks.push({
-        id: `${idPrefix}-not-exposed`,
-        endpoint,
-        description: `${endpoint} must not expose backend source or sourcemaps`,
-        passed: !looksExposed,
-        expected: "non-200 or SPA HTML fallback",
-        actual: looksExposed
-          ? `EXPOSED HTTP ${response.status} (${ct || "unknown"}, ${bodyText.length} bytes)`
-          : `HTTP ${response.status} (${ct || "no content-type"})`,
-      });
+      const { text: bodyText, error: bodyError } = await safeReadText(response);
+      if (bodyError !== undefined || bodyText === undefined) {
+        checks.push({
+          id: `${idPrefix}-not-exposed`,
+          endpoint,
+          description: `${endpoint} must not expose backend source or sourcemaps`,
+          passed: false,
+          expected: "non-200 or SPA HTML fallback",
+          actual: `body read failed (${bodyError ?? "unknown error"})`,
+        });
+      } else {
+        const trimmedStart = bodyText.trimStart();
+        const looksLikeHtml =
+          /^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
+          (/text\/html/i.test(ct) && trimmedStart.startsWith("<"));
+        const looksExposed =
+          response.status === 200 &&
+          !looksLikeHtml &&
+          trimmedStart.length > 0;
+        checks.push({
+          id: `${idPrefix}-not-exposed`,
+          endpoint,
+          description: `${endpoint} must not expose backend source or sourcemaps`,
+          passed: !looksExposed,
+          expected: "non-200 or SPA HTML fallback",
+          actual: looksExposed
+            ? `EXPOSED HTTP ${response.status} (${ct || "unknown"}, ${bodyText.length} bytes)`
+            : `HTTP ${response.status} (${ct || "no content-type"})`,
+        });
+      }
     }
   }
 
@@ -492,7 +571,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
 }
 
 function escapeMarkdownCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return value.replace(/\|/g, "\\|").replace(/\r?\n|\r/g, " ");
 }
 
 export function formatMarkdownReport(report: AuditReport): string {

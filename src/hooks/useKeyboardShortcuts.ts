@@ -75,14 +75,14 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
     }
     if (typeof el.getAttribute === 'function') {
       const contentEditable = el.getAttribute('contenteditable');
-      if (contentEditable !== null) {
+      if (typeof contentEditable === 'string') {
         const normalized = contentEditable.trim().toLowerCase();
         if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
           return true;
         }
       }
       const role = el.getAttribute('role');
-      if (role !== null && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
+      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
         return true;
       }
     }
@@ -146,7 +146,7 @@ export function resolveAppShortcut(event: KeyboardEventLike): AppShortcutAction 
   if (typeof event.key !== 'string' || event.key.length !== 1) return null;
 
   const key = event.key.toLowerCase();
-  const tab = KEY_TO_TAB[key];
+  const tab = Object.prototype.hasOwnProperty.call(KEY_TO_TAB, key) ? KEY_TO_TAB[key] : undefined;
   if (tab) {
     return { type: 'tab', tab, key };
   }
