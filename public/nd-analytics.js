@@ -152,7 +152,7 @@
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
   var TOKEN_PII_RE =
-    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{8,})/i;
+    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|whsec_[0-9a-z]{20,}|shp(?:at|ca|pa|ss)_[0-9a-f]{32}|re_[0-9a-z_]{20,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{8,})/i;
   var IPV4_PII_RE = /(?:^|[^a-z0-9.])(?:\d{1,3}\.){3}\d{1,3}(?=$|[^a-z0-9.])/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
@@ -363,8 +363,20 @@
     try {
       var raw = document.cookie;
       if (!raw || typeof raw !== 'string') return null;
-      var m = raw.match(new RegExp('(?:^|;\\s*)' + name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&') + '=([^;]*)'));
-      return m ? decodeURIComponent(m[1]) : null;
+      var parts = raw.split(';');
+      var firstMatch = null;
+      for (var i = 0; i < parts.length; i++) {
+        var seg = parts[i].trim();
+        if (!seg) continue;
+        var eq = seg.indexOf('=');
+        if (eq === -1) continue;
+        var key = seg.slice(0, eq).trim();
+        if (key !== name) continue;
+        var val = decodeURIComponent(seg.slice(eq + 1)).trim();
+        if (firstMatch === null) firstMatch = val;
+        if (name === CONSENT_COOKIE && val === 'denied') return 'denied';
+      }
+      return firstMatch;
     } catch (_) {
       return null;
     }
@@ -397,7 +409,8 @@
           cname === '_gid' ||
           cname === '_gat' ||
           cname.indexOf('_gat_') === 0 ||
-          cname.indexOf('_gac_') === 0
+          cname.indexOf('_gac_') === 0 ||
+          cname.indexOf('_gcl_') === 0
         ) {
           document.cookie = cname + '=; Domain=' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
           document.cookie = cname + '=; Domain=.' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
@@ -436,7 +449,7 @@
       debugMode = true;
     }
     if (changedUrl && window.history && window.history.replaceState) {
-      var safeReplacePath = urlObj.pathname.replace(/^\/{2,}/, '/');
+      var safeReplacePath = urlObj.pathname.replace(/^[/\\]+/, '/');
       window.history.replaceState(null, '', safeReplacePath + (urlObj.search || '') + (urlObj.hash || ''));
     }
   } catch (_) {}
@@ -815,7 +828,7 @@
           authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
         }
         if (authority.indexOf('@') !== -1) return;
-        var dh = dest.hostname.toLowerCase();
+        var dh = dest.hostname.toLowerCase().replace(/\.$/, '');
         if ((dh === 'linkedin.com' || dh.endsWith('.linkedin.com')) && /\/in\//i.test(dest.pathname)) {
           safeTrack('contact_intent', { method: 'linkedin' });
           return;

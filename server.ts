@@ -632,6 +632,13 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   const forwardedFirst = forwardedHostRaw.split(",")[0] || "";
   const fhFirst = fhHostRaw.split(",")[0] || "";
   const hostFirst = hostRaw.split(",")[0] || "";
+  if (
+    (forwardedHostRaw.trim() && !forwardedFirst.trim()) ||
+    (fhHostRaw.trim() && !fhFirst.trim()) ||
+    (hostRaw.trim() && !hostFirst.trim())
+  ) {
+    return false;
+  }
   const parsedHost = hostFirst.trim() ? parseStrictHostHeader(hostFirst) : "";
   if (parsedHost === null) {
     return false;
@@ -689,6 +696,7 @@ app.use((req, res, next) => {
   }
 
   if (req.method === "OPTIONS") {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(204).end();
   }
 
@@ -796,7 +804,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       }
       const rawContentLength = fetchRes.headers?.get?.("content-length");
       if (typeof rawContentLength === "string" && rawContentLength.trim() !== "") {
-        const clParts = rawContentLength.split(",").map((p) => p.trim()).filter(Boolean);
+        const clParts = rawContentLength.split(",").map((p) => p.trim());
         const invalidCl = clParts.length === 0 || clParts.some((p) => !/^\d+$/.test(p));
         const uniqueLengths = new Set(clParts.map((p) => Number(p)));
         const maxDeclaredLen = invalidCl ? Infinity : Math.max(...uniqueLengths);
@@ -1687,7 +1695,10 @@ app.get("/api/corridors", async (_req, res) => {
   corridorRollups.sort((a, b) => b.totalDayCount - a.totalDayCount);
 
   res.setHeader("X-Data-Source", source);
-  res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
+  res.setHeader(
+    "Cache-Control",
+    source === "fallback" ? "no-store" : "public, max-age=30, stale-while-revalidate=300"
+  );
   res.json({
     updatedAt: new Date().toISOString(),
     source,
@@ -1767,7 +1778,7 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", 'attachment; filename="brussels-bike-counters-live.csv"');
   res.setHeader("X-Data-Source", source);
-  res.setHeader("Cache-Control", "public, max-age=30");
+  res.setHeader("Cache-Control", source === "fallback" ? "no-store" : "public, max-age=30");
   res.status(200).send(rows.join("\r\n") + "\r\n");
 });
 
