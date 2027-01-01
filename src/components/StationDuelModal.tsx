@@ -327,7 +327,7 @@ function extractDailyMap(raw: unknown): Record<string, number> {
 
   const map: Record<string, number> = Object.create(null);
   for (const entry of entries) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const item = entry as Record<string, unknown>;
     const rawDate = item.count_date ?? item.date ?? item.day ?? item.cnt_date;
     if (typeof rawDate !== 'string' && typeof rawDate !== 'number') continue;
@@ -471,16 +471,19 @@ export function StationDuelModal({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOpenRef = useRef<boolean>(isOpen);
   const isMountedRef = useRef<boolean>(true);
+  const copySessionRef = useRef<number>(0);
   isOpenRef.current = isOpen;
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      copySessionRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    copySessionRef.current += 1;
     if (!isOpen) {
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
@@ -491,6 +494,7 @@ export function StationDuelModal({
       setSelectionAnnouncement('');
     }
     return () => {
+      copySessionRef.current += 1;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -528,6 +532,7 @@ export function StationDuelModal({
 
   // Clear stale copy/fallback state when switching station pairs
   useEffect(() => {
+    copySessionRef.current += 1;
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -592,12 +597,12 @@ export function StationDuelModal({
         `/api/bike-history-query?featureID=${encodeURIComponent(stationA.id)}&startDate=${startParam}&endDate=${endParam}`,
         { signal: controller.signal },
         { retries: 1 }
-      ).then((r) => (r.ok ? r.json() : null)),
+      ).then((r) => (r?.ok ? r.json() : null)),
       fetchWithRetry(
         `/api/bike-history-query?featureID=${encodeURIComponent(stationB.id)}&startDate=${startParam}&endDate=${endParam}`,
         { signal: controller.signal },
         { retries: 1 }
-      ).then((r) => (r.ok ? r.json() : null))
+      ).then((r) => (r?.ok ? r.json() : null))
     ])
       .then(([rawA, rawB]) => {
         if (controller.signal.aborted) return;
@@ -668,6 +673,7 @@ export function StationDuelModal({
   );
 
   const handleCopyShareLink = async () => {
+    const session = copySessionRef.current;
     trackEvent('station_duel', {
       station_id: stationA.id,
       compare_station_id: stationB.id,
@@ -683,11 +689,13 @@ export function StationDuelModal({
       didCopy = false;
     }
 
+    if (!isMountedRef.current || !isOpenRef.current || copySessionRef.current !== session) return;
+
     if (!didCopy) {
       didCopy = fallbackExecCopy(shareUrl);
     }
 
-    if (!isMountedRef.current || !isOpenRef.current) return;
+    if (!isMountedRef.current || !isOpenRef.current || copySessionRef.current !== session) return;
 
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
@@ -699,7 +707,7 @@ export function StationDuelModal({
       setCopyFailed(false);
       copyTimerRef.current = setTimeout(() => {
         copyTimerRef.current = null;
-        if (isMountedRef.current) {
+        if (isMountedRef.current && copySessionRef.current === session) {
           setCopiedShare(false);
         }
       }, 2200);

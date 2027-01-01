@@ -145,7 +145,7 @@ export function CounterDetails({
         shortLabel: `${displayId} — Brussels Station`,
         street: `${displayId} Brussels Station`,
         caption: `${displayId} Brussels Station`,
-        photo: `/images/counters/${displayId}.webp`,
+        photo: `/images/counters/${displayId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'UNKNOWN'}.webp`,
         postalCode: '1000',
         commune: 'Brussels-City',
         district: 'Brussels',
@@ -203,7 +203,7 @@ export function CounterDetails({
           { signal: controller.signal },
           { retries: 1 }
         );
-        if (res.ok === false) {
+        if (!res || res.ok === false) {
           if (!controller.signal.aborted) {
             resetToBaseline();
             setHistoryError(true);
@@ -294,12 +294,10 @@ export function CounterDetails({
           });
         }
       } catch (err: unknown) {
-        if (!isAbortError(err)) {
+        if (!isAbortError(err) && !controller.signal.aborted) {
           console.error('Failed to load counter history', err);
-          if (!controller.signal.aborted) {
-            resetToBaseline();
-            setHistoryError(true);
-          }
+          resetToBaseline();
+          setHistoryError(true);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -377,9 +375,9 @@ export function CounterDetails({
     const csv = buildStationHistoryCsv(station, dailyData);
     const safeId = (station.id || 'station').replace(/[^a-zA-Z0-9_-]/g, '_');
     try {
+      const link = document.createElement('a');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
       try {
         link.href = url;
         link.setAttribute('download', `brussels-bike-${safeId}-${startDate}-${endDate}.csv`);
@@ -892,7 +890,7 @@ export function CounterDetails({
                         formatter={(val: unknown) => {
                           const n = Number(val);
                           return [
-                            `${formatNumber(Number.isFinite(n) ? n : 0)} ${t('bikesUnit')}`,
+                            `${formatNumber(sanitizeNonNegativeCount(n, 0))} ${t('bikesUnit')}`,
                             t('counterTodayTotal')
                           ];
                         }}
