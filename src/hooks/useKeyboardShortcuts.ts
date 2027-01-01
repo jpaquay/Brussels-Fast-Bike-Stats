@@ -56,14 +56,29 @@ interface ElementLike {
   closest?: (selector: string) => unknown;
 }
 
+function hasExplicitContentEditableFalse(node: EventTarget | null | undefined): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as ElementLike;
+  if (typeof el.getAttribute !== 'function') return false;
+  try {
+    const contentEditable = el.getAttribute('contenteditable');
+    return typeof contentEditable === 'string' && contentEditable.trim().toLowerCase() === 'false';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Return true when the keyboard event originated from a form control, editable
  * region, or ARIA text-entry widget where single-key shortcuts must not fire.
  */
-export function isEditableTarget(target: EventTarget | null | undefined): boolean {
+export function isEditableTarget(
+  target: EventTarget | null | undefined,
+  options?: { ignoreContentEditable?: boolean },
+): boolean {
   let current: EventTarget | null | undefined = target;
   const visited = new Set<object>();
-  let sawContentEditableFalse = false;
+  let sawContentEditableFalse = Boolean(options?.ignoreContentEditable);
 
   while (current && typeof current === 'object') {
     if (visited.has(current)) return false;
@@ -160,14 +175,21 @@ export function shouldIgnoreShortcutEvent(
   }
   if (!options?.allowShift && event.shiftKey) return true;
 
+  let sawContentEditableFalseInPath = false;
   if (typeof event.composedPath === 'function') {
     try {
       const path = event.composedPath();
       if (Array.isArray(path)) {
         for (const node of path) {
           if (node === event.target) break;
-          if (node && isEditableTarget(node)) {
+          if (
+            node &&
+            isEditableTarget(node, { ignoreContentEditable: sawContentEditableFalseInPath })
+          ) {
             return true;
+          }
+          if (hasExplicitContentEditableFalse(node)) {
+            sawContentEditableFalseInPath = true;
           }
         }
       }
@@ -175,7 +197,7 @@ export function shouldIgnoreShortcutEvent(
       // Ignore composedPath errors in synthetic DOM mocks
     }
   }
-  return isEditableTarget(event.target);
+  return isEditableTarget(event.target, { ignoreContentEditable: sawContentEditableFalseInPath });
 }
 
 /**

@@ -447,6 +447,32 @@ function syncDeepLinkUrl(params: {
   }
 }
 
+/**
+ * Return true when an anchor click uses a modifier key or non-primary mouse
+ * button so browser native new-tab/new-window behavior is preserved.
+ */
+export function isModifiedNavigationClick(
+  event:
+    | {
+        metaKey?: boolean;
+        ctrlKey?: boolean;
+        shiftKey?: boolean;
+        altKey?: boolean;
+        button?: number;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!event || typeof event !== 'object') return false;
+  return Boolean(
+    event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      (typeof event.button === 'number' && event.button !== 0),
+  );
+}
+
 export default function App() {
   const { lang, setLang, t, formatNumber, getMonthShort, localizeCommune, localizeCorridor } =
     useI18n();
@@ -529,15 +555,20 @@ export default function App() {
   const openPrivacyDialog = useCallback(() => {
     const dlg = privacyDialogRef.current;
     if (!dlg) return;
-    if (
-      typeof document !== 'undefined' &&
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement !== document.body &&
-      document.activeElement !== document.documentElement &&
-      !dlg.contains(document.activeElement)
-    ) {
-      privacyTriggerRef.current = document.activeElement;
-    } else {
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        typeof HTMLElement !== 'undefined' &&
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body &&
+        document.activeElement !== document.documentElement &&
+        !dlg.contains(document.activeElement)
+      ) {
+        privacyTriggerRef.current = document.activeElement;
+      } else {
+        privacyTriggerRef.current = null;
+      }
+    } catch {
       privacyTriggerRef.current = null;
     }
     if (!dlg.open) {
@@ -590,10 +621,23 @@ export default function App() {
       let isAriaHidden = false;
       if (typeof trigger.getAttribute === 'function') {
         try {
-          isAriaHidden = trigger.getAttribute('aria-hidden') === 'true';
+          const ariaHiddenVal = trigger.getAttribute('aria-hidden');
+          isAriaHidden = typeof ariaHiddenVal === 'string' && ariaHiddenVal.trim().toLowerCase() === 'true';
         } catch {
           isAriaHidden = false;
         }
+      }
+      let isDisabledProp = false;
+      try {
+        isDisabledProp = (trigger as HTMLButtonElement).disabled === true;
+      } catch {
+        isDisabledProp = false;
+      }
+      let isConnected = false;
+      try {
+        isConnected = Boolean(trigger.isConnected);
+      } catch {
+        isConnected = false;
       }
       let computedHidden = false;
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
@@ -614,7 +658,8 @@ export default function App() {
       }
       const canCheckAttr = typeof trigger.hasAttribute === 'function';
       if (
-        trigger.isConnected &&
+        isConnected &&
+        !isDisabledProp &&
         (!canCheckAttr ||
           (!trigger.hasAttribute('disabled') &&
             !trigger.hasAttribute('hidden') &&
@@ -659,6 +704,7 @@ export default function App() {
     isOpen: isPrivacyOpen,
     containerRef: privacyDialogRef,
     onClose: closePrivacyDialog,
+    restoreFocus: false,
   });
 
   const openChatDrawer = useCallback(() => {
@@ -722,6 +768,7 @@ export default function App() {
 
   const handleTabChange = useCallback(
     (tab: ActiveTab, _path: string, e?: React.MouseEvent) => {
+      if (isModifiedNavigationClick(e)) return;
       if (e) e.preventDefault();
       if (tab !== activeTab) {
         trackEvent('tab_switch', {
@@ -1407,6 +1454,8 @@ export default function App() {
               <Info size={15} aria-hidden="true" />
             </button>
             <div
+              role="group"
+              aria-label={`${t('lightMode')} / ${t('darkMode')}`}
               className={`flex items-center gap-1 p-1 rounded-full ${
                 isDark ? 'bg-black/50' : 'bg-slate-200/80'
               }`}
@@ -2117,6 +2166,7 @@ export default function App() {
                 <a
                   href="/docs"
                   onClick={(e) => {
+                    if (isModifiedNavigationClick(e)) return;
                     closeInfoModal();
                     handleTabChange('docs', '/docs', e);
                   }}

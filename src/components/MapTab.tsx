@@ -793,6 +793,7 @@ export function MapTab({
     currentIdx: number,
     onSelect: (id: T) => void
   ) => {
+    if (e.defaultPrevented) return;
     let hasAltGraph = false;
     if (typeof e.getModifierState === 'function') {
       try {

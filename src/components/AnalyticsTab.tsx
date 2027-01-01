@@ -1761,6 +1761,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       aria-controls="commuter-signature-panel"
                       tabIndex={selected ? 0 : -1}
                       onKeyDown={(e) => {
+                        if (e.defaultPrevented) return;
                         let hasAltGraph = false;
                         if (typeof e.getModifierState === 'function') {
                           try {

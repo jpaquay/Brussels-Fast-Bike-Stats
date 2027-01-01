@@ -862,6 +862,7 @@ export function CounterDetails({
                         aria-controls="counter-history-panel"
                         tabIndex={activePreset === preset ? 0 : -1}
                         onKeyDown={(e) => {
+                          if (e.defaultPrevented) return;
                           let hasAltGraph = false;
                           if (typeof e.getModifierState === 'function') {
                             try {
