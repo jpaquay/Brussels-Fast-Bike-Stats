@@ -165,11 +165,12 @@ export function computeStationMomentum(
   const baselineDayCount = sanitizeBaseline(station.peakDayBikes, seasonalFactor);
   const baselineHourCount = sanitizeBaseline(station.peakHourBikes, seasonalFactor);
 
-  const hasDay = typeof reading?.day_cnt === 'number' && Number.isFinite(reading.day_cnt) && reading.day_cnt >= 0;
-  const hasHour = typeof reading?.hour_cnt === 'number' && Number.isFinite(reading.hour_cnt) && reading.hour_cnt >= 0;
+  const safeReading = reading && typeof reading === 'object' ? reading : null;
+  const hasDay = typeof safeReading?.day_cnt === 'number' && Number.isFinite(safeReading.day_cnt) && safeReading.day_cnt >= 0;
+  const hasHour = typeof safeReading?.hour_cnt === 'number' && Number.isFinite(safeReading.hour_cnt) && safeReading.hour_cnt >= 0;
 
-  const liveDayCount = hasDay ? sanitizeCount(reading?.day_cnt) : 0;
-  const liveHourCount = hasHour ? sanitizeCount(reading?.hour_cnt) : 0;
+  const liveDayCount = hasDay ? sanitizeCount(safeReading?.day_cnt) : 0;
+  const liveHourCount = hasHour ? sanitizeCount(safeReading?.hour_cnt) : 0;
 
   const dayDeltaPct = computeDeltaPct(liveDayCount, baselineDayCount);
   const hourDeltaPct = computeDeltaPct(liveHourCount, baselineHourCount);
@@ -196,7 +197,7 @@ export function computeStationMomentum(
     hourDeltaPct,
     compositeDeltaPct,
     status: classifySurgeStatus(compositeDeltaPct),
-    observedAt: typeof reading?.cnt_time === 'string' && reading.cnt_time.length > 0 ? reading.cnt_time : null
+    observedAt: typeof safeReading?.cnt_time === 'string' && safeReading.cnt_time.length > 0 ? safeReading.cnt_time : null
   };
 }
 
