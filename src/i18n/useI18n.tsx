@@ -153,7 +153,7 @@ function stripNegativeZeroViaParts(
         })();
     const hasAccountingParens = !hasMinusSign && firstParen !== -1 && lastParen > firstParen;
     if (!hasMinusSign && !hasAccountingParens) return null;
-    if (hasMinusSign && options?.signDisplay === 'always') {
+    if ((hasMinusSign || hasAccountingParens) && options?.signDisplay === 'always') {
       return nf.format(0);
     }
     const dropBidiIndices = new Set<number>();
@@ -456,7 +456,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         const url = new URL(window.location.href);
-        url.searchParams.set('lang', normalized);
+        const searchParams = new URLSearchParams(url.search.replace(/^\?+/, ''));
+        searchParams.set('lang', normalized);
+        const nextSearch = searchParams.toString();
         let nextHash = url.hash;
         if (nextHash) {
           const qIdx = nextHash.indexOf('?');
@@ -478,7 +480,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const safePath = url.pathname.startsWith('//') || url.pathname.startsWith('/\\')
           ? `/${url.pathname.replace(/^[\\/]+/, '')}`
           : url.pathname || '/';
-        window.history.replaceState({}, '', `${safePath}${url.search}${nextHash}`);
+        window.history.replaceState({}, '', `${safePath}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`);
       } catch {
         // Ignore history restrictions
       }

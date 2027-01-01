@@ -740,9 +740,19 @@ export function renderSwaggerInitJs(): string {
     layout: "StandaloneLayout",
     onComplete: function () {
       if (typeof document === "undefined" || typeof document.getElementById !== "function") return;
-      var container = document.getElementById("swagger-ui");
+      var container = null;
+      try {
+        container = document.getElementById("swagger-ui");
+      } catch (e) {
+        return;
+      }
       if (!container || typeof container.querySelectorAll !== "function") return;
-      var selects = container.querySelectorAll("select");
+      var selects = null;
+      try {
+        selects = container.querySelectorAll("select");
+      } catch (e) {
+        selects = null;
+      }
       if (selects && typeof selects.length === "number") {
         for (var i = 0; i < selects.length; i++) {
           var sel = selects[i];
@@ -758,7 +768,12 @@ export function renderSwaggerInitJs(): string {
           }
         }
       }
-      var nestedLinks = container.querySelectorAll("button.opblock-summary-control a.nostyle");
+      var nestedLinks = null;
+      try {
+        nestedLinks = container.querySelectorAll("button.opblock-summary-control a.nostyle");
+      } catch (e) {
+        nestedLinks = null;
+      }
       if (nestedLinks && typeof nestedLinks.length === "number") {
         for (var j = 0; j < nestedLinks.length; j++) {
           var link = nestedLinks[j];
