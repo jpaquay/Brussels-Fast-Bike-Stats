@@ -478,8 +478,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache or serve shared cache entries for explicit no-store or Authorization requests
-  if (request.cache === 'no-store' || request.headers?.get('authorization')) {
+  // Never cache or serve shared cache entries for explicit no-store, Authorization, or admin-token requests
+  if (
+    request.cache === 'no-store' ||
+    request.headers?.get('authorization') ||
+    request.headers?.get('x-admin-token')
+  ) {
     return;
   }
 
