@@ -43,7 +43,7 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 ] as const;
 
 const FORMULA_TRIGGER_RE =
-  /^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
+  /^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
 
 function safeToString(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -478,8 +478,14 @@ export function formatCorridorReportAsCsv(report: CorridorIntelligenceReport): s
     'observed_at'
   ] as const;
 
-  const safeStations = Array.isArray(report?.stations)
-    ? report.stations.filter((station): station is StationMomentum => Boolean(station && typeof station === 'object'))
+  let rawStations: unknown;
+  try {
+    rawStations = report?.stations;
+  } catch {
+    rawStations = undefined;
+  }
+  const safeStations = Array.isArray(rawStations)
+    ? rawStations.filter((station): station is StationMomentum => Boolean(station && typeof station === 'object'))
     : [];
 
   const rows = safeStations.map((station) => {
@@ -532,17 +538,24 @@ export function formatCorridorsSummaryAsCsv(corridors: readonly CorridorRollup[]
     : [];
 
   const rows = safeCorridors.map((c) => {
+    let rawEco: unknown;
+    try {
+      rawEco = c.ecoImpact;
+    } catch {
+      rawEco = undefined;
+    }
+    const candidateEco = rawEco as EcologicalImpact | undefined;
     const eco =
-      c.ecoImpact &&
-      typeof c.ecoImpact === 'object' &&
-      !Array.isArray(c.ecoImpact) &&
-      Number.isFinite(c.ecoImpact.estimatedKmCycled) &&
-      c.ecoImpact.estimatedKmCycled >= 0 &&
-      Number.isFinite(c.ecoImpact.co2AvoidedKg) &&
-      c.ecoImpact.co2AvoidedKg >= 0 &&
-      Number.isFinite(c.ecoImpact.carCommutesAvoided) &&
-      c.ecoImpact.carCommutesAvoided >= 0
-        ? c.ecoImpact
+      candidateEco &&
+      typeof candidateEco === 'object' &&
+      !Array.isArray(candidateEco) &&
+      Number.isFinite(candidateEco.estimatedKmCycled) &&
+      candidateEco.estimatedKmCycled >= 0 &&
+      Number.isFinite(candidateEco.co2AvoidedKg) &&
+      candidateEco.co2AvoidedKg >= 0 &&
+      Number.isFinite(candidateEco.carCommutesAvoided) &&
+      candidateEco.carCommutesAvoided >= 0
+        ? candidateEco
         : calculateEcologicalImpact(c.totalDayCount);
     return [
       c.corridor ?? '',
@@ -605,6 +618,17 @@ export function formatCorridorReportAsJson(
       }
       ancestors.push(value);
       try {
+        try {
+          const toJson = (value as { toJSON?: unknown }).toJSON;
+          if (typeof toJson === 'function') {
+            const jsonVal = toJson.call(value);
+            if (jsonVal !== value) {
+              return sanitizeForJson(jsonVal);
+            }
+          }
+        } catch {
+          // Ignore throwing toJSON and fall back to enumerable own keys
+        }
         if (Array.isArray(value)) {
           return value.map((item) => {
             try {
