@@ -39,6 +39,21 @@ const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
 const NO_CACHE_DIRECTIVE_PATTERN = /\b(?:no-store|private)\b/i;
+const EVICT_STATUS_CODES = new Set([401, 403, 404, 410]);
+
+function shouldEvictStatus(status) {
+  return EVICT_STATUS_CODES.has(status);
+}
+
+function cancelBodySafe(response) {
+  try {
+    if (response && response.body && typeof response.body.cancel === 'function') {
+      response.body.cancel().catch(() => {});
+    }
+  } catch {
+    // Ignore stream cancel errors
+  }
+}
 
 function resolveDotSegments(pathname) {
   const normalized = pathname.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
@@ -281,14 +296,15 @@ async function networkFirstApi(request) {
       const fallback = await matchApiFallback(cache, request);
       return fallback || offlineResponse('Offline and no cached data available.', true);
     }
-    if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
+    if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))) {
       await cache.delete(request).catch(() => {});
     } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
       let stamped = null;
       let previousCached = null;
+      let existing = null;
       let deletedPrevious = false;
       try {
-        const existing = await cache.match(request).catch(() => null);
+        existing = await cache.match(request).catch(() => null);
         if (existing && typeof existing.clone === 'function') {
           previousCached = existing.clone();
         }
@@ -304,19 +320,19 @@ async function networkFirstApi(request) {
         deletedPrevious = true;
         await cache.put(request, stamped);
         stamped = null;
+        cancelBodySafe(previousCached);
         previousCached = null;
+        cancelBodySafe(existing);
+        existing = null;
         await trimApiCache(cache);
       } catch {
-        // Cancel unused cloned stream and restore previous cached entry if put failed (e.g. quota).
-        try {
-          if (stamped && stamped.body && typeof stamped.body.cancel === 'function') {
-            stamped.body.cancel().catch(() => {});
-          }
-        } catch {
-          // Ignore stream cancel errors
-        }
+        // Cancel unused cloned streams and restore previous cached entry if put failed (e.g. quota).
+        cancelBodySafe(stamped);
+        cancelBodySafe(existing);
         if (deletedPrevious && previousCached) {
           await cache.put(request, previousCached).catch(() => {});
+        } else {
+          cancelBodySafe(previousCached);
         }
       }
     } else if (response && response.status >= 500) {
@@ -369,19 +385,39 @@ async function networkFirstNavigate(request) {
       }
       return response;
     }
-    const contentType = (response.headers?.get('Content-Type') || '').toLowerCase();
+    let isRootNav = false;
+    try {
+      isRootNav = new URL(request.url).pathname === '/';
+    } catch {
+      isRootNav = false;
+    }
     if (
       cache &&
-      isCacheableBasicResponse(response) &&
-      !shouldBypassCacheStorage(response) &&
-      !hasVaryStar(response) &&
-      contentType.includes('text/html')
+      isRootNav &&
+      (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))
     ) {
       try {
         const shellUrl = new URL('/', self.location.origin).href;
-        await cache.put(shellUrl, response.clone()).catch(() => {});
+        await cache.delete(shellUrl).catch(() => {});
+        await cache.delete('/').catch(() => {});
       } catch {
-        // Ignore clone/storage errors; still return live navigation response.
+        // Ignore shell eviction errors; still return live navigation response.
+      }
+    } else {
+      const contentType = (response.headers?.get('Content-Type') || '').toLowerCase();
+      if (
+        cache &&
+        isCacheableBasicResponse(response) &&
+        !shouldBypassCacheStorage(response) &&
+        !hasVaryStar(response) &&
+        contentType.includes('text/html')
+      ) {
+        try {
+          const shellUrl = new URL('/', self.location.origin).href;
+          await cache.put(shellUrl, response.clone()).catch(() => {});
+        } catch {
+          // Ignore clone/storage errors; still return live navigation response.
+        }
       }
     }
     return response;
@@ -445,7 +481,7 @@ async function staleWhileRevalidateStatic(request, event) {
       if (!response) {
         return cached || offlineResponse('Offline and static asset not cached.', false);
       }
-      if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
+      if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))) {
         await cache.delete(request).catch(() => {});
       } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
         try {
@@ -478,9 +514,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache or serve shared cache entries for explicit no-store, Authorization, or admin-token requests
+  // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
+  // Authorization, or admin-token requests
   if (
     request.cache === 'no-store' ||
+    request.cache === 'reload' ||
+    (request.cache === 'only-if-cached' && request.mode !== 'same-origin') ||
     request.headers?.get('authorization') ||
     request.headers?.get('x-admin-token')
   ) {
@@ -515,7 +554,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Network-first with bounded stale cache fallback for read-only GET API calls
-  if (url.pathname.startsWith('/api/')) {
+  if (/^\/api\//i.test(url.pathname)) {
     event.respondWith(networkFirstApi(request));
     return;
   }

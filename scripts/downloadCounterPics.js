@@ -35,8 +35,16 @@ const MAX_REDIRECTS = 5;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 function isDisallowedHost(hostname) {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === 'metadata.goog' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.internal')
+  ) {
     return true;
   }
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
@@ -44,21 +52,27 @@ function isDisallowedHost(hostname) {
     const octets = v4.slice(1).map(Number);
     if (octets.some((n) => n < 0 || n > 255)) return true;
     const [a, b] = octets;
-    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
   }
-  if (
-    host === '::1' ||
-    host === '::' ||
-    host.startsWith('::ffff:') ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd')
-  ) {
-    return true;
+  if (host.includes(':')) {
+    if (
+      host === '::1' ||
+      host === '::' ||
+      host.startsWith('::ffff:') ||
+      host.startsWith('64:ff9b:') ||
+      host.startsWith('100::') ||
+      /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
+      /^fe[89ab][0-9a-f]:/.test(host) ||
+      /^f[cd][0-9a-f]{2}:/.test(host) ||
+      /^ff[0-9a-f]{2}:/.test(host)
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -92,15 +106,25 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
   const safeUrl = validateDownloadUrl(url);
   return new Promise((resolve, reject) => {
     let settled = false;
+    let req = null;
+    let pendingDestroy = false;
+    const destroyReq = () => {
+      if (req) {
+        req.destroy?.();
+      } else {
+        pendingDestroy = true;
+      }
+    };
     const file = fsImpl.createWriteStream(destPath);
     const cleanupAndReject = (err) => {
       if (settled) return;
       settled = true;
+      destroyReq();
       file.close();
       fsImpl.unlink(destPath, () => reject(err));
     };
     file.on('error', cleanupAndReject);
-    const req = httpsImpl.get(safeUrl, (response) => {
+    req = httpsImpl.get(safeUrl, (response) => {
       if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
         const location = response.headers?.location;
         if (typeof location !== 'string' || !location.trim()) {
@@ -117,6 +141,7 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
         if (settled) return;
         settled = true;
         response.resume?.();
+        destroyReq();
         file.close();
         fsImpl.unlink(destPath, () => {
           downloadFile(nextUrl, destPath, httpsImpl, fsImpl, redirectCount + 1).then(resolve).catch(reject);
@@ -128,6 +153,7 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
         return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode}`));
       }
       response.on('error', cleanupAndReject);
+      response.on('aborted', () => cleanupAndReject(new Error('Response aborted before completion')));
       response.pipe(file);
       file.on('finish', () => {
         if (settled) return;
@@ -135,24 +161,34 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
         file.close(resolve);
       });
     });
+    if (pendingDestroy) {
+      req.destroy?.();
+    }
     req.on('error', cleanupAndReject);
   });
 }
 
 async function runDownload() {
   console.log("Downloading 18 high-resolution counter station JPEG pictures for CDN hosting...");
+  let failed = 0;
   for (const [id, url] of Object.entries(COUNTER_IMAGE_SOURCES)) {
     const targetFile = path.join(DEST_DIR, `${id}.jpg`);
     try {
       await downloadFile(url, targetFile);
       console.log(`Saved ${id}.jpg to ${targetFile}`);
     } catch (err) {
+      failed++;
       console.error(`Failed to download ${id}:`, err);
     }
+  }
+  if (failed > 0) {
+    console.error(`Completed with ${failed} failed counter station download(s).`);
+    process.exitCode = 1;
+    return;
   }
   console.log("All counter station pictures downloaded successfully.");
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runDownload();
 }
