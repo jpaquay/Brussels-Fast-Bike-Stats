@@ -725,7 +725,7 @@ export function parseOpenMeteoResponse(
 
   const { condition, impactPct } = deriveConditionAndImpact(
     temp,
-    rain,
+    precipitation,
     windGusts,
     weatherCode,
     cloudCover,

@@ -701,7 +701,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
       ...(typeof cntTime === 'string' && cntTime.length > 0 ? { cnt_time: cntTime } : {})
     };
   }
-  if (yearSum === 0 || daySum === 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;
+  if (yearSum === 0 || Math.round(daySum) <= 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;
 
   const snapshot = {
     date: todayIso,
@@ -1021,6 +1021,22 @@ async function revalidateAggregatedStats(
   }
 }
 
+function cloneAggregatedStats(
+  stats: AggregatedStatsResponse,
+  overrides?: Partial<Pick<AggregatedStatsResponse, 'source' | 'fetchedAt' | 'freshness'>>
+): AggregatedStatsResponse {
+  return {
+    ...stats,
+    ...(overrides?.source !== undefined ? { source: overrides.source } : {}),
+    ...(overrides?.fetchedAt !== undefined ? { fetchedAt: overrides.fetchedAt } : {}),
+    freshness: overrides?.freshness ? { ...overrides.freshness } : { ...stats.freshness },
+    dottedScatterData: stats.dottedScatterData.map((row) => ({ ...row })),
+    perYearTotals: stats.perYearTotals.map((row) => ({ ...row })),
+    topRecordDays: stats.topRecordDays.map((row) => ({ ...row })),
+    dayOfWeekAverage: stats.dayOfWeekAverage.map((row) => ({ ...row }))
+  };
+}
+
 /**
  * Retrieve Aggregated Stats using Hybrid 6-Hour Stale-While-Revalidate (SWR)
  */
@@ -1037,8 +1053,7 @@ export async function getAggregatedStats(
       revalidateAggregatedStats(liveDataMap, generation).catch(console.error);
     }
     const fetchedAt = cachedAggregatedStats.fetchedAt || cachedAggregatedStats.lastRefreshedAt || new Date(lastAggregatedAt).toISOString();
-    return {
-      ...cachedAggregatedStats,
+    return cloneAggregatedStats(cachedAggregatedStats, {
       source: 'memory',
       fetchedAt,
       freshness: {
@@ -1047,7 +1062,7 @@ export async function getAggregatedStats(
         stale,
         ttlSeconds: AGGREGATED_TTL_MS / 1000
       }
-    };
+    });
   }
 
   const localAggPath = path.join(CACHE_DIR, 'aggregated-stats-v2.json');
@@ -1134,7 +1149,7 @@ export async function getAggregatedStats(
         cachedAggregatedStats = diskStats;
         lastAggregatedAt = now - AGGREGATED_TTL_MS + 60000;
         revalidateAggregatedStats(liveDataMap, generation).catch(console.error);
-        return diskStats;
+        return cloneAggregatedStats(diskStats);
       }
       safeUnlink(localAggPath);
     } catch (e) {
@@ -1147,7 +1162,7 @@ export async function getAggregatedStats(
   cachedAggregatedStats = computed;
   lastAggregatedAt = now;
   persistCache('aggregated-stats-v2.json', computed).catch(console.error);
-  return computed;
+  return cloneAggregatedStats(computed);
 }
 
 let backfillInProgress = false;

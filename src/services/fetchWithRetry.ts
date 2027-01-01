@@ -76,6 +76,9 @@ function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null
       }
       return null;
     }
+    if (/^[+-]/.test(trimmed)) {
+      return null;
+    }
     const targetMs = Date.parse(trimmed);
     if (Number.isFinite(targetMs)) {
       return Math.min(maxDelayMs, Math.max(0, Math.round(targetMs - Date.now())));
@@ -228,6 +231,7 @@ export async function fetchWithRetry(
 
     const requestInit: RequestInit = { ...baseInit };
     let retryAfterMs: number | null = null;
+    let hasListenerError = false;
     let listenerError: unknown = null;
 
     try {
@@ -247,6 +251,7 @@ export async function fetchWithRetry(
             callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
           } catch (err) {
             onCallerAbort = null;
+            hasListenerError = true;
             listenerError = err;
             cleanupAttempt();
             if (safeIsAborted(callerSignal)) {
@@ -307,7 +312,7 @@ export async function fetchWithRetry(
       if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
       }
-      if (listenerError !== null && err === listenerError) {
+      if (hasListenerError && err === listenerError) {
         throw err instanceof Error ? err : new Error(safeErrorMessage(err));
       }
 
