@@ -2044,7 +2044,9 @@ export default function App() {
           aria-modal="true"
           aria-labelledby="info-modal-title"
           className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 cursor-pointer"
-          onClick={closeInfoModal}
+          onClick={(e) => {
+            if (!e || e.target === e.currentTarget) closeInfoModal();
+          }}
         >
           <div
             ref={infoModalRef}

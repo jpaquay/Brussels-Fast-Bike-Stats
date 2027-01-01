@@ -600,10 +600,20 @@ export function StationDuelModal({
     }
   }, [isOpen, stationAId, stationBId]);
 
-  // Fetch live data whenever either active station is missing from parent-supplied liveData
+  // Fetch live data whenever either active station is missing (or nullish) from parent-supplied liveData
   useEffect(() => {
-    const hasA = Boolean(liveData && Object.prototype.hasOwnProperty.call(liveData, stationAId));
-    const hasB = Boolean(liveData && Object.prototype.hasOwnProperty.call(liveData, stationBId));
+    const hasA = Boolean(
+      liveData &&
+        Object.prototype.hasOwnProperty.call(liveData, stationAId) &&
+        liveData[stationAId] != null &&
+        typeof liveData[stationAId] === 'object'
+    );
+    const hasB = Boolean(
+      liveData &&
+        Object.prototype.hasOwnProperty.call(liveData, stationBId) &&
+        liveData[stationBId] != null &&
+        typeof liveData[stationBId] === 'object'
+    );
     if (!isOpen || (hasA && hasB)) return;
     const controller = new AbortController();
     fetchWithRetry('/api/bike-data', { signal: controller.signal }, { retries: 1 })
