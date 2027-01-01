@@ -83,16 +83,32 @@ function trimPathSegments(pathname) {
     .join('/');
 }
 
+function stripMatrixParams(pathname) {
+  return pathname
+    .split('/')
+    .map((seg) => {
+      const semi = seg.indexOf(';');
+      return semi === -1 ? seg : seg.slice(0, semi);
+    })
+    .join('/');
+}
+
 function isBypassedPath(pathname) {
   if (typeof pathname !== 'string') return true;
   const addPathCandidates = (set, value) => {
     const collapsed = value.replace(/\/{2,}/g, '/');
     const trimmed = trimPathSegments(collapsed);
+    const dematrixed = stripMatrixParams(collapsed);
+    const dematrixedTrimmed = stripMatrixParams(trimmed);
     set.add(value);
     set.add(collapsed);
     set.add(resolveDotSegments(value));
     set.add(trimmed);
     set.add(resolveDotSegments(trimmed));
+    set.add(dematrixed);
+    set.add(resolveDotSegments(dematrixed));
+    set.add(dematrixedTrimmed);
+    set.add(resolveDotSegments(dematrixedTrimmed));
   };
   const candidates = new Set();
   addPathCandidates(candidates, pathname);
@@ -148,20 +164,28 @@ function hasEncodedTraversal(pathname) {
 
 function shouldBypassCacheStorage(response) {
   if (!response || !response.headers) return false;
-  const cacheControl = response.headers.get('Cache-Control') || '';
-  if (NO_CACHE_DIRECTIVE_PATTERN.test(cacheControl)) return true;
-  const contentDisposition = response.headers.get('Content-Disposition') || '';
-  if (/\battachment\b/i.test(contentDisposition)) return true;
-  const setCookie = response.headers.get('Set-Cookie');
-  if (setCookie && setCookie.trim().length > 0) return true;
-  return false;
+  try {
+    const cacheControl = response.headers.get('Cache-Control') || '';
+    if (NO_CACHE_DIRECTIVE_PATTERN.test(cacheControl)) return true;
+    const contentDisposition = response.headers.get('Content-Disposition') || '';
+    if (/\battachment\b/i.test(contentDisposition)) return true;
+    const setCookie = response.headers.get('Set-Cookie');
+    if (setCookie && setCookie.trim().length > 0) return true;
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function hasVaryStar(response) {
-  const vary = response?.headers?.get('Vary') || '';
-  return vary
-    .split(',')
-    .some((token) => token.trim() === '*');
+  try {
+    const vary = response?.headers?.get('Vary') || '';
+    return vary
+      .split(',')
+      .some((token) => token.trim() === '*');
+  } catch {
+    return true;
+  }
 }
 
 async function trimApiCache(cache) {
@@ -218,7 +242,8 @@ async function pruneExpiredApiEntries(cache) {
   for (const key of keys) {
     try {
       const cached = await cache.match(key);
-      if (cached && !isFreshEnough(cached)) {
+      if (cached && (!isFreshEnough(cached) || isHtmlResponse(cached))) {
+        cancelBodySafe(cached);
         await cache.delete(key).catch(() => false);
       }
     } catch {
@@ -321,6 +346,8 @@ async function networkFirstApi(request) {
           previousCached = existing.clone();
         }
         const headers = new Headers(response.headers);
+        headers.delete('content-encoding');
+        headers.delete('content-length');
         headers.set('x-sw-cached-at', String(Date.now()));
         stamped = new Response(response.clone().body, {
           status: response.status,
@@ -448,7 +475,12 @@ async function cacheFirstImmutable(request) {
     try {
       const cached = await cache.match(request);
       if (cached) {
-        return cached;
+        if (isHtmlResponse(cached)) {
+          cancelBodySafe(cached);
+          await cache.delete(request).catch(() => {});
+        } else {
+          return cached;
+        }
       }
     } catch {
       // Ignore cache read failures
@@ -483,7 +515,13 @@ async function staleWhileRevalidateStatic(request, event) {
   let cached;
   if (cache) {
     try {
-      cached = await cache.match(request);
+      const matched = await cache.match(request);
+      if (matched && isHtmlResponse(matched)) {
+        cancelBodySafe(matched);
+        await cache.delete(request).catch(() => {});
+      } else {
+        cached = matched;
+      }
     } catch {
       cached = undefined;
     }
@@ -565,8 +603,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Canonicalize decoded/collapsed pathname for routing so //api/* or /%61pi/* cannot bypass API strategy
+  let canonicalPath = url.pathname;
+  for (let pass = 0; pass < 5; pass++) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(canonicalPath);
+    } catch {
+      return;
+    }
+    if (decoded === canonicalPath) break;
+    canonicalPath = decoded;
+  }
+  canonicalPath = resolveDotSegments(canonicalPath);
+
   // Network-first with bounded stale cache fallback for read-only GET API calls
-  if (/^\/api\//i.test(url.pathname)) {
+  if (/^\/api\//i.test(canonicalPath)) {
     event.respondWith(networkFirstApi(request));
     return;
   }
@@ -578,12 +630,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Cache-first strictly for immutable content-hashed/versioned assets; SWR for unhashed static files
-  if (IMMUTABLE_ASSET_PATTERN.test(url.pathname)) {
+  if (IMMUTABLE_ASSET_PATTERN.test(canonicalPath)) {
     event.respondWith(cacheFirstImmutable(request));
     return;
   }
 
-  if (STATIC_ASSET_PATTERN.test(url.pathname)) {
+  if (STATIC_ASSET_PATTERN.test(canonicalPath)) {
     event.respondWith(staleWhileRevalidateStatic(request, event));
   }
 });
