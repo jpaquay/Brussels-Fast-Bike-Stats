@@ -518,13 +518,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
               const barW = Math.max(3, chartW / hourly.length - 2);
               const x = (idx / hourly.length) * chartW;
               const h = (Math.min(100, Math.max(0, pt.precipitationProbability)) / 100) * (chartH - 6);
+              const barH = Math.max(1.5, h);
               return (
                 <rect
                   key={`${pt.time}-${idx}`}
                   x={x}
-                  y={chartH - h}
+                  y={chartH - barH}
                   width={barW}
-                  height={Math.max(1.5, h)}
+                  height={barH}
                   rx={1}
                   fill="rgba(56,189,248,0.55)"
                 />

@@ -113,11 +113,12 @@ export async function resolveLiveVoiceWsUrl(
   const protocol = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = typeof window !== 'undefined' && window.location?.host ? window.location.host : 'localhost';
   const baseUrl = cachedVoiceWsBaseUrl || `${protocol}//${host}/live`;
-  if (typeof lang !== 'string' || !lang) {
+  const cleanLang = typeof lang === 'string' ? lang.trim() : '';
+  if (!cleanLang) {
     return baseUrl;
   }
   const sep = baseUrl.includes('?') ? '&' : '?';
-  return `${baseUrl}${sep}lang=${encodeURIComponent(lang)}`;
+  return `${baseUrl}${sep}lang=${encodeURIComponent(cleanLang)}`;
 }
 
 /**

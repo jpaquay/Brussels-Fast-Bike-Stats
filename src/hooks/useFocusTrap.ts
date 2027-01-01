@@ -65,6 +65,16 @@ function isElementDisabled(el: HTMLElement): boolean {
   return false;
 }
 
+function hasAltGraphModifier(event: KeyboardEvent): boolean {
+  if (typeof event.getModifierState !== 'function') return false;
+  try {
+    return Boolean(event.getModifierState('AltGraph'));
+  } catch {
+    // Ignore getModifierState errors in synthetic DOM mocks
+    return false;
+  }
+}
+
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   if (!container || typeof container.querySelectorAll !== 'function') {
     return [];
@@ -137,6 +147,7 @@ export function useFocusTrap({
       const preferred = initialFocusRefRef.current?.current;
       if (
         preferred &&
+        preferred.isConnected !== false &&
         container.contains(preferred) &&
         !isElementDisabled(preferred) &&
         preferred.getAttribute('aria-hidden') !== 'true' &&
@@ -174,7 +185,7 @@ export function useFocusTrap({
 
       if (event.key === 'Escape') {
         if (event.isComposing || event.keyCode === 229) return;
-        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.altKey || event.ctrlKey || event.metaKey || hasAltGraphModifier(event)) return;
         if (onCloseRef.current) {
           event.preventDefault();
           event.stopPropagation();
@@ -185,14 +196,7 @@ export function useFocusTrap({
 
       if (event.key !== 'Tab') return;
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      if (typeof event.getModifierState === 'function') {
-        try {
-          if (event.getModifierState('AltGraph')) return;
-        } catch {
-          // Ignore getModifierState errors in synthetic DOM mocks
-        }
-      }
+      if (event.altKey || event.ctrlKey || event.metaKey || hasAltGraphModifier(event)) return;
 
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
