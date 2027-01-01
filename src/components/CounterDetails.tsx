@@ -55,13 +55,14 @@ export interface DailyHistoryRow {
 
 const COUNTER_CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
 const COUNTER_BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * Normalize an unknown count to a finite non-negative number, or return fallback.
  */
 export function sanitizeNonNegativeCount(value: unknown, fallback = 0): number {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return value;
+    return value === 0 ? 0 : value;
   }
   return fallback;
 }
@@ -188,10 +189,11 @@ export function CounterDetails({
       setHistoryError(false);
       const resetToBaseline = () => {
         const safePeakDay = sanitizeNonNegativeCount(station.peakDayBikes, 0);
+        const fallbackBestMonth = Number.isFinite(safePeakDay * 22) ? safePeakDay * 22 : 0;
         setDailyData([]);
         setRecords({
           bestDay: { date: null, count: safePeakDay },
-          bestMonth: { monthKey: null, count: safePeakDay * 22 },
+          bestMonth: { monthKey: null, count: fallbackBestMonth },
           totalPeriod: 0
         });
       };
@@ -217,7 +219,7 @@ export function CounterDetails({
             ? Object.values(rawDataObj)
             : [];
 
-        const dayMap: Record<string, number> = {};
+        const dayMap: Record<string, number> = Object.create(null);
         let maxDayCount = 0;
         let maxDayDate: string | null = null;
         let totalSum = 0;
@@ -232,7 +234,7 @@ export function CounterDetails({
               ? rawDate.trim().replace(/\//g, '-').slice(0, 10)
               : typeof rawDate === 'number' && Number.isFinite(rawDate)
                 ? String(rawDate).slice(0, 10)
-                : 'Unknown';
+                : '';
           const rawCnt =
             typeof record.count === 'number'
               ? record.count
@@ -242,7 +244,7 @@ export function CounterDetails({
                   ? record.value
                   : 0;
           const cnt = sanitizeNonNegativeCount(rawCnt, 0);
-          if (dateStr && dateStr !== 'Unknown') {
+          if (ISO_DATE_PREFIX_RE.test(dateStr)) {
             const nextTotal = totalSum + cnt;
             totalSum = Number.isFinite(nextTotal) ? nextTotal : totalSum;
             const nextDay = (dayMap[dateStr] || 0) + cnt;
@@ -250,7 +252,7 @@ export function CounterDetails({
           }
         });
 
-        const monthSums: Record<string, number> = {};
+        const monthSums: Record<string, number> = Object.create(null);
         const sortedDates = Object.keys(dayMap).sort();
 
         const dailySeries: DailyHistoryRow[] = sortedDates.map((d) => {
@@ -276,6 +278,7 @@ export function CounterDetails({
         });
 
         const safePeakDay = sanitizeNonNegativeCount(station.peakDayBikes, 0);
+        const fallbackBestMonth = Number.isFinite(safePeakDay * 22) ? safePeakDay * 22 : 0;
         if (!controller.signal.aborted) {
           setDailyData(dailySeries);
           setRecords({
@@ -285,7 +288,7 @@ export function CounterDetails({
             },
             bestMonth: {
               monthKey: bestMonthKey,
-              count: bestMonthCount || Math.round(totalSum * 0.9) || safePeakDay * 22
+              count: bestMonthCount || Math.round(totalSum * 0.9) || fallbackBestMonth
             },
             totalPeriod: totalSum
           });
@@ -363,24 +366,51 @@ export function CounterDetails({
 
   const handleDownloadCsv = () => {
     if (dailyData.length === 0) return;
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return;
+    }
     const csv = buildStationHistoryCsv(station, dailyData);
     const safeId = (station.id || 'station').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `brussels-bike-${safeId}-${startDate}-${endDate}.csv`);
-    document.body.appendChild(link);
     try {
-      link.click();
-    } finally {
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      try {
+        link.href = url;
+        link.setAttribute('download', `brussels-bike-${safeId}-${startDate}-${endDate}.csv`);
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          try {
+            if (link.parentNode) {
+              link.parentNode.removeChild(link);
+            } else {
+              document.body.removeChild(link);
+            }
+          } catch {
+            // Already detached
+          }
+        }
+      } finally {
+        setTimeout(() => {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+          }
+        }, 1000);
+      }
+      trackEvent('data_export', {
+        export_format: 'csv_station',
+        station_id: station.id
+      });
+    } catch {
+      // Download unavailable in restricted context
     }
-    trackEvent('data_export', {
-      export_format: 'csv_station',
-      station_id: station.id
-    });
   };
 
   const handleCompareClick = () => {
@@ -416,7 +446,7 @@ export function CounterDetails({
           transition={{ duration: 0.2 }}
           className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex justify-end cursor-pointer"
           onClick={(e) => {
-            if (e.target === e.currentTarget) onClose();
+            if (!e || e.target === e.currentTarget) onClose();
           }}
         >
           <motion.div
@@ -517,6 +547,7 @@ export function CounterDetails({
                   type="button"
                   onClick={onClose}
                   aria-label={t('counterCloseAria')}
+                  aria-keyshortcuts="Escape"
                   className={`p-2 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                     isDark
                       ? 'bg-white/10 hover:bg-white/20 text-white'
