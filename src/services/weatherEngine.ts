@@ -423,11 +423,13 @@ export function computeBestRideWindow(
 
   let pool = sanitizedHourly;
   const trimmedCurrentTime = typeof currentTimeIso === "string" ? currentTimeIso.trim() : "";
-  if (trimmedCurrentTime.length >= 13) {
+  if (trimmedCurrentTime.length >= 13 && isValidIsoDateTime(trimmedCurrentTime)) {
     const cutoffHour = toBrusselsHourKey(trimmedCurrentTime);
-    const upcoming = sanitizedHourly.filter(
-      (h) => typeof h.time === "string" && h.time.trim().length >= 13 && toBrusselsHourKey(h.time.trim()) >= cutoffHour
-    );
+    const upcoming = sanitizedHourly.filter((h) => {
+      if (typeof h.time !== "string") return false;
+      const t = h.time.trim();
+      return t.length >= 13 && isValidIsoDateTime(t) && toBrusselsHourKey(t) >= cutoffHour;
+    });
     if (upcoming.length >= 2) {
       pool = upcoming;
     } else if (upcoming.length === 1 && sanitizedHourly.length === 1) {
@@ -778,7 +780,7 @@ export function parseOpenMeteoResponse(
     const rawTime = slot.value;
     if (typeof rawTime !== "string") continue;
     const time = rawTime.trim();
-    if (!time) continue;
+    if (!time || !isValidIsoDateTime(time)) continue;
 
     const hTemp = round1(clamp(toFiniteNumber(arrayAt(rawHourlyTemps, idx), temp), TEMP_MIN_C, TEMP_MAX_C));
     const hPrecipProb = Math.round(
@@ -890,7 +892,7 @@ export function parseOpenMeteoResponse(
  * Deterministic offline fallback report when Open-Meteo is unreachable and cache is cold.
  */
 export function buildDeterministicFallbackWeather(nowMs: number = Date.now()): BrusselsWeatherReport {
-  const safeNowMs = isValidDateMs(nowMs) ? nowMs : Date.now();
+  const safeNowMs = isValidDateMs(nowMs) && isValidDateMs(nowMs + 24 * 3_600_000) ? nowMs : Date.now();
   const baseDate = new Date(safeNowMs);
   baseDate.setUTCMinutes(0, 0, 0);
 

@@ -43,7 +43,7 @@ export const SEASONAL_MONTH_MULTIPLIERS: readonly number[] = [
 ] as const;
 
 const FORMULA_TRIGGER_RE =
-  /^(?:[\s\x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
+  /^(?:[\s\x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/;
 
 function safeArrayItems<T>(value: unknown): T[] {
   let len = 0;
@@ -697,13 +697,21 @@ export function formatCorridorReportAsJson(
           // Ignore throwing toJSON and fall back to enumerable own keys
         }
         if (Array.isArray(value)) {
-          return value.map((item) => {
+          let len = 0;
+          try {
+            len = value.length;
+          } catch {
+            return [];
+          }
+          const out: unknown[] = [];
+          for (let i = 0; i < len; i++) {
             try {
-              return sanitizeForJson(item, depth + 1);
+              out.push(sanitizeForJson(value[i], depth + 1));
             } catch {
-              return null;
+              out.push(null);
             }
-          });
+          }
+          return out;
         }
         const safeObj: Record<string, unknown> = {};
         let keys: string[] = [];
