@@ -41,7 +41,9 @@ const I18nContext = createContext<I18nContextValue>({
   setLang: () => {},
   t: (key, vars) => translate(DEFAULT_LANG, key, vars),
   formatNumber: (value, options) =>
-    Number.isFinite(value) ? value.toLocaleString(LANG_LOCALES[DEFAULT_LANG], options) : '—',
+    Number.isFinite(value)
+      ? (value === 0 ? 0 : value).toLocaleString(LANG_LOCALES[DEFAULT_LANG], options)
+      : '—',
   getMonthShort: (monthIdx) => {
     const months = MONTH_LABELS[DEFAULT_LANG];
     return Number.isInteger(monthIdx) && monthIdx >= 0 && monthIdx < months.length ? months[monthIdx] : '';
@@ -55,26 +57,33 @@ const I18nContext = createContext<I18nContextValue>({
   localizeMomentum: (status) => localizeMomentumForLang(DEFAULT_LANG, status),
 });
 
+function parseExplicitLang(raw: string | null | undefined): SupportedLang | null {
+  if (typeof raw !== 'string') return null;
+  const lowered = raw.trim().toLowerCase();
+  if (!lowered) return null;
+  if (SUPPORTED_LANGS.includes(lowered as SupportedLang)) {
+    return lowered as SupportedLang;
+  }
+  if (lowered.startsWith('fr-') || lowered.startsWith('nl-') || lowered.startsWith('en-')) {
+    return normalizeLang(lowered);
+  }
+  return null;
+}
+
 function readUrlLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
     const search = typeof window.location?.search === 'string' ? window.location.search : '';
     const params = new URLSearchParams(search);
-    let raw = params.get('lang');
-    if (!raw && typeof window.location?.hash === 'string') {
+    const searchRaw = params.get('lang');
+    const fromSearch = parseExplicitLang(searchRaw);
+    if (fromSearch) return fromSearch;
+    if ((!searchRaw || !searchRaw.trim()) && typeof window.location?.hash === 'string') {
       const hash = window.location.hash;
       const qIdx = hash.indexOf('?');
       if (qIdx !== -1) {
-        raw = new URLSearchParams(hash.slice(qIdx + 1)).get('lang');
+        return parseExplicitLang(new URLSearchParams(hash.slice(qIdx + 1)).get('lang'));
       }
-    }
-    if (!raw) return null;
-    const lowered = raw.trim().toLowerCase();
-    if (SUPPORTED_LANGS.includes(lowered as SupportedLang)) {
-      return lowered as SupportedLang;
-    }
-    if (lowered.startsWith('fr-') || lowered.startsWith('nl-') || lowered.startsWith('en-')) {
-      return normalizeLang(lowered);
     }
     return null;
   } catch {
@@ -86,8 +95,7 @@ function readStoredLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(LANG_STORAGE_KEY);
-    if (!raw) return null;
-    return normalizeLang(raw);
+    return parseExplicitLang(raw);
   } catch {
     return null;
   }
@@ -111,35 +119,47 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [lang, setLangState] = useState<SupportedLang>(() => resolveInitialLang());
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && document.documentElement) {
       document.documentElement.lang = lang;
     }
-    if (typeof window !== 'undefined') {
-      (window as any).ndSetLang?.(lang);
+    if (typeof window !== 'undefined' && typeof (window as any).ndSetLang === 'function') {
+      try {
+        (window as any).ndSetLang(lang);
+      } catch {
+        // Ignore external hook errors
+      }
     }
   }, [lang]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     const handleLocationChange = () => {
       const urlLang = readUrlLang();
-      if (urlLang && urlLang !== lang) {
-        setLangState(urlLang);
+      if (urlLang) {
+        setLangState((prev) => (prev === urlLang ? prev : urlLang));
       }
     };
     window.addEventListener('popstate', handleLocationChange);
     window.addEventListener('hashchange', handleLocationChange);
     return () => {
-      window.removeEventListener('popstate', handleLocationChange);
-      window.removeEventListener('hashchange', handleLocationChange);
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('popstate', handleLocationChange);
+        window.removeEventListener('hashchange', handleLocationChange);
+      }
     };
-  }, [lang]);
+  }, []);
 
   const setLang = useCallback((nextLang: SupportedLang) => {
     const normalized = normalizeLang(nextLang);
     setLangState(normalized);
     if (typeof window !== 'undefined') {
-      (window as any).ndSetLang?.(normalized);
+      if (typeof (window as any).ndSetLang === 'function') {
+        try {
+          (window as any).ndSetLang(normalized);
+        } catch {
+          // Ignore external hook errors
+        }
+      }
       try {
         window.localStorage.setItem(LANG_STORAGE_KEY, normalized);
       } catch {
@@ -156,13 +176,16 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const value = useMemo<I18nContextValue>(() => {
-    const locale = LANG_LOCALES[lang];
+    const locale = Object.prototype.hasOwnProperty.call(LANG_LOCALES, lang)
+      ? LANG_LOCALES[lang]
+      : LANG_LOCALES[DEFAULT_LANG];
     return {
       lang,
       locale,
       setLang,
       t: (key, vars) => translate(lang, key, vars),
-      formatNumber: (num, options) => (Number.isFinite(num) ? num.toLocaleString(locale, options) : '—'),
+      formatNumber: (num, options) =>
+        Number.isFinite(num) ? (num === 0 ? 0 : num).toLocaleString(locale, options) : '—',
       getMonthShort: (monthIdx) => {
         if (!Number.isInteger(monthIdx) || monthIdx < 0) return '';
         const months = Object.prototype.hasOwnProperty.call(MONTH_LABELS, lang)
