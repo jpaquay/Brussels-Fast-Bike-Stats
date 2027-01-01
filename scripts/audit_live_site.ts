@@ -50,7 +50,7 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 30_000;
 
-const RAW_AUTHORITY_AT_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*@/;
+const RAW_AUTHORITY_AT_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/*|\/{2,})[^/?#]*@/;
 
 export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
@@ -165,8 +165,8 @@ export function isCacheControlSane(
   if (/(?:^|[,;\s])"?immutable"?(?:$|[,;\s=])/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
-  if (/(?:^|[,;\s])"?(?:s-maxage|max-age)"?(?=$|[,;\s])/i.test(normalized)) {
-    return { ok: false, reason: `contains bare max-age/s-maxage without value ("${normalized}")` };
+  if (/(?:^|[,;\s])"(?:s-maxage|max-age)"(?=$|[,;\s=])/i.test(normalized) || /(?:^|[,;\s])(?:s-maxage|max-age)(?=$|[,;\s])/i.test(normalized)) {
+    return { ok: false, reason: `contains invalid or bare max-age/s-maxage directive ("${normalized}")` };
   }
   const directives = [
     ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi),
@@ -373,7 +373,7 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  if (/(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(hsts)) return false;
+  if (/(?:^|[,;\s])"?max-age"?(?=$|[,;\s])/i.test(hsts) || /(?:^|[,;\s])"max-age"\s*=/i.test(hsts)) return false;
   const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi)];
   if (allDirectives.length !== 1) return false;
   const rawVal = allDirectives[0][1] ?? allDirectives[0][3] ?? "";
@@ -671,11 +671,11 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
-        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript)|application\/(?:x-sourcemap|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|$)/i.test(ct);
+        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap)|application\/(?:node|source-map|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|$)/i.test(ct);
         const looksLikeHtml =
           !isExplicitNonHtmlAsset &&
           (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
-            (/text\/html/i.test(ct) && trimmedStart.startsWith("<")));
+            (/^\s*text\/html\s*(?:;|$)/i.test(ct) && trimmedStart.startsWith("<")));
         const looksExposed =
           response.status === 200 &&
           !looksLikeHtml &&

@@ -9,7 +9,12 @@ SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 MAX_OUTPUT_NAME_LEN = 64
 
 def draw_totem(img_path, counter_id, total_count, out_name):
-  if not isinstance(out_name, str) or len(out_name) > MAX_OUTPUT_NAME_LEN or not SAFE_OUTPUT_NAME_RE.match(out_name):
+  if (
+      not isinstance(out_name, str)
+      or len(out_name) > MAX_OUTPUT_NAME_LEN
+      or out_name.startswith(("-", "_"))
+      or not SAFE_OUTPUT_NAME_RE.match(out_name)
+  ):
     raise ValueError(f"Invalid output name: {out_name!r}")
   if not isinstance(counter_id, str):
     raise ValueError(f"Invalid counter_id: {counter_id!r}")
@@ -80,8 +85,16 @@ def draw_totem(img_path, counter_id, total_count, out_name):
 
   open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
   jpg_fd = os.open(dest_jpg, open_flags, 0o644)
-  with os.fdopen(jpg_fd, "wb") as jpg_file:
-    out.save(jpg_file, "JPEG", quality=92)
+  try:
+    with os.fdopen(jpg_fd, "wb") as jpg_file:
+      out.save(jpg_file, "JPEG", quality=92)
+  except Exception:
+    if os.path.isfile(dest_jpg) and not os.path.islink(dest_jpg):
+      try:
+        os.unlink(dest_jpg)
+      except OSError:
+        pass
+    raise
   print(f"Saved {dest_jpg}")
 
   # Convert to WebP using ffmpeg with a bounded timeout and local file protocol only
