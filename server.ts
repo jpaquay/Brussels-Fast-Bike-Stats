@@ -113,6 +113,40 @@ function cancelResponseBodySafe(res: unknown): void {
   }
 }
 
+async function readResponseTextBounded(res: Response, maxBytes: number): Promise<string | null> {
+  const body = (res as { body?: ReadableStream<Uint8Array> | null }).body;
+  if (body && typeof body.getReader === "function" && !body.locked) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let totalBytes = 0;
+    let out = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            reader.cancel().catch(() => {});
+            return null;
+          }
+          out += decoder.decode(value, { stream: true });
+        }
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore release errors after cancel
+      }
+    }
+  }
+  const text = await res.text();
+  return Buffer.byteLength(text, "utf8") > maxBytes ? null : text;
+}
+
 function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
@@ -192,9 +226,33 @@ function setBoundedMap<K, V extends { resetAt?: number; expiresAt?: number }>(
 
 function sanitizeUserText(raw: unknown, maxLen: number): string {
   return String(raw ?? "")
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u202a-\u202e\u2066-\u2069]/g, " ")
     .trim()
     .slice(0, maxLen);
+}
+
+function hasEmbeddedOrEmptyCredentials(rawUrl: string, parsed: URL): boolean {
+  if (parsed.username || parsed.password) return true;
+  const schemeEnd = rawUrl.indexOf("://");
+  if (schemeEnd === -1) return false;
+  const rest = rawUrl.slice(schemeEnd + 3);
+  const authorityEnd = rest.search(/[/?#\\]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  return authority.includes("@");
+}
+
+function parseStrictHostHeader(rawHost: string): string | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed || trimmed.includes("@") || /[\s/\\?#]/.test(trimmed)) {
+    return null;
+  }
+  const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(trimmed);
+  if (!m) return null;
+  if (m[2] !== undefined) {
+    const port = Number(m[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return m[1];
 }
 
 // Fastly CDN IPv4 ranges (Firebase Hosting edge PoPs connecting to Cloud Run GFE)
@@ -235,12 +293,35 @@ function isValidIpv6Shape(addr: string): boolean {
   return groups.every((g) => /^[0-9a-f]{1,4}$/.test(g));
 }
 
-function decodeHexIpv4Mapped(trimmed: string): string | null {
-  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(trimmed);
-  if (!hexMapped) return null;
-  const hi = parseInt(hexMapped[1], 16);
-  const lo = parseInt(hexMapped[2], 16);
-  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+function isAllZeroIpv6Prefix(prefix: string): boolean {
+  if (prefix.includes(":::") || prefix.split("::").length > 2) return false;
+  const halves = prefix.split("::");
+  const groups = halves.flatMap((half) => (half ? half.split(":") : []));
+  if (halves.length === 2 ? groups.length >= 5 : groups.length !== 5) return false;
+  return groups.every((g) => /^0{1,4}$/.test(g));
+}
+
+function unwrapIpv4MappedIpv6(trimmed: string): string | null {
+  const idx = trimmed.indexOf("ffff:");
+  if (idx === -1) return null;
+  const prefixRaw = trimmed.slice(0, idx);
+  const prefix = prefixRaw.endsWith(":") && !prefixRaw.endsWith("::") ? prefixRaw.slice(0, -1) : prefixRaw;
+  if (!isAllZeroIpv6Prefix(prefix)) return null;
+  const tail = trimmed.slice(idx + 5);
+  const hexMapped = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1], 16);
+    const lo = parseInt(hexMapped[2], 16);
+    return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+  }
+  const dotted = /^((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})$/.exec(tail);
+  if (dotted) {
+    const octets = dotted[1].split(".").map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return dotted[1];
+    }
+  }
+  return null;
 }
 
 export function isTrustedFastlyProxyIp(rawIp: string): boolean {
@@ -249,9 +330,7 @@ export function isTrustedFastlyProxyIp(rawIp: string): boolean {
   if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(trimmed) && isValidIpv6Shape(trimmed)) {
     return true;
   }
-  const normalized =
-    decodeHexIpv4Mapped(trimmed) ||
-    trimmed.replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
+  const normalized = unwrapIpv4MappedIpv6(trimmed) || trimmed;
   const parts = normalized.split(".");
   if (parts.length !== 4) return false;
   const nums = parts.map((p) => (/^(?:0|[1-9]\d*)$/.test(p) ? Number(p) : -1));
@@ -262,18 +341,7 @@ export function isTrustedFastlyProxyIp(rawIp: string): boolean {
 
 function normalizeClientIp(rawIp: string): string {
   const trimmed = rawIp.trim().toLowerCase();
-  const hexIpv4 = decodeHexIpv4Mapped(trimmed);
-  if (hexIpv4) {
-    return hexIpv4;
-  }
-  const v4Mapped = /^::ffff:((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})$/.exec(trimmed);
-  if (v4Mapped) {
-    const octets = v4Mapped[1].split(".").map(Number);
-    if (octets.every((n) => n >= 0 && n <= 255)) {
-      return v4Mapped[1];
-    }
-  }
-  return trimmed;
+  return unwrapIpv4MappedIpv6(trimmed) || trimmed;
 }
 
 export function getClientIp(req: express.Request | http.IncomingMessage): string {
@@ -360,9 +428,24 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
     globalDailyResetAt = now + 86_400_000;
   }
 
-  const normalizedOriginalPath = (req.originalUrl || "").split("?")[0].toLowerCase();
+  const normalizeGuardPath = (raw: string): string => {
+    let current = (raw || "").split("?")[0].split("#")[0];
+    for (let pass = 0; pass < 3; pass++) {
+      try {
+        const decoded = decodeURIComponent(current);
+        if (decoded === current) break;
+        current = decoded;
+      } catch {
+        break;
+      }
+    }
+    return current.replace(/\/{2,}/g, "/").toLowerCase();
+  };
+  const normalizedBasePath = normalizeGuardPath(req.baseUrl || "");
+  const normalizedOriginalPath = normalizeGuardPath(req.originalUrl || "");
   const isImageEndpoint =
-    (req.baseUrl || "").toLowerCase() === "/api/image" ||
+    normalizedBasePath === "/api/image" ||
+    normalizedBasePath.startsWith("/api/image/") ||
     normalizedOriginalPath === "/api/image" ||
     normalizedOriginalPath.startsWith("/api/image/");
 
@@ -451,7 +534,7 @@ function isAllowedCorsOrigin(origin: string): boolean {
   if (process.env.NODE_ENV !== "production") {
     try {
       const parsed = new URL(origin);
-      if (parsed.username || parsed.password) return false;
+      if (hasEmbeddedOrEmptyCredentials(origin, parsed)) return false;
       return (parsed.protocol === "http:" || parsed.protocol === "https:") && LOCAL_DEV_DOMAINS.includes(parsed.hostname.toLowerCase());
     } catch {
       return false;
@@ -469,7 +552,7 @@ export function resolveLiveWsUrl(): string | null {
     if (isProd ? parsed.protocol !== "wss:" : (parsed.protocol !== "wss:" && parsed.protocol !== "ws:")) {
       return null;
     }
-    if (parsed.username || parsed.password) {
+    if (hasEmbeddedOrEmptyCredentials(raw, parsed)) {
       return null;
     }
     return parsed.toString();
@@ -488,11 +571,13 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   const fhHostRaw = typeof req.headers["x-fh-requested-host"] === "string" ? req.headers["x-fh-requested-host"] : "";
   const hostRaw = typeof req.headers.host === "string" ? req.headers.host : "";
   const viaRaw = typeof req.headers.via === "string" ? req.headers.via : "";
+  const fhChannelRaw = req.headers["x-firebase-hosting-channel"];
+  const hasFhChannel = typeof fhChannelRaw === "string" && fhChannelRaw.trim().length > 0;
   const forwardedHost = forwardedHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
   const fhHost = fhHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
   const hostHeader = hostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
   const viaHeader = viaRaw.toLowerCase();
-  const isFirebaseProxy = viaHeader.includes("firebase hosting") || Boolean(req.headers["x-firebase-hosting-channel"]);
+  const isFirebaseProxy = viaHeader.includes("firebase hosting") || hasFhChannel;
 
   const requestHost = forwardedHost || fhHost || hostHeader;
   const isAllowedDomain = isAllowedFrontendHost(requestHost);
@@ -515,7 +600,7 @@ export function isAuthorizedLiveWsRequest(req: http.IncomingMessage): boolean {
   try {
     const configuredHost = new URL(liveWsUrl).hostname.toLowerCase();
     const rawHost = typeof req.headers.host === "string" ? req.headers.host : "";
-    const hostHeader = rawHost.split(",")[0].trim().split(":")[0].toLowerCase();
+    const hostHeader = parseStrictHostHeader(rawHost);
     return Boolean(hostHeader && hostHeader === configuredHost);
   } catch {
     return false;
@@ -639,6 +724,10 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
         upstreamContentType.includes("text/jscript") ||
         upstreamContentType.includes("text/xsl") ||
         upstreamContentType.includes("application/xslt+xml") ||
+        upstreamContentType.includes("text/vbscript") ||
+        upstreamContentType.includes("application/x-sh") ||
+        upstreamContentType.includes("application/x-msdownload") ||
+        upstreamContentType.includes("application/wasm") ||
         upstreamContentType.includes("multipart/x-mixed-replace")
       ) {
         cancelResponseBodySafe(fetchRes);
@@ -651,8 +740,8 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
       }
-      const rawCsv = await fetchRes.text();
-      if (Buffer.byteLength(rawCsv, "utf8") > MAX_MOBILITY_CSV_BYTES) {
+      const rawCsv = await readResponseTextBounded(fetchRes, MAX_MOBILITY_CSV_BYTES);
+      if (rawCsv === null) {
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
       }
@@ -852,7 +941,7 @@ export function sanitizeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
+  if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -1022,7 +1111,7 @@ app.post("/api/maps-chat", async (req, res) => {
             if (!u || /[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]/.test(u)) return false;
             try {
               const parsed = new URL(u);
-              return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+              return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password && !hasEmbeddedOrEmptyCredentials(u, parsed);
             } catch {
               return false;
             }
@@ -1782,7 +1871,7 @@ async function startStandaloneServer() {
       } else {
         try {
           const parsedOrigin = new URL(origin);
-          if (parsedOrigin.username || parsedOrigin.password) {
+          if (hasEmbeddedOrEmptyCredentials(origin, parsedOrigin)) {
             return cb(false, 403, "Forbidden Origin");
           }
           const isProd = process.env.NODE_ENV === "production";
