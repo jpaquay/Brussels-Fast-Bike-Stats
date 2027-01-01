@@ -39,7 +39,7 @@ const NEVER_CACHE_PATTERNS = [
 const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
-const NO_CACHE_DIRECTIVE_PATTERN = /^(?:no-store|private)(?:=|$)/i;
+const NO_CACHE_DIRECTIVE_PATTERN = /^(?:no-store|private)\s*(?:=|$)/i;
 const EVICT_STATUS_CODES = new Set([401, 403, 404, 410]);
 
 function shouldEvictStatus(status) {
@@ -97,9 +97,16 @@ function stripMatrixParams(pathname) {
 function hasEmbeddedOrEmptyCredentials(rawUrl, parsed) {
   if (parsed && (parsed.username || parsed.password)) return true;
   if (typeof rawUrl !== 'string') return false;
-  const schemeEnd = rawUrl.indexOf('://');
-  if (schemeEnd === -1) return false;
-  const rest = rawUrl.slice(schemeEnd + 3);
+  const trimmed = rawUrl.trim();
+  const schemeEnd = trimmed.indexOf('://');
+  let rest = '';
+  if (schemeEnd !== -1) {
+    rest = trimmed.slice(schemeEnd + 3);
+  } else if (trimmed.startsWith('//')) {
+    rest = trimmed.slice(2);
+  } else {
+    return false;
+  }
   const authorityEnd = rest.search(/[/?#\\]/);
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
   return authority.includes('@');
@@ -211,6 +218,7 @@ function hasNoStoreOrPrivateDirective(cacheControl) {
     }
     token += ch;
   }
+  if (inQuotes) return true;
   return flush();
 }
 
@@ -240,7 +248,15 @@ function hasVaryStar(response) {
   }
 }
 
-const UNSAFE_VARY_HEADERS = new Set(['cookie', 'cookie2', 'authorization', 'proxy-authorization', 'x-admin-token']);
+const UNSAFE_VARY_HEADERS = new Set([
+  'cookie',
+  'cookie2',
+  'authorization',
+  'proxy-authorization',
+  'x-admin-token',
+  'x-api-key',
+  'x-goog-api-key',
+]);
 
 function hasUnsafeVary(response) {
   if (hasVaryStar(response)) return true;
@@ -305,7 +321,7 @@ function isHtmlResponse(response) {
 }
 
 const ACTIVE_API_CONTENT_TYPE_PATTERN =
-  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/jscript|text\/xsl|application\/xslt\+xml|multipart\/x-mixed-replace|application\/wasm)\b/i;
+  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/vbscript|text\/livescript|text\/xsl|application\/xslt\+xml|text\/cache-manifest|multipart\/x-mixed-replace|application\/wasm)\b/i;
 
 function isUnsafeApiResponse(response) {
   try {
@@ -354,7 +370,13 @@ async function pruneExpiredApiEntries(cache) {
   for (const key of keys) {
     try {
       const cached = await cache.match(key);
-      if (cached && (!isFreshEnough(cached) || isUnsafeApiResponse(cached))) {
+      if (
+        cached &&
+        (!isFreshEnough(cached) ||
+          isUnsafeApiResponse(cached) ||
+          shouldBypassCacheStorage(cached) ||
+          hasUnsafeVary(cached))
+      ) {
         cancelBodySafe(cached);
         await cache.delete(key).catch(() => false);
       }
@@ -480,7 +502,14 @@ async function networkFirstApi(request) {
         // Cancel unused cloned streams and restore previous cached entry if put failed (e.g. quota).
         cancelBodySafe(stamped);
         cancelBodySafe(existing);
-        if (deletedPrevious && previousCached) {
+        if (
+          deletedPrevious &&
+          previousCached &&
+          isFreshEnough(previousCached) &&
+          !isUnsafeApiResponse(previousCached) &&
+          !shouldBypassCacheStorage(previousCached) &&
+          !hasUnsafeVary(previousCached)
+        ) {
           await cache.put(request, previousCached).catch(() => {});
         } else {
           cancelBodySafe(previousCached);
@@ -538,7 +567,8 @@ async function networkFirstNavigate(request) {
     }
     let isRootNav = false;
     try {
-      isRootNav = new URL(request.url).pathname === '/';
+      const navPath = new URL(request.url).pathname;
+      isRootNav = navPath === '/' || navPath.toLowerCase() === '/index.html';
     } catch {
       isRootNav = false;
     }
@@ -680,10 +710,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
-  // Authorization, Proxy-Authorization, or admin-token requests
+  // Authorization, Proxy-Authorization, admin-token, or API-key requests
   const authHeader = safeGetHeader(request.headers, 'authorization');
   const proxyAuthHeader = safeGetHeader(request.headers, 'proxy-authorization');
   const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
+  const apiKeyHeader = safeGetHeader(request.headers, 'x-api-key');
+  const googApiKeyHeader = safeGetHeader(request.headers, 'x-goog-api-key');
   if (
     request.cache === 'no-store' ||
     request.cache === 'reload' ||
@@ -693,7 +725,11 @@ self.addEventListener('fetch', (event) => {
     !proxyAuthHeader.ok ||
     proxyAuthHeader.value ||
     !adminTokenHeader.ok ||
-    adminTokenHeader.value
+    adminTokenHeader.value ||
+    !apiKeyHeader.ok ||
+    apiKeyHeader.value ||
+    !googApiKeyHeader.ok ||
+    googApiKeyHeader.value
   ) {
     return;
   }

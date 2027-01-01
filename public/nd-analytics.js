@@ -152,7 +152,7 @@
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
   var TOKEN_PII_RE =
-    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|bearer(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{16,})/i;
+    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|bearer(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{16,})/i;
   var IPV4_PII_RE = /(?:^|[^a-z0-9.])(?:\d{1,3}\.){3}\d{1,3}(?=$|[^a-z0-9.])/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
@@ -191,7 +191,7 @@
   function isLikelyPii(val) {
     if (typeof val !== 'string' || !val) return false;
     var current = val;
-    for (var pass = 0; pass < 4; pass++) {
+    for (var pass = 0; pass < 5; pass++) {
       if (matchesRawPii(current)) return true;
       if (current.indexOf('%') === -1) return false;
       var decoded;
@@ -209,7 +209,24 @@
       if (decoded === current) return false;
       current = decoded;
     }
-    return matchesRawPii(current);
+    if (matchesRawPii(current)) return true;
+    // Fail closed if the string still decodes further after 5 passes (deeply nested encoding evasion).
+    if (current.indexOf('%') !== -1) {
+      var extra;
+      try {
+        extra = decodeURIComponent(current);
+      } catch (_) {
+        extra = current.replace(/%(?:[0-9a-f]{2})+/gi, function (seq) {
+          try {
+            return decodeURIComponent(seq);
+          } catch (_e) {
+            return seq;
+          }
+        });
+      }
+      if (extra !== current) return true;
+    }
+    return false;
   }
 
   function cleanVal(val) {
@@ -374,7 +391,14 @@
       for (var i = 0; i < parts.length; i++) {
         var eq = parts[i].indexOf('=');
         var cname = (eq > -1 ? parts[i].slice(0, eq) : parts[i]).trim();
-        if (cname === '_ga' || cname.indexOf('_ga_') === 0 || cname === '_gid' || cname === '_gat') {
+        if (
+          cname === '_ga' ||
+          cname.indexOf('_ga_') === 0 ||
+          cname === '_gid' ||
+          cname === '_gat' ||
+          cname.indexOf('_gat_') === 0 ||
+          cname.indexOf('_gac_') === 0
+        ) {
           document.cookie = cname + '=; Domain=' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
           document.cookie = cname + '=; Domain=.' + COOKIE_DOMAIN + '; Path=/; Max-Age=0; SameSite=Lax; Secure';
           document.cookie = cname + '=; Path=/; Max-Age=0; SameSite=Lax; Secure';
@@ -771,7 +795,7 @@
 
       var link = target.closest('a[href]');
       if (!link) return;
-      var href = String(link.getAttribute('href') || '').trim();
+      var href = String(link.getAttribute('href') || '').replace(INVISIBLE_CHARS_RE, '').trim();
 
       if (/^mailto:/i.test(href)) {
         safeTrack('contact_intent', { method: 'email' });
@@ -782,13 +806,18 @@
         var dest = new URL(href, window.location.href);
         if (dest.protocol !== 'https:' && dest.protocol !== 'http:') return;
         if (dest.username || dest.password) return;
+        var authority = '';
         var schemeEnd = href.indexOf('://');
         if (schemeEnd !== -1) {
           var rest = href.slice(schemeEnd + 3);
           var authEnd = rest.search(/[/?#\\]/);
-          var authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
-          if (authority.indexOf('@') !== -1) return;
+          authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
+        } else if (href.indexOf('//') === 0) {
+          var relRest = href.slice(2);
+          var relAuthEnd = relRest.search(/[/?#\\]/);
+          authority = relAuthEnd === -1 ? relRest : relRest.slice(0, relAuthEnd);
         }
+        if (authority.indexOf('@') !== -1) return;
         var dh = dest.hostname.toLowerCase();
         if ((dh === 'linkedin.com' || dh.endsWith('.linkedin.com')) && /\/in\//i.test(dest.pathname)) {
           safeTrack('contact_intent', { method: 'linkedin' });
@@ -815,7 +844,7 @@
   var readCompleted = false;
   var pageEnteredAt = Date.now ? Date.now() : 0;
   function checkReadComplete() {
-    if (readCompleted || ctx.pageContext !== 'writing') return;
+    if (readCompleted || ctx.pageContext !== 'writing' || getCookie(CONSENT_COOKIE) !== 'granted') return;
     var now = Date.now ? Date.now() : 0;
     if (now - pageEnteredAt < 15000) return;
     var docEl = document.documentElement;
