@@ -60,6 +60,84 @@ function cancelResponseBody(response: unknown): void {
   }
 }
 
+const HTTP_MONTH_INDEX: Readonly<Record<string, number>> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function isValidRetryAfterCalendarDate(year: number, monthIdx: number, day: number): boolean {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(monthIdx) ||
+    !Number.isInteger(day) ||
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return false;
+  }
+  const d = new Date(Date.UTC(year, monthIdx, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === monthIdx && d.getUTCDate() === day;
+}
+
+function isValidRetryAfterDateString(trimmed: string): boolean {
+  const imf = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$/i.exec(trimmed);
+  if (imf) {
+    const day = Number(imf[1]);
+    const monthIdx = HTTP_MONTH_INDEX[imf[2].toLowerCase()];
+    const year = Number(imf[3]);
+    const hh = Number(imf[4]);
+    const mm = Number(imf[5]);
+    const ss = Number(imf[6]);
+    return isValidRetryAfterCalendarDate(year, monthIdx, day) && hh <= 23 && mm <= 59 && ss <= 60;
+  }
+  const rfc850 = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+(\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT$/i.exec(trimmed);
+  if (rfc850) {
+    const day = Number(rfc850[1]);
+    const monthIdx = HTTP_MONTH_INDEX[rfc850[2].toLowerCase()];
+    const yy = Number(rfc850[3]);
+    const year = yy >= 50 ? 1900 + yy : 2000 + yy;
+    const hh = Number(rfc850[4]);
+    const mm = Number(rfc850[5]);
+    const ss = Number(rfc850[6]);
+    return isValidRetryAfterCalendarDate(year, monthIdx, day) && hh <= 23 && mm <= 59 && ss <= 60;
+  }
+  const asctime = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/i.exec(trimmed);
+  if (asctime) {
+    const monthIdx = HTTP_MONTH_INDEX[asctime[1].toLowerCase()];
+    const day = Number(asctime[2]);
+    const hh = Number(asctime[3]);
+    const mm = Number(asctime[4]);
+    const ss = Number(asctime[5]);
+    const year = Number(asctime[6]);
+    return isValidRetryAfterCalendarDate(year, monthIdx, day) && hh <= 23 && mm <= 59 && ss <= 60;
+  }
+  const iso = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):?(\d{2}))$/i.exec(trimmed);
+  if (iso) {
+    const year = Number(iso[1]);
+    const monthIdx = Number(iso[2]) - 1;
+    const day = Number(iso[3]);
+    const hh = Number(iso[4]);
+    const mm = Number(iso[5]);
+    const ss = iso[6] !== undefined ? Number(iso[6]) : 0;
+    const tzH = iso[7] !== undefined ? Number(iso[7]) : 0;
+    const tzM = iso[8] !== undefined ? Number(iso[8]) : 0;
+    return isValidRetryAfterCalendarDate(year, monthIdx, day) && hh <= 23 && mm <= 59 && ss <= 60 && tzH <= 23 && tzM <= 59;
+  }
+  return false;
+}
+
 function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null {
   if (!response || typeof response !== 'object' || maxDelayMs <= 0) return null;
   try {
@@ -80,12 +158,8 @@ function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null
       return null;
     }
     // Accept only standard HTTP-date (IMF-fixdate, RFC-850, asctime) or ISO-8601 date strings
-    // so V8 Date.parse quirks (e.g. "1/2", "1,2", "1-2", "foo 2027") never stall retries.
-    if (
-      !/^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+\d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}\s+\d{2}:\d{2}:\d{2}\s+GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))$/i.test(
-        trimmed,
-      )
-    ) {
+    // with valid calendar dates so V8 Date.parse quirks and date rollovers never stall retries.
+    if (!isValidRetryAfterDateString(trimmed)) {
       return null;
     }
     const targetMs = Date.parse(trimmed);
@@ -161,7 +235,11 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
       } catch {
         // Ignore listener removal errors on non-standard signals
       }
-      resolve();
+      if (safeIsAborted(signal)) {
+        reject(createAbortError(signal));
+      } else {
+        resolve();
+      }
     }, boundedMs);
     try {
       signal?.addEventListener?.('abort', onAbort, { once: true });
@@ -169,15 +247,13 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
         onAbort();
       }
     } catch {
-      if (!settled) {
+      if (!settled && safeIsAborted(signal)) {
         settled = true;
         clearTimeout(timer);
-        if (safeIsAborted(signal)) {
-          reject(createAbortError(signal));
-        } else {
-          resolve();
-        }
+        reject(createAbortError(signal));
       }
+      // Keep the backoff timer active when a non-aborted signal throws on addEventListener
+      // so retry storms cannot bypass exponential backoff.
     }
   });
 }
@@ -328,8 +404,22 @@ export async function fetchWithRetry(
       cleanupAttempt();
 
       // Caller cancellation or non-standard signal setup failure always fails immediately — never retry.
-      if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
-        throw isAbortError(err) ? err : createAbortError(callerSignal);
+      if (safeIsAborted(callerSignal)) {
+        let hasExplicitCallerReason = false;
+        try {
+          const reason = callerSignal?.reason;
+          hasExplicitCallerReason =
+            reason instanceof Error || (typeof reason === 'string' && reason.length > 0);
+        } catch {
+          hasExplicitCallerReason = false;
+        }
+        if (hasExplicitCallerReason || !isAbortError(err) || timedOut) {
+          throw createAbortError(callerSignal);
+        }
+        throw err;
+      }
+      if (isAbortError(err) && !timedOut) {
+        throw err;
       }
       if (hasListenerError && Object.is(err, listenerError)) {
         throw err instanceof Error ? err : new Error(safeErrorMessage(err));

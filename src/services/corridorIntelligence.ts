@@ -149,14 +149,17 @@ export interface MomentumOptions {
 }
 
 function resolveSeasonalFactor(options?: MomentumOptions): number {
-  if (typeof options?.seasonalFactor === 'number' && Number.isFinite(options.seasonalFactor) && options.seasonalFactor > 0) {
-    return options.seasonalFactor;
+  const rawSeasonalFactor = safeGetOwn(options, 'seasonalFactor');
+  if (typeof rawSeasonalFactor === 'number' && Number.isFinite(rawSeasonalFactor) && rawSeasonalFactor > 0) {
+    return rawSeasonalFactor;
   }
-  if (typeof options?.monthIdx === 'number') {
-    return getSeasonalMultiplier(options.monthIdx);
+  const rawMonthIdx = safeGetOwn(options, 'monthIdx');
+  if (typeof rawMonthIdx === 'number') {
+    return getSeasonalMultiplier(rawMonthIdx);
   }
-  if (options?.asOfDate instanceof Date && !Number.isNaN(options.asOfDate.getTime())) {
-    return getSeasonalMultiplier(options.asOfDate.getUTCMonth());
+  const rawAsOfDate = safeGetOwn(options, 'asOfDate');
+  if (rawAsOfDate instanceof Date && !Number.isNaN(rawAsOfDate.getTime())) {
+    return getSeasonalMultiplier(rawAsOfDate.getUTCMonth());
   }
   return 1;
 }
@@ -395,12 +398,13 @@ export function computeCorridorIntelligence(
   liveData: LiveCounterMap | null | undefined,
   options?: CorridorIntelligenceOptions
 ): CorridorIntelligenceReport {
-  const asOf = options?.asOfDate instanceof Date && !Number.isNaN(options.asOfDate.getTime())
-    ? options.asOfDate
+  const rawAsOfDate = safeGetOwn(options, 'asOfDate');
+  const asOf = rawAsOfDate instanceof Date && !Number.isNaN(rawAsOfDate.getTime())
+    ? rawAsOfDate
     : new Date();
   const seasonalFactor = resolveSeasonalFactor({
     asOfDate: asOf,
-    seasonalFactor: options?.seasonalFactor
+    seasonalFactor: safeGetOwn(options, 'seasonalFactor') as number | undefined
   });
 
   const safeLiveData =
@@ -414,7 +418,11 @@ export function computeCorridorIntelligence(
   );
 
   const corridors = computeCorridorRollups(stations);
-  const topMovers = getTopMovers(stations, options?.topMoversLimit ?? 5);
+  const rawTopMoversLimit = safeGetOwn(options, 'topMoversLimit');
+  const topMovers = getTopMovers(
+    stations,
+    typeof rawTopMoversLimit === 'number' ? rawTopMoversLimit : 5
+  );
 
   const dayCount = stations.reduce((sum, s) => addSafeCount(sum, s.liveDayCount), 0);
   const hourCount = stations.reduce((sum, s) => addSafeCount(sum, s.liveHourCount), 0);
@@ -643,13 +651,17 @@ export function formatCorridorReportAsJson(
   try {
     return JSON.stringify(envelope, null, space);
   } catch {
+    const MAX_JSON_DEPTH = 64;
     const ancestors: object[] = [];
-    const sanitizeForJson = (value: unknown): unknown => {
+    const sanitizeForJson = (value: unknown, depth = 0): unknown => {
       if (typeof value === 'bigint') {
         return value.toString();
       }
       if (!value || typeof value !== 'object') {
         return value;
+      }
+      if (depth >= MAX_JSON_DEPTH) {
+        return '[MaxDepth]';
       }
       if (ancestors.includes(value)) {
         return '[Circular]';
@@ -661,7 +673,7 @@ export function formatCorridorReportAsJson(
           if (typeof toJson === 'function') {
             const jsonVal = toJson.call(value);
             if (jsonVal !== value) {
-              return sanitizeForJson(jsonVal);
+              return sanitizeForJson(jsonVal, depth + 1);
             }
           }
         } catch {
@@ -670,7 +682,7 @@ export function formatCorridorReportAsJson(
         if (Array.isArray(value)) {
           return value.map((item) => {
             try {
-              return sanitizeForJson(item);
+              return sanitizeForJson(item, depth + 1);
             } catch {
               return null;
             }
@@ -685,7 +697,7 @@ export function formatCorridorReportAsJson(
         }
         for (const k of keys) {
           try {
-            safeObj[k] = sanitizeForJson((value as Record<string, unknown>)[k]);
+            safeObj[k] = sanitizeForJson((value as Record<string, unknown>)[k], depth + 1);
           } catch {
             // Skip properties whose getters throw
           }
