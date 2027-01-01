@@ -72,7 +72,10 @@ describe('[BFBS-HARDEN-R131] Offline tests: components, hooks & App edges', () =
 
   it('4. ErrorBoundary logic and fallback rendering', () => {
     const fallback = React.createElement(ErrorBoundaryFallback, {
-      error: new Error('Test error'),
+      title: 'Something went wrong',
+      description: 'Please retry.',
+      retryLabel: 'Retry',
+      reloadLabel: 'Reload',
       onRetry: () => {},
     });
     assert.ok(fallback);
