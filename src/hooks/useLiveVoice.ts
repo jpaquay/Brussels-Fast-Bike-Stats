@@ -32,8 +32,16 @@ export async function resolveLiveVoiceWsUrl(lang?: string): Promise<string> {
       });
       if (res.ok) {
         const data = await res.json();
-        if (data && typeof data.wsUrl === 'string' && (data.wsUrl.startsWith('wss://') || data.wsUrl.startsWith('ws://'))) {
-          cachedVoiceWsBaseUrl = data.wsUrl;
+        if (data && typeof data.wsUrl === 'string') {
+          const trimmed = data.wsUrl.trim();
+          try {
+            const parsed = new URL(trimmed);
+            if ((parsed.protocol === 'wss:' || parsed.protocol === 'ws:') && parsed.host) {
+              cachedVoiceWsBaseUrl = trimmed;
+            }
+          } catch {
+            // Ignore malformed wsUrl; fall back to same-origin /live for this attempt.
+          }
         }
       }
     } catch {
@@ -96,7 +104,7 @@ export function pcmToBase64(pcmData: Float32Array): string {
   for (let i = 0; i < pcmData.length; i++) {
     const raw = pcmData[i];
     const s = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
-    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    view.setInt16(i * 2, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
   }
   return pcm16BufferToBase64(buffer);
 }
@@ -593,6 +601,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       // Primary path: AudioWorkletNode off-main-thread capture
       let workletAttached = false;
       if (typeof AudioWorkletNode !== 'undefined' && inputCtx.audioWorklet) {
+        let localWorkletNode: AudioWorkletNode | null = null;
         try {
           await inputCtx.audioWorklet.addModule(workletUrl);
           if (isStale() || inputAudioCtxRef.current !== inputCtx) {
@@ -607,6 +616,10 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
             channelCount: 1,
             processorOptions: { bufferSize: 2048 },
           });
+          localWorkletNode = workletNode;
+          if (!workletNode.port) {
+            throw new Error('AudioWorkletNode port unavailable');
+          }
           workletNode.port.onmessage = (event: MessageEvent) => {
             if (event?.data instanceof ArrayBuffer && event.data.byteLength > 0) {
               sendPcmBase64(pcm16BufferToBase64(event.data));
@@ -614,11 +627,23 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
           };
           source.connect(workletNode);
           workletNodeRef.current = workletNode;
+          localWorkletNode = null;
           if (isMountedRef.current) {
             setCaptureMode('worklet');
           }
           workletAttached = true;
         } catch (workletErr) {
+          if (localWorkletNode) {
+            try {
+              if (localWorkletNode.port) {
+                localWorkletNode.port.onmessage = null;
+              }
+            } catch {}
+            try {
+              localWorkletNode.disconnect();
+            } catch {}
+            localWorkletNode = null;
+          }
           console.warn('AudioWorklet unavailable, falling back to ScriptProcessorNode:', workletErr);
         }
       }
@@ -681,6 +706,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   }, [ensureOutputAudioContext, stopRecording, workletUrl]);
 
   const appendTranscriptHistory = useCallback((role: 'user' | 'assistant', text: string, finished: boolean) => {
+    if (!isMountedRef.current || typeof text !== 'string') return;
     const clean = text.trim();
     if (!clean) return;
     setTranscriptHistory((prev) => {
@@ -705,6 +731,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
   }, []);
 
   const connectInternal = useCallback(async () => {
+    if (!isMountedRef.current) return;
     if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -717,6 +744,9 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       ensureOutputAudioContext();
 
       if (typeof WebSocket === 'undefined') {
+        resumeRecordingAfterReconnectRef.current = false;
+        stopRecording();
+        setIsReconnecting(false);
         setError('WebSocket is unavailable in this browser.');
         return;
       }
@@ -848,7 +878,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
                 closeWebSocketSafely(ws, 1000, 'Graceful goAway reconnect');
                 wsRef.current = null;
               }
-              connectInternal();
+              connectInternal().catch(() => {});
             }, delayMs);
           }
         } catch {
@@ -857,6 +887,10 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
       };
     } catch (e) {
       console.error('Failed to connect to live voice WebSocket:', e);
+      resumeRecordingAfterReconnectRef.current = false;
+      if (!wsRef.current) {
+        stopRecording();
+      }
       if (isMountedRef.current) {
         setError('Unable to establish live voice session.');
         setIsReconnecting(false);
@@ -921,6 +955,7 @@ export function useLiveVoice(options?: UseLiveVoiceOptions) {
     outputTurnTextRef.current = '';
     inputTurnFinishedRef.current = false;
     outputTurnFinishedRef.current = false;
+    if (!isMountedRef.current) return;
     setTranscript('');
     setInputTranscript('');
     setOutputTranscript('');

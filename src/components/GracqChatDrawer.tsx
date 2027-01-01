@@ -28,7 +28,7 @@ const MAX_CLIENT_HISTORY_TURNS = 6;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 export function isSafeMarkdownHref(href?: string): boolean {
-  if (!href) return false;
+  if (typeof href !== 'string') return false;
   const trimmed = href.trim();
   if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
   try {
@@ -44,9 +44,14 @@ export function isSafeMarkdownHref(href?: string): boolean {
 }
 
 export function isSafeMarkdownImageSrc(src?: string): boolean {
-  if (!src) return false;
+  if (typeof src !== 'string') return false;
   const trimmed = src.trim();
-  return trimmed.startsWith('/images/') && !trimmed.startsWith('//');
+  return (
+    trimmed.startsWith('/images/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\')
+  );
 }
 
 export function isSafeGeneratedImageUrl(src?: unknown): src is string {
@@ -72,10 +77,14 @@ export function buildChatPayloadMessages(
   messages: ReadonlyArray<{ role: 'user' | 'model'; text: string; type?: 'text' | 'image' | 'map'; isError?: boolean }>,
   nextUserText: string
 ): Array<{ role: 'user' | 'model'; text: string }> {
-  const textHistory = messages
-    .filter((m) => m.type !== 'image' && !m.isError && typeof m.text === 'string' && m.text.trim().length > 0)
+  const safeMessages = Array.isArray(messages) ? messages : [];
+  const textHistory = safeMessages
+    .filter((m) => Boolean(m) && m.type !== 'image' && !m.isError && typeof m.text === 'string' && m.text.trim().length > 0)
     .map((m) => ({ role: m.role, text: m.text }));
-  return [...textHistory, { role: 'user' as const, text: nextUserText }].slice(-MAX_CLIENT_HISTORY_TURNS);
+  const next = typeof nextUserText === 'string' && nextUserText.trim().length > 0
+    ? [{ role: 'user' as const, text: nextUserText }]
+    : [];
+  return [...textHistory, ...next].slice(-MAX_CLIENT_HISTORY_TURNS);
 }
 
 export function formatSafeMapUrlsSection(urls: unknown, heading: string): string {
@@ -88,6 +97,7 @@ export function formatSafeMapUrlsSection(urls: unknown, heading: string): string
 }
 
 function sanitizeMarkdownUrl(url: string): string {
+  if (typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (isSafeMarkdownHref(trimmed) || isSafeMarkdownImageSrc(trimmed)) {
     return trimmed;
