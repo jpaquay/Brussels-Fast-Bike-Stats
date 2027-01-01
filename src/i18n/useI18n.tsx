@@ -44,8 +44,9 @@ const LEADING_MINUS_ZERO_RE = new RegExp(
   `^([^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*)[-\\u2212](?=[^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*[${ZERO_DIGIT_CLASS}])`,
 );
 const TRAILING_MINUS_ZERO_RE = new RegExp(`[-\\u2212]([${BIDI_OR_WS_CLASS}]*)$`);
+const ACCOUNTING_NON_DIGIT_CLASS = `[^()${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]`;
 const ACCOUNTING_ZERO_RE = new RegExp(
-  `^([${BIDI_OR_WS_CLASS}]*)\\(([^()]*[${ZERO_DIGIT_CLASS}][^()]*)\\)([${BIDI_OR_WS_CLASS}]*)$`,
+  `^(${ACCOUNTING_NON_DIGIT_CLASS}*)\\(([^()]*[${ZERO_DIGIT_CLASS}][^()]*)\\)(${ACCOUNTING_NON_DIGIT_CLASS}*)$`,
 );
 
 function stripFormattedNegativeZero(formatted: string): string {
@@ -100,17 +101,42 @@ const I18nContext = createContext<I18nContextValue>({
   localizeMomentum: (status) => localizeMomentumForLang(DEFAULT_LANG, status),
 });
 
-const EXPLICIT_BCP47_LANG_RE = /^(en|fr|nl)(?:-[a-z0-9]{2,8})+$/;
+const BCP47_BASE_RE = /^(en|fr|nl)$/;
+const BCP47_SUBTAG_RE = /^[a-z0-9]{1,8}$/;
+
+function isValidBcp47Tail(subtags: string[]): boolean {
+  let inExtension = false;
+  let inPrivateUse = false;
+  let extHasValue = false;
+  for (let i = 1; i < subtags.length; i += 1) {
+    const tag = subtags[i];
+    if (!BCP47_SUBTAG_RE.test(tag)) return false;
+    if (inPrivateUse) {
+      extHasValue = true;
+      continue;
+    }
+    if (tag.length === 1) {
+      if (inExtension && !extHasValue) return false;
+      inExtension = true;
+      inPrivateUse = tag === 'x';
+      extHasValue = false;
+    } else if (inExtension) {
+      extHasValue = true;
+    }
+  }
+  return !inExtension || extHasValue;
+}
 
 function parseExplicitLang(raw: string | null | undefined): SupportedLang | null {
   if (typeof raw !== 'string') return null;
   const lowered = raw.trim().toLowerCase();
-  if (!lowered) return null;
+  if (!lowered || lowered.length > 128) return null;
   if (SUPPORTED_LANGS.includes(lowered as SupportedLang)) {
     return lowered as SupportedLang;
   }
-  const match = EXPLICIT_BCP47_LANG_RE.exec(lowered);
-  return match ? (match[1] as SupportedLang) : null;
+  const parts = lowered.split('-');
+  if (parts.length < 2 || !BCP47_BASE_RE.test(parts[0])) return null;
+  return isValidBcp47Tail(parts) ? (parts[0] as SupportedLang) : null;
 }
 
 function parseFirstExplicitLang(values: string[]): SupportedLang | null {

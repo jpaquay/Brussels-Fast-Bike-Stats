@@ -2,29 +2,41 @@ import type { CorridorId, SurgeStatus } from '../types';
 
 export type SupportedLang = 'en' | 'fr' | 'nl';
 
-export const SUPPORTED_LANGS: readonly SupportedLang[] = ['en', 'fr', 'nl'] as const;
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
+export const SUPPORTED_LANGS: readonly SupportedLang[] = Object.freeze(['en', 'fr', 'nl'] as const);
 export const DEFAULT_LANG: SupportedLang = 'en';
 export const LANG_STORAGE_KEY = 'fb-bxl-lang';
 
-export const LANG_LOCALES: Record<SupportedLang, string> = {
+export const LANG_LOCALES: Record<SupportedLang, string> = Object.freeze({
   en: 'en-GB',
   fr: 'fr-BE',
   nl: 'nl-BE',
-};
+});
 
-export const LANG_LABELS: Record<SupportedLang, { short: string; native: string }> = {
+export const LANG_LABELS: Record<SupportedLang, { short: string; native: string }> = deepFreeze({
   en: { short: 'EN', native: 'English' },
   fr: { short: 'FR', native: 'Français' },
   nl: { short: 'NL', native: 'Nederlands' },
-};
+});
 
-export const MONTH_LABELS: Record<SupportedLang, readonly string[]> = {
+export const MONTH_LABELS: Record<SupportedLang, readonly string[]> = deepFreeze({
   en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
   fr: ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'],
   nl: ['Jan', 'Feb', 'Mrt', 'Apr', 'Mei', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dec'],
-};
+});
 
-export const MONTH_FULL_LABELS: Record<SupportedLang, readonly string[]> = {
+export const MONTH_FULL_LABELS: Record<SupportedLang, readonly string[]> = deepFreeze({
   en: [
     'January',
     'February',
@@ -67,7 +79,7 @@ export const MONTH_FULL_LABELS: Record<SupportedLang, readonly string[]> = {
     'November',
     'December',
   ],
-};
+});
 
 export const DAY_SHORT_LABELS: Record<SupportedLang, Record<string, string>> = {
   en: { Mon: 'Mon', Tue: 'Tue', Wed: 'Wed', Thu: 'Thu', Fri: 'Fri', Sat: 'Sat', Sun: 'Sun' },
@@ -1568,13 +1580,39 @@ export const TRANSLATIONS: Record<SupportedLang, Record<TranslationKey, string>>
   nl: NL_TRANSLATIONS,
 };
 
-const BCP47_LANG_RE = /^(en|fr|nl)(?:-[a-z0-9]{2,8})*$/;
+const BCP47_BASE_RE = /^(en|fr|nl)$/;
+const BCP47_SUBTAG_RE = /^[a-z0-9]{1,8}$/;
+
+function isValidBcp47Tail(subtags: string[]): boolean {
+  let inExtension = false;
+  let inPrivateUse = false;
+  let extHasValue = false;
+  for (let i = 1; i < subtags.length; i += 1) {
+    const tag = subtags[i];
+    if (!BCP47_SUBTAG_RE.test(tag)) return false;
+    if (inPrivateUse) {
+      extHasValue = true;
+      continue;
+    }
+    if (tag.length === 1) {
+      if (inExtension && !extHasValue) return false;
+      inExtension = true;
+      inPrivateUse = tag === 'x';
+      extHasValue = false;
+    } else if (inExtension) {
+      extHasValue = true;
+    }
+  }
+  return !inExtension || extHasValue;
+}
 
 export function normalizeLang(input: unknown): SupportedLang {
   if (typeof input !== 'string') return DEFAULT_LANG;
   const lowered = input.trim().toLowerCase();
-  const match = BCP47_LANG_RE.exec(lowered);
-  return match ? (match[1] as SupportedLang) : DEFAULT_LANG;
+  if (!lowered || lowered.length > 128) return DEFAULT_LANG;
+  const parts = lowered.split('-');
+  if (!BCP47_BASE_RE.test(parts[0])) return DEFAULT_LANG;
+  return isValidBcp47Tail(parts) ? (parts[0] as SupportedLang) : DEFAULT_LANG;
 }
 
 function hasOwn(obj: object, key: PropertyKey): boolean {
@@ -1679,7 +1717,8 @@ export function localizeWeatherConditionForLang(lang: SupportedLang, condition: 
 }
 
 export function localizeMomentumForLang(lang: SupportedLang, status: SurgeStatus | string): string {
-  switch (status) {
+  const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  switch (normalizedStatus) {
     case 'surge':
       return translate(lang, 'surgeBadge');
     case 'elevated':
