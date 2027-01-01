@@ -58,9 +58,9 @@ describe('[BFBS-HARDEN-R124] Deep audit: scripts & vite.config.ts edges', () => 
     const manualChunks = typeof rollupOutput === 'object' && !Array.isArray(rollupOutput) ? rollupOutput.manualChunks : undefined;
     assert.equal(typeof manualChunks, 'function');
     if (typeof manualChunks === 'function') {
-      const chunk = manualChunks('https://example.com/node_modules/react/index.js', { getModuleInfo: () => null });
+      const chunk = manualChunks('https://example.com/node_modules/react/index.js', { getModuleInfo: () => null, getModuleIds: () => [][Symbol.iterator]() });
       assert.equal(chunk, 'vendor-react');
-      const ignoredVirtual = manualChunks('\0virtual:vue-macros', { getModuleInfo: () => null });
+      const ignoredVirtual = manualChunks('\0virtual:vue-macros', { getModuleInfo: () => null, getModuleIds: () => [][Symbol.iterator]() });
       assert.equal(ignoredVirtual, undefined);
     }
   });
