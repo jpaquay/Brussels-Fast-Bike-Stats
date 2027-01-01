@@ -140,9 +140,12 @@ export interface AnalyticsContext {
 }
 
 const EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
-const ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%(?:25)*40[a-z0-9.-]+\.[a-z]{2,}/i;
+const ENCODED_EMAIL_PII_RE =
+  /(?:[a-z0-9._+-]|%(?:25)*2b)+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
 const JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
 const IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+const IPV6_PII_RE =
+  /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
 
 function hasOwnKey(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -166,7 +169,8 @@ export function isLikelyPii(val: string): boolean {
     EMAIL_PII_RE.test(val) ||
     ENCODED_EMAIL_PII_RE.test(val) ||
     JWT_PII_RE.test(val) ||
-    IPV4_PII_RE.test(val)
+    IPV4_PII_RE.test(val) ||
+    IPV6_PII_RE.test(val)
   );
 }
 
@@ -174,7 +178,9 @@ export function sanitizeAnalyticsValue(val: unknown): string {
   if (val === undefined || val === null) return '';
   if (typeof val === 'number' && !Number.isFinite(val)) return '';
   if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
-  return String(val)
+  const str = String(val);
+  if (str.trim().length === 0) return '';
+  return str
     .toLowerCase()
     .replace(/[^a-z0-9_./:-]/g, '-')
     .replace(/-+/g, '-')
@@ -258,8 +264,11 @@ export function trackEvent<E extends GA4EventName>(
       name,
       params as unknown as Record<string, unknown>,
     );
-    if (typeof window !== 'undefined' && typeof (window as any).ndTrack === 'function') {
-      (window as any).ndTrack(name, sanitized);
+    if (typeof window !== 'undefined') {
+      const ndTrack = (window as any).ndTrack;
+      if (typeof ndTrack === 'function') {
+        ndTrack.call(window, name, sanitized);
+      }
     }
   } catch {
     // Analytics failures must never disrupt user interactions
@@ -286,8 +295,11 @@ export function setAnalyticsContext(context: AnalyticsContext): void {
   }
   if (Object.keys(clean).length === 0) return;
   try {
-    if (typeof window !== 'undefined' && typeof (window as any).ndSetContext === 'function') {
-      (window as any).ndSetContext(clean);
+    if (typeof window !== 'undefined') {
+      const ndSetContext = (window as any).ndSetContext;
+      if (typeof ndSetContext === 'function') {
+        ndSetContext.call(window, clean);
+      }
     }
   } catch {
     // Analytics failures must never disrupt user interactions
