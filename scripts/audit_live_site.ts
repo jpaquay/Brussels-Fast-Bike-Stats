@@ -141,6 +141,9 @@ export function isCacheControlSane(
   cacheControl: string | null,
   maxAllowedMaxAgeSeconds: number
 ): { ok: boolean; reason: string } {
+  if (!Number.isFinite(maxAllowedMaxAgeSeconds) || maxAllowedMaxAgeSeconds < 0) {
+    return { ok: false, reason: `invalid maxAllowedMaxAgeSeconds threshold (${maxAllowedMaxAgeSeconds})` };
+  }
   if (!cacheControl || !cacheControl.trim()) {
     return { ok: true, reason: "absent (browser default revalidation)" };
   }
@@ -198,12 +201,25 @@ async function safeGet(
         Accept: "*/*",
       },
     });
-    if (response.redirected && response.url && url.startsWith("https://")) {
+    if (response.redirected && response.url) {
       try {
+        const requestUrl = new URL(url);
         const finalUrl = new URL(response.url);
-        if (finalUrl.protocol !== "https:") {
-          void response.body?.cancel?.().catch(() => {});
+        if (requestUrl.protocol === "https:" && finalUrl.protocol !== "https:") {
+          cancelBodyQuietly(response);
           return { error: `Insecure redirect protocol downgrade to ${finalUrl.protocol}` };
+        }
+        if (finalUrl.username || finalUrl.password) {
+          cancelBodyQuietly(response);
+          return { error: "Redirect URL must not contain embedded credentials" };
+        }
+        const isSameHostHttpsUpgrade =
+          requestUrl.protocol === "http:" &&
+          finalUrl.protocol === "https:" &&
+          finalUrl.hostname.toLowerCase() === requestUrl.hostname.toLowerCase();
+        if (!isSameHostHttpsUpgrade && finalUrl.origin !== requestUrl.origin) {
+          cancelBodyQuietly(response);
+          return { error: `Cross-origin redirect rejected (${requestUrl.origin} -> ${finalUrl.origin})` };
         }
       } catch {
         // Ignore unparseable synthetic response URLs
@@ -571,7 +587,10 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
 }
 
 function escapeMarkdownCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n|\r/g, " ");
+  return value
+    .replace(/\|/g, "\\|")
+    .replace(/`/g, "\\`")
+    .replace(/[\x00-\x1f\x7f]+/g, " ");
 }
 
 export function formatMarkdownReport(report: AuditReport): string {

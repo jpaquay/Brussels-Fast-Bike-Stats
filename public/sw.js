@@ -29,6 +29,7 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/admin(\/|$)/i,
   /^\/api\/healthz(\/|$)/i,
   /^\/api\/export\.csv(\/|$)/i,
+  /^\/api\/voice-config(\/|$)/i,
   /^\/api\/maps-loader\.js(\/|$)/i,
   /^\/nd-analytics\.js$/i,
   /^\/sw\.js$/i,
@@ -97,10 +98,33 @@ function isBypassedPath(pathname) {
   return false;
 }
 
+function hasEncodedTraversal(pathname) {
+  if (typeof pathname !== 'string') return true;
+  let current = pathname;
+  for (let pass = 0; pass < 5; pass++) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (decoded.includes('\\')) return true;
+    const collapsed = decoded.replace(/\/{2,}/g, '/');
+    if (resolveDotSegments(decoded) !== collapsed) {
+      return true;
+    }
+    if (decoded === current) return false;
+    current = decoded;
+  }
+  return true;
+}
+
 function shouldBypassCacheStorage(response) {
   if (!response || !response.headers) return false;
   const cacheControl = response.headers.get('Cache-Control') || '';
   if (NO_CACHE_DIRECTIVE_PATTERN.test(cacheControl)) return true;
+  const contentDisposition = response.headers.get('Content-Disposition') || '';
+  if (/\battachment\b/i.test(contentDisposition)) return true;
   const setCookie = response.headers.get('Set-Cookie');
   if (setCookie && setCookie.trim().length > 0) return true;
   return false;
@@ -454,8 +478,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache /live, AI endpoints, admin, healthz, CSV export, docs, or dynamic runtime loaders
-  if (isBypassedPath(url.pathname)) {
+  // Never cache /live, AI endpoints, admin, healthz, CSV export, voice-config, docs, dynamic loaders,
+  // or encoded traversal/backslash paths (prevents route-confusion cache poisoning into Cache-First buckets)
+  if (isBypassedPath(url.pathname) || hasEncodedTraversal(url.pathname)) {
     return;
   }
 
