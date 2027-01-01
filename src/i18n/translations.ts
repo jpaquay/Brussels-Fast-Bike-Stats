@@ -1660,19 +1660,30 @@ export function interpolate(
 ): string {
   if (typeof template !== 'string') return '';
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return template;
+  const cache = new Map<string, string>();
   return template.replace(/\{(\w+)\}/g, (_match, key: string) => {
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    let resolved = `{${key}}`;
     try {
-      if (!hasOwn(vars, key)) return `{${key}}`;
-      const val = vars[key];
-      if (val === undefined || val === null) return `{${key}}`;
-      if (typeof val === 'number' && !Number.isFinite(val)) return `{${key}}`;
-      if (typeof val === 'symbol' || typeof val === 'object' || typeof val === 'function') {
-        return `{${key}}`;
+      if (hasOwn(vars, key)) {
+        const val = vars[key];
+        if (
+          val !== undefined &&
+          val !== null &&
+          !(typeof val === 'number' && !Number.isFinite(val)) &&
+          typeof val !== 'symbol' &&
+          typeof val !== 'object' &&
+          typeof val !== 'function'
+        ) {
+          resolved = String(val);
+        }
       }
-      return String(val);
     } catch {
-      return `{${key}}`;
+      resolved = `{${key}}`;
     }
+    cache.set(key, resolved);
+    return resolved;
   });
 }
 

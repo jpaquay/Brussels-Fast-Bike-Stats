@@ -549,7 +549,7 @@ const MAX_ARRAY_INDEX = 0xffffffff;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 function readValidArrayIndices(arr: readonly unknown[], len: number): number[] {
-  const safeLen = Math.min(len, MAX_ARRAY_INDEX);
+  const safeLen = Math.min(Math.floor(len), MAX_ARRAY_INDEX);
   if (safeLen <= 0) return [];
   if (safeLen <= 1024) {
     const dense: number[] = [];

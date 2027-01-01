@@ -203,6 +203,64 @@ function finalizeFormattedNumber(
   return stripFormattedNegativeZero(formatted);
 }
 
+const NUMBER_FORMAT_OPTION_KEYS: readonly string[] = [
+  'localeMatcher',
+  'style',
+  'currency',
+  'currencyDisplay',
+  'currencySign',
+  'useGrouping',
+  'minimumIntegerDigits',
+  'minimumFractionDigits',
+  'maximumFractionDigits',
+  'minimumSignificantDigits',
+  'maximumSignificantDigits',
+  'numberingSystem',
+  'notation',
+  'compactDisplay',
+  'signDisplay',
+  'unit',
+  'unitDisplay',
+  'roundingIncrement',
+  'roundingMode',
+  'roundingPriority',
+  'trailingZeroDisplay',
+];
+
+function snapshotNumberFormatOptions(
+  options: unknown
+): Intl.NumberFormatOptions | undefined {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined;
+  const snapshot: Record<string, unknown> = Object.create(null);
+  const record = options as Record<string, unknown>;
+  let sawAny = false;
+  try {
+    const ownKeys = Object.keys(record);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i];
+      const val = record[key];
+      if (val !== undefined) {
+        snapshot[key] = val;
+        sawAny = true;
+      }
+    }
+    for (let i = 0; i < NUMBER_FORMAT_OPTION_KEYS.length; i += 1) {
+      const key = NUMBER_FORMAT_OPTION_KEYS[i];
+      if (Object.prototype.hasOwnProperty.call(snapshot, key)) continue;
+      if (key in record) {
+        const val = record[key];
+        if (val !== undefined) {
+          snapshot[key] = val;
+          sawAny = true;
+        }
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return sawAny ? (snapshot as Intl.NumberFormatOptions) : undefined;
+}
+
 function safeFormatNumber(
   value: number,
   locale: string,
@@ -210,7 +268,7 @@ function safeFormatNumber(
 ): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const normalized = value === 0 ? 0 : value;
-  const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : undefined;
+  const safeOptions = snapshotNumberFormatOptions(options);
   try {
     return finalizeFormattedNumber(
       normalized.toLocaleString(locale, safeOptions),
