@@ -39,7 +39,7 @@ const NEVER_CACHE_PATTERNS = [
 const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
-const NO_CACHE_DIRECTIVE_PATTERN = /\b(?:no-store|private)\b/i;
+const NO_CACHE_DIRECTIVE_PATTERN = /^(?:no-store|private)(?:=|$)/i;
 const EVICT_STATUS_CODES = new Set([401, 403, 404, 410]);
 
 function shouldEvictStatus(status) {
@@ -94,13 +94,24 @@ function stripMatrixParams(pathname) {
     .join('/');
 }
 
+function hasEmbeddedOrEmptyCredentials(rawUrl, parsed) {
+  if (parsed && (parsed.username || parsed.password)) return true;
+  if (typeof rawUrl !== 'string') return false;
+  const schemeEnd = rawUrl.indexOf('://');
+  if (schemeEnd === -1) return false;
+  const rest = rawUrl.slice(schemeEnd + 3);
+  const authorityEnd = rest.search(/[/?#\\]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  return authority.includes('@');
+}
+
 function isBypassedPath(pathname) {
   if (typeof pathname !== 'string') return true;
   const addPathCandidates = (set, value) => {
     const collapsed = value.replace(/\/{2,}/g, '/');
     const trimmed = trimPathSegments(collapsed);
     const dematrixed = stripMatrixParams(collapsed);
-    const dematrixedTrimmed = stripMatrixParams(trimmed);
+    const dematrixedTrimmed = trimPathSegments(stripMatrixParams(trimmed));
     set.add(value);
     set.add(collapsed);
     set.add(resolveDotSegments(value));
@@ -151,10 +162,15 @@ function hasEncodedTraversal(pathname) {
     } catch {
       return true;
     }
-    if (decoded.includes('\\') || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/.test(decoded)) return true;
+    if (decoded.includes('\\') || /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/.test(decoded)) return true;
     const collapsed = decoded.replace(/\/{2,}/g, '/');
     const trimmed = trimPathSegments(collapsed);
-    if (resolveDotSegments(decoded) !== collapsed || resolveDotSegments(trimmed) !== trimmed) {
+    const dematrixedTrimmed = trimPathSegments(stripMatrixParams(trimmed));
+    if (
+      resolveDotSegments(decoded) !== collapsed ||
+      resolveDotSegments(trimmed) !== trimmed ||
+      resolveDotSegments(dematrixedTrimmed) !== dematrixedTrimmed
+    ) {
       return true;
     }
     if (decoded === current) return false;
@@ -163,11 +179,46 @@ function hasEncodedTraversal(pathname) {
   return true;
 }
 
+function hasNoStoreOrPrivateDirective(cacheControl) {
+  if (!cacheControl) return false;
+  let inQuotes = false;
+  let escaped = false;
+  let token = '';
+  const flush = () => {
+    const trimmed = token.trim();
+    token = '';
+    return Boolean(trimmed && NO_CACHE_DIRECTIVE_PATTERN.test(trimmed));
+  };
+  for (let i = 0; i < cacheControl.length; i++) {
+    const ch = cacheControl[i];
+    if (escaped) {
+      token += ch;
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === '\\') escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === ',') {
+      if (flush()) return true;
+      continue;
+    }
+    token += ch;
+  }
+  return flush();
+}
+
 function shouldBypassCacheStorage(response) {
   if (!response || !response.headers) return false;
   try {
     const cacheControl = response.headers.get('Cache-Control') || '';
-    if (NO_CACHE_DIRECTIVE_PATTERN.test(cacheControl)) return true;
+    if (hasNoStoreOrPrivateDirective(cacheControl)) return true;
     const contentDisposition = response.headers.get('Content-Disposition') || '';
     if (/\battachment\b/i.test(contentDisposition)) return true;
     const setCookie = response.headers.get('Set-Cookie');
@@ -189,16 +240,15 @@ function hasVaryStar(response) {
   }
 }
 
+const UNSAFE_VARY_HEADERS = new Set(['cookie', 'cookie2', 'authorization', 'proxy-authorization', 'x-admin-token']);
+
 function hasUnsafeVary(response) {
   if (hasVaryStar(response)) return true;
   try {
     const vary = response?.headers?.get('Vary') || '';
     return vary
       .split(',')
-      .some((token) => {
-        const lower = token.trim().toLowerCase();
-        return lower === 'cookie' || lower === 'authorization';
-      });
+      .some((token) => UNSAFE_VARY_HEADERS.has(token.trim().toLowerCase()));
   } catch {
     return true;
   }
@@ -230,7 +280,12 @@ async function trimApiCache(cache) {
 
 function isFreshEnough(response) {
   if (!response || !response.headers) return false;
-  const cachedAtHeader = response.headers.get('x-sw-cached-at');
+  let cachedAtHeader;
+  try {
+    cachedAtHeader = response.headers.get('x-sw-cached-at');
+  } catch {
+    return false;
+  }
   if (!cachedAtHeader || !cachedAtHeader.trim()) return false;
   const trimmedHeader = cachedAtHeader.trim();
   if (!/^\d+$/.test(trimmedHeader)) return false;
@@ -241,12 +296,16 @@ function isFreshEnough(response) {
 }
 
 function isHtmlResponse(response) {
-  const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
-  return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
+  try {
+    const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
+    return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
+  } catch {
+    return true;
+  }
 }
 
 const ACTIVE_API_CONTENT_TYPE_PATTERN =
-  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/jscript)\b/i;
+  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/jscript|text\/xsl|application\/xslt\+xml|multipart\/x-mixed-replace|application\/wasm)\b/i;
 
 function isUnsafeApiResponse(response) {
   try {
@@ -261,7 +320,10 @@ function isSameOriginResponseUrl(response) {
   try {
     const resUrl = response?.url;
     if (typeof resUrl !== 'string' || !resUrl) return true;
-    return new URL(resUrl).origin === self.location.origin;
+    const parsed = new URL(resUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (hasEmbeddedOrEmptyCredentials(resUrl, parsed)) return false;
+    return parsed.origin === self.location.origin;
   } catch {
     return false;
   }
@@ -493,9 +555,11 @@ async function networkFirstNavigate(request) {
         // Ignore shell eviction errors; still return live navigation response.
       }
     } else {
-      const contentType = (response.headers?.get('Content-Type') || '').toLowerCase();
+      const ctResult = safeGetHeader(response.headers, 'Content-Type');
+      const contentType = ctResult.ok ? (ctResult.value || '').toLowerCase() : '';
       if (
         cache &&
+        ctResult.ok &&
         isCacheableBasicResponse(response) &&
         !shouldBypassCacheStorage(response) &&
         !hasUnsafeVary(response) &&
@@ -616,8 +680,9 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
-  // Authorization, or admin-token requests
+  // Authorization, Proxy-Authorization, or admin-token requests
   const authHeader = safeGetHeader(request.headers, 'authorization');
+  const proxyAuthHeader = safeGetHeader(request.headers, 'proxy-authorization');
   const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
   if (
     request.cache === 'no-store' ||
@@ -625,6 +690,8 @@ self.addEventListener('fetch', (event) => {
     (request.cache === 'only-if-cached' && request.mode !== 'same-origin') ||
     !authHeader.ok ||
     authHeader.value ||
+    !proxyAuthHeader.ok ||
+    proxyAuthHeader.value ||
     !adminTokenHeader.ok ||
     adminTokenHeader.value
   ) {
@@ -642,12 +709,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only handle same-origin HTTP(S) requests without embedded URL credentials
+  // Only handle same-origin HTTP(S) requests without embedded or empty URL credentials
   if (
     (url.protocol !== 'http:' && url.protocol !== 'https:') ||
     url.origin !== self.location.origin ||
-    url.username ||
-    url.password
+    hasEmbeddedOrEmptyCredentials(request.url, url)
   ) {
     return;
   }
@@ -670,7 +736,7 @@ self.addEventListener('fetch', (event) => {
     if (decoded === canonicalPath) break;
     canonicalPath = decoded;
   }
-  canonicalPath = resolveDotSegments(stripMatrixParams(trimPathSegments(canonicalPath)));
+  canonicalPath = resolveDotSegments(trimPathSegments(stripMatrixParams(trimPathSegments(canonicalPath))));
 
   // Network-first with bounded stale cache fallback for read-only GET API calls
   if (/^\/api\//i.test(canonicalPath)) {
