@@ -25,9 +25,14 @@ function isDisallowedHost(hostname) {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (
     !host ||
+    host.includes('%') ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.home.arpa') ||
+    host === 'metadata' ||
+    host === 'instance-data' ||
     host === 'metadata.goog' ||
     host === 'metadata.google.internal' ||
     host.endsWith('.internal')
@@ -58,10 +63,12 @@ function isDisallowedHost(hostname) {
       host.startsWith('2001::') ||
       host.startsWith('2001:0:') ||
       host.startsWith('2001:2:') ||
+      host.startsWith('2001:3:') ||
       host.startsWith('2001:db8:') ||
       /^2001:[12][0-9a-f]:/.test(host) ||
       host.startsWith('3fff::') ||
       /^3fff:[0-9a-f]{1,3}:/.test(host) ||
+      host.startsWith('5f00:') ||
       /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       /^fe[89ab][0-9a-f]:/.test(host) ||
       /^fe[c-f][0-9a-f]:/.test(host) ||
@@ -79,7 +86,7 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/.test(trimmedUrl)) {
+  if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*@/.test(trimmedUrl)) {
     throw new Error('Refusing download URL with embedded credentials');
   }
   let parsed;
@@ -174,12 +181,31 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
           return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode} for ${counterId}`));
         }
         const rawContentLength = response.headers?.['content-length'];
-        const contentLengthStr = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
-        if (typeof contentLengthStr === 'string' && contentLengthStr.trim() !== '') {
-          const declaredBytes = Number(contentLengthStr.trim());
-          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES) {
-            response.resume?.();
-            return cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes) for ${counterId}`));
+        if (rawContentLength !== undefined && rawContentLength !== null) {
+          const clValues = (Array.isArray(rawContentLength) ? rawContentLength : [rawContentLength]).map((v) =>
+            typeof v === 'string' ? v.trim() : String(v ?? '').trim()
+          );
+          let parsedCl = null;
+          for (const val of clValues) {
+            if (val === '') continue;
+            if (!/^\d+$/.test(val)) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Invalid Content-Length header for ${counterId}: ${val}`));
+            }
+            const num = Number(val);
+            if (!Number.isSafeInteger(num)) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Invalid Content-Length header for ${counterId}: ${val}`));
+            }
+            if (parsedCl !== null && parsedCl !== num) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Conflicting duplicate Content-Length headers for ${counterId}`));
+            }
+            if (num > MAX_RESPONSE_BYTES) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes) for ${counterId}`));
+            }
+            parsedCl = num;
           }
         }
         response.on('data', (chunk) => {
@@ -215,9 +241,11 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
     if (pendingDestroy) {
       req?.destroy?.();
     }
-    req?.setTimeout?.(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remainingMs))), () => {
-      cleanupAndReject(new Error(`Download request timed out for ${counterId}`));
-    });
+    if (!settled) {
+      req?.setTimeout?.(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remainingMs))), () => {
+        cleanupAndReject(new Error(`Download request timed out for ${counterId}`));
+      });
+    }
     req?.on?.('error', cleanupAndReject);
   });
 }

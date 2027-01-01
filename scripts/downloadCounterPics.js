@@ -40,9 +40,14 @@ function isDisallowedHost(hostname) {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (
     !host ||
+    host.includes('%') ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.home.arpa') ||
+    host === 'metadata' ||
+    host === 'instance-data' ||
     host === 'metadata.goog' ||
     host === 'metadata.google.internal' ||
     host.endsWith('.internal')
@@ -73,10 +78,12 @@ function isDisallowedHost(hostname) {
       host.startsWith('2001::') ||
       host.startsWith('2001:0:') ||
       host.startsWith('2001:2:') ||
+      host.startsWith('2001:3:') ||
       host.startsWith('2001:db8:') ||
       /^2001:[12][0-9a-f]:/.test(host) ||
       host.startsWith('3fff::') ||
       /^3fff:[0-9a-f]{1,3}:/.test(host) ||
+      host.startsWith('5f00:') ||
       /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       /^fe[89ab][0-9a-f]:/.test(host) ||
       /^fe[c-f][0-9a-f]:/.test(host) ||
@@ -94,7 +101,7 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/.test(trimmedUrl)) {
+  if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*@/.test(trimmedUrl)) {
     throw new Error('Refusing download URL with embedded credentials');
   }
   let parsed;
@@ -121,6 +128,17 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
   }
   if (typeof destPath !== 'string' || !destPath.trim() || destPath.includes('\0')) {
     throw new Error('Invalid destination file path');
+  }
+  if (typeof fsImpl?.lstatSync === 'function') {
+    try {
+      if (fsImpl.lstatSync(destPath).isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink destination: ${destPath}`);
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
   }
   const remainingMs = deadlineMs - Date.now();
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
@@ -186,12 +204,31 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
           return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode}`));
         }
         const rawContentLength = response.headers?.['content-length'];
-        const contentLengthStr = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
-        if (typeof contentLengthStr === 'string' && contentLengthStr.trim() !== '') {
-          const declaredBytes = Number(contentLengthStr.trim());
-          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES) {
-            response.resume?.();
-            return cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes)`));
+        if (rawContentLength !== undefined && rawContentLength !== null) {
+          const clValues = (Array.isArray(rawContentLength) ? rawContentLength : [rawContentLength]).map((v) =>
+            typeof v === 'string' ? v.trim() : String(v ?? '').trim()
+          );
+          let parsedCl = null;
+          for (const val of clValues) {
+            if (val === '') continue;
+            if (!/^\d+$/.test(val)) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Invalid Content-Length header: ${val}`));
+            }
+            const num = Number(val);
+            if (!Number.isSafeInteger(num)) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Invalid Content-Length header: ${val}`));
+            }
+            if (parsedCl !== null && parsedCl !== num) {
+              response.resume?.();
+              return cleanupAndReject(new Error('Conflicting duplicate Content-Length headers'));
+            }
+            if (num > MAX_RESPONSE_BYTES) {
+              response.resume?.();
+              return cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes)`));
+            }
+            parsedCl = num;
           }
         }
         response.on('data', (chunk) => {
@@ -227,9 +264,11 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
     if (pendingDestroy) {
       req?.destroy?.();
     }
-    req?.setTimeout?.(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remainingMs))), () => {
-      cleanupAndReject(new Error('Download request timed out'));
-    });
+    if (!settled) {
+      req?.setTimeout?.(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remainingMs))), () => {
+        cleanupAndReject(new Error('Download request timed out'));
+      });
+    }
     req?.on?.('error', cleanupAndReject);
   });
 }

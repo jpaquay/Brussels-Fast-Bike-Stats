@@ -6,9 +6,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counters"))
 SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+MAX_OUTPUT_NAME_LEN = 64
 
 def draw_totem(img_path, counter_id, total_count, out_name):
-  if not isinstance(out_name, str) or not SAFE_OUTPUT_NAME_RE.match(out_name):
+  if not isinstance(out_name, str) or len(out_name) > MAX_OUTPUT_NAME_LEN or not SAFE_OUTPUT_NAME_RE.match(out_name):
     raise ValueError(f"Invalid output name: {out_name!r}")
   if not isinstance(counter_id, str):
     raise ValueError(f"Invalid counter_id: {counter_id!r}")
@@ -65,6 +66,8 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   candidate_webp = os.path.join(dest_dir_real, f"{out_name}.webp")
   if os.path.islink(candidate_jpg) or os.path.islink(candidate_webp):
     raise ValueError(f"Refusing to overwrite symlink destination: {out_name!r}")
+  if os.path.isdir(candidate_jpg) or os.path.isdir(candidate_webp):
+    raise ValueError(f"Refusing to overwrite directory destination: {out_name!r}")
   dest_jpg = os.path.realpath(candidate_jpg)
   dest_webp = os.path.realpath(candidate_webp)
   try:
@@ -74,18 +77,29 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     raise ValueError(f"Output path escapes destination directory: {out_name!r}") from exc
   if jpg_common != dest_dir_real or webp_common != dest_dir_real:
     raise ValueError(f"Output path escapes destination directory: {out_name!r}")
-  
-  out.save(dest_jpg, "JPEG", quality=92)
+
+  open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+  jpg_fd = os.open(dest_jpg, open_flags, 0o644)
+  with os.fdopen(jpg_fd, "wb") as jpg_file:
+    out.save(jpg_file, "JPEG", quality=92)
   print(f"Saved {dest_jpg}")
-  
+
   # Convert to WebP using ffmpeg with a bounded timeout and local file protocol only
-  subprocess.run(
-      ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, dest_webp],
-      stdout=subprocess.DEVNULL,
-      stderr=subprocess.DEVNULL,
-      check=True,
-      timeout=60,
-  )
+  try:
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, dest_webp],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=60,
+    )
+  except Exception:
+    if os.path.isfile(dest_webp) and not os.path.islink(dest_webp):
+      try:
+        os.unlink(dest_webp)
+      except OSError:
+        pass
+    raise
   print(f"Saved {dest_webp}")
 
 def main():
