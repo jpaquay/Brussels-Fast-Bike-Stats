@@ -33,6 +33,7 @@ export default defineConfig(() => {
           'server.cjs.map',
           'dist-server/**',
           'data/history/**',
+          'data/snapshots/**',
           'scripts/**',
           '.firebaserc',
           'firebase.json',

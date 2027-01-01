@@ -175,13 +175,20 @@ function writeFileAtomic(
   }
 }
 
+function inspectCacheFile(filePath: string): 'missing' | 'file' | 'other' {
+  try {
+    return fs.lstatSync(filePath).isFile() ? 'file' : 'other';
+  } catch {
+    return 'missing';
+  }
+}
+
 function safeUnlink(filePath: string): void {
   try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    fs.lstatSync(filePath);
+    fs.unlinkSync(filePath);
   } catch {
-    // Best-effort corrupt cache cleanup
+    // Best-effort corrupt cache / symlink cleanup
   }
 }
 
@@ -501,8 +508,11 @@ export async function getHistoricalCounts(
   const fileName = `${featureID}_${startDate}_${endDate}.json`;
   const localPath = path.join(CACHE_DIR, fileName);
 
-  // 1. Fast Path: Check local container disk cache (< 2ms)
-  if (fs.existsSync(localPath)) {
+  // 1. Fast Path: Check local container disk cache (< 2ms), refusing symlinks/non-regular files
+  const localKind = inspectCacheFile(localPath);
+  if (localKind === 'other') {
+    safeUnlink(localPath);
+  } else if (localKind === 'file') {
     try {
       const raw = fs.readFileSync(localPath, 'utf-8');
       const json = JSON.parse(raw);
@@ -651,7 +661,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
   let daySum = 0;
   const cleanCounters: Record<string, { year_cnt: number; day_cnt: number; hour_cnt: number; cnt_time?: string }> = {};
   for (const key of safeOwnKeys(liveDataMap)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (FORBIDDEN_KEYS.has(key) || !VALID_COUNTERS.has(key)) continue;
     const entryRes = safeReadOwn(liveDataMap, key);
     if (!entryRes.ok || !isPlainRecord(entryRes.value)) continue;
     const entry = entryRes.value;
@@ -672,7 +682,7 @@ export async function persistDailySnapshotIfNeeded(liveDataMap: { [counterId: st
       ...(typeof cntTime === 'string' && cntTime.length > 0 ? { cnt_time: cntTime } : {})
     };
   }
-  if (yearSum === 0) return;
+  if (yearSum === 0 || daySum > MAX_SNAPSHOT_DAY_COUNT) return;
 
   const snapshot = {
     date: todayIso,
@@ -1022,7 +1032,10 @@ export async function getAggregatedStats(
   }
 
   const localAggPath = path.join(CACHE_DIR, 'aggregated-stats-v2.json');
-  if (fs.existsSync(localAggPath)) {
+  const localAggKind = inspectCacheFile(localAggPath);
+  if (localAggKind === 'other') {
+    safeUnlink(localAggPath);
+  } else if (localAggKind === 'file') {
     try {
       const parsed = JSON.parse(fs.readFileSync(localAggPath, 'utf-8'));
       const nowUtc = new Date();

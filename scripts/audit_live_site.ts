@@ -158,7 +158,7 @@ export function isCacheControlSane(
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
   const directives = [
-    ...normalized.matchAll(/(?:^|[,\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"|([^,\s]*))/gi),
+    ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi),
   ];
   for (const match of directives) {
     const name = match[1].toLowerCase();
@@ -193,63 +193,115 @@ function checkNoXPoweredBy(endpoint: string, idPrefix: string, headers: Headers)
   };
 }
 
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+function validateRedirectTarget(
+  requestUrlStr: string,
+  targetUrlStr: string,
+  isRelativeLocation: boolean
+): { ok: true; url: string } | { ok: false; error: string } {
+  if (/[\x00-\x1f\x7f\\]/.test(targetUrlStr)) {
+    return { ok: false, error: "Invalid characters in redirect URL rejected" };
+  }
+  const trimmedTarget = targetUrlStr.trim();
+  if (!trimmedTarget) {
+    return {
+      ok: false,
+      error: isRelativeLocation
+        ? "Redirect response missing Location header"
+        : "Redirected response missing final URL",
+    };
+  }
+  try {
+    const requestUrl = new URL(requestUrlStr);
+    const finalUrl = isRelativeLocation
+      ? new URL(trimmedTarget, requestUrlStr)
+      : new URL(trimmedTarget);
+    if (finalUrl.protocol !== "https:" && finalUrl.protocol !== "http:") {
+      return { ok: false, error: `Unsupported redirect protocol ${finalUrl.protocol}` };
+    }
+    if (requestUrl.protocol === "https:" && finalUrl.protocol !== "https:") {
+      return { ok: false, error: `Insecure redirect protocol downgrade to ${finalUrl.protocol}` };
+    }
+    if (finalUrl.username || finalUrl.password) {
+      return { ok: false, error: "Redirect URL must not contain embedded credentials" };
+    }
+    const isSafeUpgradePort =
+      requestUrl.port === "" || requestUrl.port === "80"
+        ? finalUrl.port === "" || finalUrl.port === "443"
+        : finalUrl.port === requestUrl.port;
+    const isSameHostHttpsUpgrade =
+      requestUrl.protocol === "http:" &&
+      finalUrl.protocol === "https:" &&
+      finalUrl.hostname.toLowerCase() === requestUrl.hostname.toLowerCase() &&
+      isSafeUpgradePort;
+    if (!isSameHostHttpsUpgrade && finalUrl.origin !== requestUrl.origin) {
+      return { ok: false, error: `Cross-origin redirect rejected (${requestUrl.origin} -> ${finalUrl.origin})` };
+    }
+    return { ok: true, url: finalUrl.toString() };
+  } catch {
+    return { ok: false, error: "Unparseable redirect URL rejected" };
+  }
+}
+
 async function safeGet(
   url: string,
   timeoutMs: number,
   fetchImpl: typeof fetch
 ): Promise<{ response?: Response; error?: string }> {
-  try {
-    const response = await fetchImpl(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: "*/*",
-      },
-    });
-    if (response.redirected) {
-      if (!response.url || !response.url.trim()) {
-        cancelBodyQuietly(response);
-        return { error: "Redirected response missing final URL" };
-      }
-      try {
-        const requestUrl = new URL(url);
-        const finalUrl = new URL(response.url);
-        if (finalUrl.protocol !== "https:" && finalUrl.protocol !== "http:") {
-          cancelBodyQuietly(response);
-          return { error: `Unsupported redirect protocol ${finalUrl.protocol}` };
-        }
-        if (requestUrl.protocol === "https:" && finalUrl.protocol !== "https:") {
-          cancelBodyQuietly(response);
-          return { error: `Insecure redirect protocol downgrade to ${finalUrl.protocol}` };
-        }
-        if (finalUrl.username || finalUrl.password) {
-          cancelBodyQuietly(response);
-          return { error: "Redirect URL must not contain embedded credentials" };
-        }
-        const isSafeUpgradePort =
-          requestUrl.port === "" || requestUrl.port === "80"
-            ? finalUrl.port === "" || finalUrl.port === "443"
-            : finalUrl.port === requestUrl.port;
-        const isSameHostHttpsUpgrade =
-          requestUrl.protocol === "http:" &&
-          finalUrl.protocol === "https:" &&
-          finalUrl.hostname.toLowerCase() === requestUrl.hostname.toLowerCase() &&
-          isSafeUpgradePort;
-        if (!isSameHostHttpsUpgrade && finalUrl.origin !== requestUrl.origin) {
-          cancelBodyQuietly(response);
-          return { error: `Cross-origin redirect rejected (${requestUrl.origin} -> ${finalUrl.origin})` };
-        }
-      } catch {
-        cancelBodyQuietly(response);
-        return { error: "Unparseable redirect URL rejected" };
-      }
+  let currentUrl = url;
+  const deadline = Date.now() + timeoutMs;
+
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      return { error: "TimeoutError: Request exceeded timeout across redirects" };
     }
-    return { response };
-  } catch (err: unknown) {
-    const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-    return { error: message };
+    try {
+      const response = await fetchImpl(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(remainingMs),
+        headers: {
+          Accept: "*/*",
+        },
+      });
+      if (response.redirected) {
+        if (!response.url || !response.url.trim()) {
+          cancelBodyQuietly(response);
+          return { error: "Redirected response missing final URL" };
+        }
+        const check = validateRedirectTarget(currentUrl, response.url, false);
+        if ('error' in check) {
+          cancelBodyQuietly(response);
+          return { error: check.error };
+        }
+        return { response };
+      }
+      if (REDIRECT_STATUS_CODES.has(response.status)) {
+        const location = response.headers.get("location");
+        cancelBodyQuietly(response);
+        if (typeof location !== "string" || !location.trim()) {
+          return { error: `Redirect HTTP ${response.status} missing Location header` };
+        }
+        if (redirects >= MAX_REDIRECTS) {
+          return { error: `Exceeded maximum redirect depth (${MAX_REDIRECTS})` };
+        }
+        const check = validateRedirectTarget(currentUrl, location, true);
+        if ('error' in check) {
+          return { error: check.error };
+        }
+        currentUrl = check.url;
+        continue;
+      }
+      return { response };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      return { error: message };
+    }
   }
+  return { error: `Exceeded maximum redirect depth (${MAX_REDIRECTS})` };
 }
 
 async function safeReadText(response: Response): Promise<{ text?: string; error?: string }> {
