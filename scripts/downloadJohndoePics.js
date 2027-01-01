@@ -42,6 +42,7 @@ function isDisallowedHost(hostname) {
     host.endsWith('.invalid') ||
     host.endsWith('.example') ||
     host.endsWith('.test') ||
+    host.endsWith('.alt') ||
     host === 'nip.io' ||
     host.endsWith('.nip.io') ||
     host === 'sslip.io' ||
@@ -52,6 +53,16 @@ function isDisallowedHost(hostname) {
     host.endsWith('.lvh.me') ||
     host === 'localtest.me' ||
     host.endsWith('.localtest.me') ||
+    host === 'vcap.me' ||
+    host.endsWith('.vcap.me') ||
+    host === 'traefik.me' ||
+    host.endsWith('.traefik.me') ||
+    host === 'local.gd' ||
+    host.endsWith('.local.gd') ||
+    host === 'rbndr.us' ||
+    host.endsWith('.rbndr.us') ||
+    host === 'rebind.network' ||
+    host.endsWith('.rebind.network') ||
     host === 'metadata' ||
     host === 'instance-data' ||
     host === 'metadata.aws' ||
@@ -66,6 +77,12 @@ function isDisallowedHost(hostname) {
     host === 'metadata.oraclecloud.com' ||
     host === 'metadata.platformequinix.com' ||
     host === 'metadata.tencentyun.com' ||
+    host === 'metadata.aliyun.com' ||
+    host.endsWith('.metadata.aliyun.com') ||
+    host === 'metadata.hetzner.cloud' ||
+    host.endsWith('.metadata.hetzner.cloud') ||
+    host === 'metadata.digitalocean.com' ||
+    host.endsWith('.metadata.digitalocean.com') ||
     host === 'kubernetes' ||
     host === 'kubernetes.default' ||
     host.endsWith('.svc') ||
@@ -81,7 +98,17 @@ function isDisallowedHost(hostname) {
     if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) return true;
+    if (
+      a === 192 &&
+      (b === 168 ||
+        (b === 0 && (c === 0 || c === 2)) ||
+        (b === 31 && c === 196) ||
+        (b === 52 && c === 193) ||
+        (b === 88 && c === 99) ||
+        (b === 175 && c === 48))
+    ) {
+      return true;
+    }
     if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
     if (a === 203 && b === 0 && c === 113) return true;
@@ -113,7 +140,11 @@ function isDisallowedHost(hostname) {
 }
 
 export function validateDownloadUrl(rawUrl, baseUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f-\x9f\\]/.test(rawUrl)) {
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl.trim() ||
+    /[\x00-\x1f\x7f-\x9f\\\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(rawUrl)
+  ) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
@@ -148,6 +179,24 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
   const remainingMs = deadlineMs - Date.now();
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
     return Promise.reject(new Error(`Download request timed out for ${counterId}`));
+  }
+  if (typeof fsImpl?.lstatSync === 'function') {
+    try {
+      const destStat = fsImpl.lstatSync(destPath);
+      if (destStat.isSymbolicLink()) {
+        return Promise.reject(new Error(`Refusing to overwrite symlink destination for ${counterId}`));
+      }
+      if (destStat.isDirectory?.()) {
+        return Promise.reject(new Error(`Refusing to overwrite directory destination for ${counterId}`));
+      }
+      if (typeof destStat.isFile === 'function' && !destStat.isFile()) {
+        return Promise.reject(new Error(`Refusing to overwrite non-regular file destination for ${counterId}`));
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        return Promise.reject(err);
+      }
+    }
   }
   let safeUrl;
   try {
@@ -245,7 +294,6 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
         if (clValues.length > 0) {
           let parsedCl = null;
           for (const val of clValues) {
-            if (val === '') continue;
             if (!/^\d+$/.test(val)) {
               response.resume?.();
               return cleanupAndReject(new Error(`Invalid Content-Length header for ${counterId}: ${val}`));
@@ -315,7 +363,7 @@ export async function downloadWebp(counterId, httpsImpl = https, fsImpl = fs, de
   if (typeof counterId !== 'string' || !VALID_COUNTER_ID_SET.has(counterId)) {
     throw new Error(`Invalid counterId: ${String(counterId)}`);
   }
-  if (typeof destDir !== 'string' || !destDir.trim() || /[\x00-\x1f\x7f]/.test(destDir)) {
+  if (typeof destDir !== 'string' || !destDir.trim() || /[\x00-\x1f\x7f-\x9f]/.test(destDir)) {
     throw new Error('Invalid destination directory');
   }
   const resolvedDestDir = path.resolve(destDir);
@@ -323,24 +371,6 @@ export async function downloadWebp(counterId, httpsImpl = https, fsImpl = fs, de
   const relPath = path.relative(resolvedDestDir, destPath);
   if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
     throw new Error(`Destination path escapes target directory for ${counterId}`);
-  }
-  if (typeof fsImpl?.lstatSync === 'function') {
-    try {
-      const destStat = fsImpl.lstatSync(destPath);
-      if (destStat.isSymbolicLink()) {
-        throw new Error(`Refusing to overwrite symlink destination for ${counterId}`);
-      }
-      if (destStat.isDirectory?.()) {
-        throw new Error(`Refusing to overwrite directory destination for ${counterId}`);
-      }
-      if (typeof destStat.isFile === 'function' && !destStat.isFile()) {
-        throw new Error(`Refusing to overwrite non-regular file destination for ${counterId}`);
-      }
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') {
-        throw err;
-      }
-    }
   }
   const url = `https://johndoe.be/lab/bbc/images/${counterId}.webp`;
   return downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, 0);

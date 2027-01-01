@@ -49,14 +49,17 @@ export const DEFAULT_BASE_URL = "https://fb.netdev.be";
 export const DEFAULT_TIMEOUT_MS = 10_000;
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 30_000;
+export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
+const UNSAFE_URL_CHARS_RE = /[\x00-\x1f\x7f-\x9f\\\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_DISPLAY_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
 const RAW_AUTHORITY_AT_RE = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/*|\/{2,})[^/?#]*@/;
 
 export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
     throw new Error("--base-url must be a non-empty http(s) URL");
   }
-  if (/[\x00-\x1f\x7f-\x9f\\]/.test(raw)) {
+  if (UNSAFE_URL_CHARS_RE.test(raw)) {
     throw new Error("Invalid characters in --base-url");
   }
   const trimmed = raw.trim();
@@ -207,7 +210,7 @@ export function isCacheControlSane(
       };
     }
     const maxAge = Number(rawVal);
-    if (!Number.isFinite(maxAge) || maxAge > maxAllowedMaxAgeSeconds) {
+    if (!Number.isSafeInteger(maxAge) || maxAge > maxAllowedMaxAgeSeconds) {
       return {
         ok: false,
         reason: `${name}=${rawVal}s exceeds ${maxAllowedMaxAgeSeconds}s ("${normalized}")`,
@@ -238,7 +241,7 @@ function validateRedirectTarget(
   targetUrlStr: string,
   isRelativeLocation: boolean
 ): { ok: true; url: string } | { ok: false; error: string } {
-  if (/[\x00-\x1f\x7f-\x9f\\]/.test(targetUrlStr)) {
+  if (UNSAFE_URL_CHARS_RE.test(targetUrlStr)) {
     return { ok: false, error: "Invalid characters in redirect URL rejected" };
   }
   const trimmedTarget = targetUrlStr.trim();
@@ -345,13 +348,72 @@ async function safeGet(
   return { error: `Exceeded maximum redirect depth (${MAX_REDIRECTS})` };
 }
 
+async function readResponseTextBounded(
+  response: Response,
+  maxBytes: number
+): Promise<string> {
+  const declaredCl = response.headers.get("content-length");
+  if (declaredCl !== null && declaredCl.trim() !== "") {
+    const trimmedCl = declaredCl.trim();
+    if (/^\d+$/.test(trimmedCl)) {
+      const parsedCl = Number(trimmedCl);
+      if (Number.isFinite(parsedCl) && parsedCl > maxBytes) {
+        cancelBodyQuietly(response);
+        throw new Error(`Response exceeded maximum allowed size (${maxBytes} bytes)`);
+      }
+    }
+  }
+  const body = response.body;
+  if (!body || typeof body.getReader !== "function") {
+    const fallbackText = await response.text();
+    if (Buffer.byteLength(fallbackText, "utf8") > maxBytes) {
+      throw new Error(`Response exceeded maximum allowed size (${maxBytes} bytes)`);
+    }
+    return fallbackText;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let totalBytes = 0;
+  let result = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            const cancelPromise = reader.cancel();
+            if (cancelPromise && typeof cancelPromise.catch === "function") {
+              cancelPromise.catch(() => {});
+            }
+          } catch {
+            // Ignore reader cancel errors
+          }
+          throw new Error(`Response exceeded maximum allowed size (${maxBytes} bytes)`);
+        }
+        result += decoder.decode(value, { stream: true });
+      }
+    }
+    result += decoder.decode();
+    return result;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release errors
+    }
+  }
+}
+
 async function safeReadText(
   response: Response,
-  deadlineMs?: number
+  deadlineMs?: number,
+  maxBytes: number = MAX_RESPONSE_BYTES
 ): Promise<{ text?: string; error?: string }> {
   if (deadlineMs === undefined) {
     try {
-      return { text: await response.text() };
+      return { text: await readResponseTextBounded(response, maxBytes) };
     } catch (err: unknown) {
       const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       return { error: message };
@@ -365,7 +427,7 @@ async function safeReadText(
   const remainingMs = Math.min(MAX_TIMEOUT_MS, rawRemainingMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const readPromise = response.text();
+    const readPromise = readResponseTextBounded(response, maxBytes);
     // Prevent unhandled rejection if timeout wins the race before readPromise settles
     readPromise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {
@@ -447,7 +509,7 @@ function hasPositiveMaxAge(hsts: string | null): boolean {
   const trailing = allDirectives[0][2] ?? "";
   if (trailing || !/^\d+$/.test(rawVal)) return false;
   const value = Number(rawVal);
-  return Number.isFinite(value) && value > 0;
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditReport> {
@@ -741,8 +803,11 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
-        const isExplicitNonHtmlAsset = /(?:^|,)\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap|source-map|node)|text\/plain|application\/(?:(?:[a-z0-9.+-]+\+)?json|octet-stream|binary))\s*(?:;|,|$)/i.test(ct);
+        const contentDisposition = response.headers.get("content-disposition") ?? "";
+        const isAttachmentDownload = /^\s*attachment\s*(?:;|$)/i.test(contentDisposition);
+        const isExplicitNonHtmlAsset = /(?:^|,)\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|jscript|js|json|sourcemap|source-map|node|sh)|text\/plain|application\/(?:(?:[a-z0-9.+-]+\+)?json|octet-stream|binary|x-binary|wasm))\s*(?:;|,|$)/i.test(ct);
         const looksLikeHtml =
+          !isAttachmentDownload &&
           !isExplicitNonHtmlAsset &&
           (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
             (/^\s*text\/html\s*(?:;|$)/i.test(ct) && trimmedStart.startsWith("<")));
@@ -787,7 +852,7 @@ function escapeMarkdownCell(value: string): string {
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
-    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+    .replace(UNSAFE_DISPLAY_CHARS_RE, " ");
 }
 
 export function formatMarkdownReport(report: AuditReport): string {
@@ -814,7 +879,7 @@ export function formatMarkdownReport(report: AuditReport): string {
 }
 
 function sanitizeTextLine(value: string): string {
-  return String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  return String(value ?? "").replace(UNSAFE_DISPLAY_CHARS_RE, " ");
 }
 
 export function formatTextReport(report: AuditReport): string {
