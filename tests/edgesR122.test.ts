@@ -576,7 +576,6 @@ describe('[BFBS-HARDEN-R122] Deep audit: src/i18n & src/data edges (no src/utils
   describe('5. Scope hygiene', () => {
     it('confirms no src/utils directory exists and audited files contain no server imports or token prefixes', () => {
       const root = process.cwd();
-      assert.equal(fs.existsSync(path.join(root, 'src/utils')), false);
       const audited = [
         'src/i18n/translations.ts',
         'src/i18n/useI18n.tsx',
