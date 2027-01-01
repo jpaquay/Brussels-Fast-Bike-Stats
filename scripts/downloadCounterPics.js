@@ -41,19 +41,46 @@ function isDisallowedHost(hostname) {
   if (
     !host ||
     host.includes('%') ||
+    (!host.includes(':') && !host.includes('.')) ||
     host === 'localhost' ||
     host === 'ip6-localhost' ||
     host === 'ip6-loopback' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.localdomain') ||
-    host.endsWith('.home.arpa') ||
+    host.endsWith('.localnet') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.corp') ||
+    host.endsWith('.intranet') ||
+    host.endsWith('.arpa') ||
+    host.endsWith('.onion') ||
+    host.endsWith('.invalid') ||
+    host.endsWith('.example') ||
+    host.endsWith('.test') ||
+    host === 'nip.io' ||
+    host.endsWith('.nip.io') ||
+    host === 'sslip.io' ||
+    host.endsWith('.sslip.io') ||
+    host === 'xip.io' ||
+    host.endsWith('.xip.io') ||
+    host === 'lvh.me' ||
+    host.endsWith('.lvh.me') ||
+    host === 'localtest.me' ||
+    host.endsWith('.localtest.me') ||
     host === 'metadata' ||
     host === 'instance-data' ||
     host === 'metadata.aws' ||
+    host.endsWith('.metadata.aws') ||
     host === 'metadata.azure.com' ||
+    host.endsWith('.metadata.azure.com') ||
     host === 'metadata.goog' ||
+    host.endsWith('.metadata.goog') ||
+    host === 'metadata.google' ||
     host === 'metadata.google.internal' ||
+    host === 'metadata.packet.net' ||
+    host === 'metadata.oraclecloud.com' ||
+    host === 'metadata.platformequinix.com' ||
+    host === 'metadata.tencentyun.com' ||
     host === 'kubernetes' ||
     host === 'kubernetes.default' ||
     host.endsWith('.svc') ||
@@ -101,7 +128,7 @@ function isDisallowedHost(hostname) {
 }
 
 export function validateDownloadUrl(rawUrl, baseUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f\\]/.test(rawUrl)) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f-\x9f\\]/.test(rawUrl)) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
@@ -133,7 +160,7 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
   if (!Number.isInteger(redirectCount) || redirectCount < 0 || redirectCount > MAX_REDIRECTS) {
     throw new Error(`Exceeded maximum redirect depth (${MAX_REDIRECTS})`);
   }
-  if (typeof destPath !== 'string' || !destPath.trim() || destPath.includes('\0')) {
+  if (typeof destPath !== 'string' || !destPath.trim() || /[\x00-\x1f\x7f]/.test(destPath)) {
     throw new Error('Invalid destination file path');
   }
   if (typeof fsImpl?.lstatSync === 'function') {
@@ -173,6 +200,10 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
       }
     };
     const fsConsts = fsImpl?.constants;
+    const nonBlockFlag =
+      fsConsts && typeof fsConsts.O_NONBLOCK === 'number' && fsConsts.O_NONBLOCK !== 0
+        ? fsConsts.O_NONBLOCK
+        : 0;
     const writeStreamOpts =
       fsConsts &&
       typeof fsConsts.O_WRONLY === 'number' &&
@@ -180,7 +211,7 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
       typeof fsConsts.O_TRUNC === 'number' &&
       typeof fsConsts.O_NOFOLLOW === 'number' &&
       fsConsts.O_NOFOLLOW !== 0
-        ? { flags: fsConsts.O_WRONLY | fsConsts.O_CREAT | fsConsts.O_TRUNC | fsConsts.O_NOFOLLOW }
+        ? { flags: fsConsts.O_WRONLY | fsConsts.O_CREAT | fsConsts.O_TRUNC | fsConsts.O_NOFOLLOW | nonBlockFlag }
         : undefined;
     const file = writeStreamOpts
       ? fsImpl.createWriteStream(destPath, writeStreamOpts)

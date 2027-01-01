@@ -56,7 +56,7 @@ export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
     throw new Error("--base-url must be a non-empty http(s) URL");
   }
-  if (/[\x00-\x1f\x7f\\]/.test(raw)) {
+  if (/[\x00-\x1f\x7f-\x9f\\]/.test(raw)) {
     throw new Error("Invalid characters in --base-url");
   }
   const trimmed = raw.trim();
@@ -162,6 +162,23 @@ export function isCacheControlSane(
     return { ok: true, reason: "absent (browser default revalidation)" };
   }
   const normalized = cacheControl.trim();
+  if (/[\x00-\x1f\x7f-\x9f]/.test(normalized)) {
+    return { ok: false, reason: `contains control characters ("${sanitizeTextLine(normalized)}")` };
+  }
+  {
+    let inQuotes = false;
+    for (let i = 0; i < normalized.length; i++) {
+      const ch = normalized[i];
+      if (ch === "\\" && inQuotes && i + 1 < normalized.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') inQuotes = !inQuotes;
+    }
+    if (inQuotes) {
+      return { ok: false, reason: `contains unbalanced quotes ("${normalized}")` };
+    }
+  }
   if (/(?:^|[,;\s])"?immutable"?(?:$|[,;\s=])/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
@@ -171,8 +188,16 @@ export function isCacheControlSane(
   const directives = [
     ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"([^,;\s]*)|([^,;\s]*))/gi),
   ];
+  const seenDirectives = new Set<string>();
   for (const match of directives) {
     const name = match[1].toLowerCase();
+    if (seenDirectives.has(name)) {
+      return {
+        ok: false,
+        reason: `contains duplicate ${name} directive ("${normalized}")`,
+      };
+    }
+    seenDirectives.add(name);
     const rawVal = match[2] ?? match[4] ?? "";
     const trailing = match[3] ?? "";
     if (trailing || !/^\d+$/.test(rawVal)) {
@@ -213,7 +238,7 @@ function validateRedirectTarget(
   targetUrlStr: string,
   isRelativeLocation: boolean
 ): { ok: true; url: string } | { ok: false; error: string } {
-  if (/[\x00-\x1f\x7f\\]/.test(targetUrlStr)) {
+  if (/[\x00-\x1f\x7f-\x9f\\]/.test(targetUrlStr)) {
     return { ok: false, error: "Invalid characters in redirect URL rejected" };
   }
   const trimmedTarget = targetUrlStr.trim();
@@ -372,7 +397,7 @@ function cancelBodyQuietly(response: Response): void {
 }
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
-  if (!hsts) return false;
+  if (!hsts || /[\x00-\x1f\x7f-\x9f]/.test(hsts)) return false;
   // Reject unbalanced double quotes and extract unquoted directive segments
   // so values like foo="x max-age=31536000 y" cannot spoof a valid HSTS header.
   let inQuotes = false;
@@ -413,7 +438,7 @@ function hasPositiveMaxAge(hsts: string | null): boolean {
     if (/^max-age\s*=/i.test(trimmed)) {
       if (foundMaxAgeSegment) return false;
       foundMaxAgeSegment = true;
-    } else if (/(?:^|\s)max-age\s*=/i.test(trimmed)) {
+    } else if (/(?:^|[\s=])max-age\s*=/i.test(trimmed)) {
       return false;
     }
   }
@@ -555,15 +580,18 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       const contentType = response.headers.get("content-type") ?? "";
       const isJsonContentType = /^\s*application\/(?:[a-z0-9.+-]+\+)?json\s*(?:;|$)/i.test(contentType);
       const isHtmlFallback = /(?:^|,)\s*text\/html\b/i.test(contentType);
+      const hasDuplicateMediaType = /,\s*[a-z0-9.+-]+\/[a-z0-9.+-]+/i.test(contentType);
       checks.push({
         id: "healthz-content-type-json",
         endpoint,
         description: "GET /api/healthz Content-Type is application/json (not SPA HTML fallback)",
-        passed: isJsonContentType,
+        passed: isJsonContentType && !isHtmlFallback && !hasDuplicateMediaType,
         expected: "contains application/json",
         actual: isHtmlFallback
           ? `SPA HTML fallback detected ("${contentType}")`
-          : contentType || "missing",
+          : hasDuplicateMediaType
+            ? `ambiguous comma-joined Content-Type ("${contentType}")`
+            : contentType || "missing",
       });
 
       const { text: bodyText, error: bodyError } = await safeReadText(response, deadlineMs);
@@ -713,13 +741,14 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
-        const isExplicitNonHtmlAsset = /(?:^|,)\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap|source-map)|application\/(?:node|(?:[a-z0-9.+-]+\+)?json|octet-stream))\s*(?:;|,|$)/i.test(ct);
+        const isExplicitNonHtmlAsset = /(?:^|,)\s*(?:(?:application|text)\/(?:x-)?(?:javascript|ecmascript|json|sourcemap|source-map|node)|text\/plain|application\/(?:(?:[a-z0-9.+-]+\+)?json|octet-stream|binary))\s*(?:;|,|$)/i.test(ct);
         const looksLikeHtml =
           !isExplicitNonHtmlAsset &&
           (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
             (/^\s*text\/html\s*(?:;|$)/i.test(ct) && trimmedStart.startsWith("<")));
         const looksExposed =
-          response.status === 200 &&
+          response.status >= 200 &&
+          response.status < 300 &&
           !looksLikeHtml &&
           trimmedStart.length > 0;
         checks.push({
@@ -758,7 +787,7 @@ function escapeMarkdownCell(value: string): string {
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
-    .replace(/[\x00-\x1f\x7f]+/g, " ");
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
 }
 
 export function formatMarkdownReport(report: AuditReport): string {
