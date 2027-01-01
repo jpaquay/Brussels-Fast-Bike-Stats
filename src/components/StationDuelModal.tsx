@@ -160,7 +160,7 @@ export function parseCompareQueryParam(search: string): [string, string] | null 
     const beforeHash = query.slice(0, hashIdx);
     const afterHash = query.slice(hashIdx + 1);
     const hashQueryIdx = afterHash.indexOf('?');
-    if (beforeHash.includes('compare=')) {
+    if (/(?:^|[?&])compare=/.test(beforeHash)) {
       query = beforeHash;
     } else if (hashQueryIdx !== -1) {
       query = afterHash.slice(hashQueryIdx + 1);
@@ -210,6 +210,9 @@ export function buildCompareShareUrl(
 
   try {
     const url = new URL(currentHref ?? fallbackOrigin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return `?compare=${encodeURIComponent(`${safeA},${safeB}`)}`;
+    }
     url.searchParams.set('compare', `${safeA},${safeB}`);
     return url.toString();
   } catch {
@@ -560,9 +563,12 @@ export function StationDuelModal({
       .then((res) => (res?.ok ? res.json() : null))
       .then((payload) => {
         if (controller.signal.aborted) return;
-        const candidate = payload && typeof payload === 'object' ? (payload.data ?? payload) : null;
-        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-          setFetchedLiveData(candidate as LiveCounterMap);
+        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+          const obj = payload as Record<string, unknown>;
+          const candidate = Object.prototype.hasOwnProperty.call(obj, 'data') ? obj.data : obj;
+          if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+            setFetchedLiveData(candidate as LiveCounterMap);
+          }
         }
       })
       .catch((err) => {
@@ -891,11 +897,15 @@ export function StationDuelModal({
                       onChange={(e) => {
                         const nextId = e.target.value;
                         if (!isValidCounterId(nextId)) return;
+                        const nextB = nextId === stationB.id ? stationA.id : stationB.id;
                         setStationAId(nextId);
-                        setSelectionAnnouncement(`${nextId} ${t('mapVsLabel')} ${stationB.id}`);
+                        if (nextB !== stationB.id) {
+                          setStationBId(nextB);
+                        }
+                        setSelectionAnnouncement(`${nextId} ${t('mapVsLabel')} ${nextB}`);
                         trackEvent('station_duel', {
                           station_id: nextId,
-                          compare_station_id: stationB.id,
+                          compare_station_id: nextB,
                           action: 'select_station_a'
                         });
                       }}
@@ -968,10 +978,14 @@ export function StationDuelModal({
                       onChange={(e) => {
                         const nextId = e.target.value;
                         if (!isValidCounterId(nextId)) return;
+                        const nextA = nextId === stationA.id ? stationB.id : stationA.id;
                         setStationBId(nextId);
-                        setSelectionAnnouncement(`${stationA.id} ${t('mapVsLabel')} ${nextId}`);
+                        if (nextA !== stationA.id) {
+                          setStationAId(nextA);
+                        }
+                        setSelectionAnnouncement(`${nextA} ${t('mapVsLabel')} ${nextId}`);
                         trackEvent('station_duel', {
-                          station_id: stationA.id,
+                          station_id: nextA,
                           compare_station_id: nextId,
                           action: 'select_station_b'
                         });

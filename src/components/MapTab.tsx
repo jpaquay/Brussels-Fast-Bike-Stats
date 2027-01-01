@@ -329,6 +329,15 @@ function computeMonthlyComparison(station: StationMetadata, primaryMonth: string
   return { current, base, perc, diff: current - base };
 }
 
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\(\s*[\d.\s%,/+-]+\)|[a-z]{3,20})$/i;
+
+export function toSafeMarkerColor(raw: unknown, fallback = '#10b981'): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
 export function isSafePhotoUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
@@ -348,16 +357,17 @@ export const createBikeCounterIcon = (
   const safeShortId = typeof station.id === 'string' ? escapeHtml(station.id.slice(0, 4)) : '';
   const safeValue = escapeHtml(badgeText);
   const safePhoto = isSafePhotoUrl(station.photo) ? escapeHtml(station.photo).trim() : '';
-  const corridorColor = escapeHtml(CORRIDOR_MAP[station.corridor]?.color ?? '#10b981');
+  const corridorColor = toSafeMarkerColor(CORRIDOR_MAP[station.corridor]?.color, '#10b981');
   const rawSize = intensity?.iconSize;
   const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0
     ? Math.round(rawSize)
     : 40;
   const half = Math.round(size / 2);
   const badgeClass = escapeHtml(badgeOverrideClass ?? intensity?.badgeColorClass ?? 'bg-emerald-600 text-white');
+  const safeHaloColor = toSafeMarkerColor(intensity?.haloColor, '#10b981');
 
   const surgeRing = intensity?.hasSurgeHalo
-    ? `<span class="absolute -inset-2 rounded-full animate-ping opacity-45 pointer-events-none" style="background-color: ${escapeHtml(intensity.haloColor ?? '#10b981')};"></span>`
+    ? `<span class="absolute -inset-2 rounded-full animate-ping opacity-45 pointer-events-none" style="background-color: ${safeHaloColor};"></span>`
     : '';
 
   const html = `
@@ -435,7 +445,9 @@ export function MapTab({
   // Auto-open Station Duel when `?compare=A,B` is in the URL
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const pair = parseCompareQueryParam(window.location.search);
+    const pair = parseCompareQueryParam(
+      `${window.location.search || ''}${window.location.hash || ''}`
+    );
     if (pair) {
       setDuelStationA(pair[0]);
       setDuelStationB(pair[1]);
@@ -457,17 +469,20 @@ export function MapTab({
         return res.json();
       })
       .then((payload) => {
-        if (!controller.signal.aborted && payload && typeof payload === 'object') {
-          const inner = (payload as Record<string, unknown>).data;
-          const candidate =
-            inner && typeof inner === 'object' && !Array.isArray(inner)
+        if (!controller.signal.aborted && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+          const obj = payload as Record<string, unknown>;
+          const hasDataKey = Object.prototype.hasOwnProperty.call(obj, 'data');
+          const inner = obj.data;
+          const candidate = hasDataKey
+            ? inner && typeof inner === 'object' && !Array.isArray(inner)
               ? (inner as LiveCounterMap)
-              : !Array.isArray(payload)
-                ? (payload as LiveCounterMap)
-                : null;
+              : null
+            : (obj as LiveCounterMap);
           if (candidate) {
             setFetchedLiveData(candidate);
             setLiveDataError(false);
+          } else {
+            setLiveDataError(true);
           }
         }
       })

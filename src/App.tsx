@@ -62,6 +62,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function getOwnBikeEntry(bikeData: unknown, id: string): Record<string, unknown> | null {
+  if (!isPlainObject(bikeData) || !id) return null;
+  if (!Object.prototype.hasOwnProperty.call(bikeData, id)) return null;
+  const entry = bikeData[id];
+  return isPlainObject(entry) ? entry : null;
+}
+
 function safeRemoveStorageKey(key: string): void {
   try {
     window.localStorage.removeItem(key);
@@ -676,12 +683,10 @@ export default function App() {
         return;
       }
       const srcHeader = res.headers.get('X-Data-Source');
-      if (srcHeader) {
-        setBikeDataSource(srcHeader);
-      }
       const data = await res.json();
       if (controller.signal.aborted) return;
       if (isPlainObject(data?.data)) {
+        setBikeDataSource(srcHeader || 'live');
         setBikeData(data.data);
         const requestDate =
           typeof data.requestDate === 'string' && data.requestDate ? data.requestDate : null;
@@ -912,7 +917,7 @@ export default function App() {
     const reconciledYtdTotal =
       completedMonthsSum + completedDaysInMonth * dailyPace + liveTodaySum;
 
-    const selectedEntry = selectedCounterId ? bikeData?.[selectedCounterId] : null;
+    const selectedEntry = selectedCounterId ? getOwnBikeEntry(bikeData, selectedCounterId) : null;
     const toFiniteOrNull = (v: unknown): number | null =>
       typeof v === 'number' && Number.isFinite(v) ? v : null;
     const heroDisplayNumber = selectedCounterId
@@ -1595,19 +1600,23 @@ export default function App() {
                         <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
                           {primaryCompareId}:{' '}
                           {formatNumber(
-                            typeof bikeData?.[primaryCompareId]?.day_cnt === 'number' &&
-                              Number.isFinite(bikeData[primaryCompareId].day_cnt)
-                              ? bikeData[primaryCompareId].day_cnt
-                              : 0,
+                            (() => {
+                              const entry = getOwnBikeEntry(bikeData, primaryCompareId);
+                              return typeof entry?.day_cnt === 'number' && Number.isFinite(entry.day_cnt)
+                                ? entry.day_cnt
+                                : 0;
+                            })(),
                           )}
                         </span>
                         <span className="font-mono text-[11px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-400 font-bold tabular-nums">
                           {compareCounterId}:{' '}
                           {formatNumber(
-                            typeof bikeData?.[compareCounterId]?.day_cnt === 'number' &&
-                              Number.isFinite(bikeData[compareCounterId].day_cnt)
-                              ? bikeData[compareCounterId].day_cnt
-                              : 0,
+                            (() => {
+                              const entry = getOwnBikeEntry(bikeData, compareCounterId);
+                              return typeof entry?.day_cnt === 'number' && Number.isFinite(entry.day_cnt)
+                                ? entry.day_cnt
+                                : 0;
+                            })(),
                           )}
                         </span>
                       </div>
@@ -1746,8 +1755,11 @@ export default function App() {
                     const shortLabel =
                       SHORT_STATION_LABELS[cId] || `${cId} — ${dev.properties?.road_en || cId}`;
                     const pInfo = COUNTER_PHOTOS[cId];
-                    const liveMetric = bikeData?.[cId];
-                    const dayCnt = liveMetric?.day_cnt;
+                    const liveMetric = getOwnBikeEntry(bikeData, cId);
+                    const dayCnt =
+                      typeof liveMetric?.day_cnt === 'number' && Number.isFinite(liveMetric.day_cnt)
+                        ? liveMetric.day_cnt
+                        : undefined;
                     const isSel = selectedCounterId === cId;
                     const isComparing = compareCounterId === cId;
                     const districtLabel = pInfo?.district
