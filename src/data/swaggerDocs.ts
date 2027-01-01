@@ -1,4 +1,16 @@
-export const openApiSpec = {
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    const nested = (value as Record<string, unknown>)[key];
+    if (nested && typeof nested === 'object' && !Object.isFrozen(nested)) {
+      deepFreeze(nested);
+    }
+  }
+  return value;
+}
+
+export const openApiSpec = deepFreeze({
   openapi: "3.0.0",
   info: {
     title: "Brussels Mobility Bike Counts & BBBC Platform API",
@@ -641,7 +653,7 @@ export const openApiSpec = {
     description: "Official Brussels Mobility Open Data Portal",
     url: "https://data.mobility.brussels/bike/api/counts/"
   }
-};
+});
 
 export function renderSwaggerCss(): string {
   return `html { box-sizing: border-box; overflow-y: scroll; }

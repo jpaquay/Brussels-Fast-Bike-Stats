@@ -469,7 +469,7 @@ export function getStationsByCorridor(corridor: CorridorId): StationMetadata[] {
 }
 
 export function isValidCounterId(id: string): boolean {
-  return VALID_COUNTERS.has(id);
+  return getStationById(id) !== undefined;
 }
 
 function readValidCoordinate(coords: unknown): StationCoordinates | null {
@@ -518,6 +518,7 @@ export function calculateDistanceKm(
   const b = readValidCoordinate(to);
   if (!a || !b) return null;
   if (a.lat === b.lat && a.lng === b.lng) return 0;
+  if (Math.abs(a.lat) === 90 && a.lat === b.lat) return 0;
 
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(b.lat - a.lat);
