@@ -40,7 +40,7 @@ const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
 const STATIC_ASSET_PATTERN =
   /^\/(?:assets|images|vendor)\/|\.(?:js|css|webp|png|jpg|jpeg|svg|ico|woff|woff2|webmanifest)$/i;
 const NO_CACHE_DIRECTIVE_PATTERN = /^(?:no-store|private)\s*(?:=|$)/i;
-const EVICT_STATUS_CODES = new Set([401, 403, 404, 410]);
+const EVICT_STATUS_CODES = new Set([401, 403, 404, 410, 451]);
 
 function shouldEvictStatus(status) {
   return EVICT_STATUS_CODES.has(status);
@@ -97,10 +97,13 @@ function stripMatrixParams(pathname) {
 function hasEmbeddedOrEmptyCredentials(rawUrl, parsed) {
   if (parsed && (parsed.username || parsed.password)) return true;
   if (typeof rawUrl !== 'string') return false;
-  const trimmed = rawUrl.trim();
-  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(trimmed);
+  // Match WHATWG URL preprocessing: strip leading/trailing C0 controls & space and remove ASCII tabs/newlines
+  const preprocessed = rawUrl
+    .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+    .replace(/[\t\r\n]+/g, '');
+  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(preprocessed);
   if (!prefixMatch) return false;
-  const rest = trimmed.slice(prefixMatch[0].length);
+  const rest = preprocessed.slice(prefixMatch[0].length);
   const authorityEnd = rest.search(/[/?#\\]/);
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
   return authority.includes('@');
@@ -109,13 +112,16 @@ function hasEmbeddedOrEmptyCredentials(rawUrl, parsed) {
 function isBypassedPath(pathname) {
   if (typeof pathname !== 'string') return true;
   const addPathCandidates = (set, value) => {
-    const collapsed = value.replace(/\/{2,}/g, '/');
+    const cutIdx = value.search(/[?#]/);
+    const stripped = cutIdx === -1 ? value : value.slice(0, cutIdx);
+    const collapsed = stripped.replace(/\/{2,}/g, '/');
     const trimmed = trimPathSegments(collapsed);
     const dematrixed = stripMatrixParams(collapsed);
     const dematrixedTrimmed = trimPathSegments(stripMatrixParams(trimmed));
     set.add(value);
+    set.add(stripped);
     set.add(collapsed);
-    set.add(resolveDotSegments(value));
+    set.add(resolveDotSegments(stripped));
     set.add(trimmed);
     set.add(resolveDotSegments(trimmed));
     set.add(dematrixed);
@@ -252,6 +258,10 @@ const UNSAFE_VARY_HEADERS = new Set([
   'x-goog-api-key',
   'x-auth-token',
   'x-firebase-appcheck',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-session-token',
+  'x-refresh-token',
 ]);
 
 function hasUnsafeVary(response) {
@@ -310,7 +320,11 @@ function isFreshEnough(response) {
 function isHtmlResponse(response) {
   try {
     const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
-    return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
+    return (
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml+xml') ||
+      contentType.includes('application/vnd.wap.xhtml+xml')
+    );
   } catch {
     return true;
   }
@@ -613,14 +627,14 @@ async function networkFirstNavigate(request) {
       }
     } else {
       const ctResult = safeGetHeader(response.headers, 'Content-Type');
-      const contentType = ctResult.ok ? (ctResult.value || '').toLowerCase() : '';
+      const mediaType = ctResult.ok ? (ctResult.value || '').split(';')[0].trim().toLowerCase() : '';
       if (
         cache &&
         ctResult.ok &&
         isCacheableBasicResponse(response) &&
         !shouldBypassCacheStorage(response) &&
         !hasUnsafeVary(response) &&
-        contentType.includes('text/html')
+        mediaType === 'text/html'
       ) {
         try {
           const shellUrl = new URL('/', self.location.origin).href;
@@ -748,7 +762,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
-  // Authorization, Proxy-Authorization, admin-token, auth-token, App Check, or API-key requests
+  // Authorization, Proxy-Authorization, admin-token, auth-token, App Check, CSRF/session/refresh, or API-key requests
   const authHeader = safeGetHeader(request.headers, 'authorization');
   const proxyAuthHeader = safeGetHeader(request.headers, 'proxy-authorization');
   const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
@@ -756,6 +770,10 @@ self.addEventListener('fetch', (event) => {
   const googApiKeyHeader = safeGetHeader(request.headers, 'x-goog-api-key');
   const authTokenHeader = safeGetHeader(request.headers, 'x-auth-token');
   const appCheckHeader = safeGetHeader(request.headers, 'x-firebase-appcheck');
+  const csrfTokenHeader = safeGetHeader(request.headers, 'x-csrf-token');
+  const xsrfTokenHeader = safeGetHeader(request.headers, 'x-xsrf-token');
+  const sessionTokenHeader = safeGetHeader(request.headers, 'x-session-token');
+  const refreshTokenHeader = safeGetHeader(request.headers, 'x-refresh-token');
   if (
     request.cache === 'no-store' ||
     request.cache === 'reload' ||
@@ -773,7 +791,15 @@ self.addEventListener('fetch', (event) => {
     !authTokenHeader.ok ||
     authTokenHeader.value ||
     !appCheckHeader.ok ||
-    appCheckHeader.value
+    appCheckHeader.value ||
+    !csrfTokenHeader.ok ||
+    csrfTokenHeader.value ||
+    !xsrfTokenHeader.ok ||
+    xsrfTokenHeader.value ||
+    !sessionTokenHeader.ok ||
+    sessionTokenHeader.value ||
+    !refreshTokenHeader.ok ||
+    refreshTokenHeader.value
   ) {
     return;
   }
