@@ -11,6 +11,13 @@ const SURGE_STATUS_RANK: Readonly<Record<SurgeStatus, number>> = {
   quiet: 0,
 };
 
+function getSurgeStatusRank(status: unknown): number {
+  if (typeof status !== 'string') return 0;
+  return Object.prototype.hasOwnProperty.call(SURGE_STATUS_RANK, status)
+    ? SURGE_STATUS_RANK[status as SurgeStatus]
+    : 0;
+}
+
 const SAFE_CSS_COLOR_RE =
   /^(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\(\s*[\d.\s,%/-]+\)|[a-zA-Z]{3,24})$/;
 
@@ -42,9 +49,12 @@ export function rankHighlightedCorridors(
   const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 6;
   if (!Array.isArray(corridors) || safeLimit === 0 || corridors.length === 0) return [];
   return corridors
-    .filter((c): c is CorridorRollup => Boolean(c && typeof c === 'object' && typeof c.corridor === 'string'))
+    .filter(
+      (c): c is CorridorRollup =>
+        Boolean(c && typeof c === 'object' && typeof c.corridor === 'string' && c.corridor.trim().length > 0),
+    )
     .sort((a, b) => {
-      const diff = (SURGE_STATUS_RANK[b.status] ?? 0) - (SURGE_STATUS_RANK[a.status] ?? 0);
+      const diff = getSurgeStatusRank(b.status) - getSurgeStatusRank(a.status);
       if (diff !== 0) return diff;
       const volDiff = toNonNegativeFinite(b.totalDayCount) - toNonNegativeFinite(a.totalDayCount);
       if (volDiff !== 0) return volDiff;
@@ -154,8 +164,10 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
   const rawCo2Tonnes = ecoImpact?.co2AvoidedTonnes;
   const safeCo2Tonnes =
     typeof rawCo2Tonnes === 'number' && Number.isFinite(rawCo2Tonnes) && rawCo2Tonnes >= 0
-      ? rawCo2Tonnes
-      : safeCo2Kg / 1000;
+      ? rawCo2Tonnes === 0
+        ? 0
+        : rawCo2Tonnes
+      : toNonNegativeFinite(safeCo2Kg / 1000);
   const safeCarCommutes = Math.round(toNonNegativeFinite(ecoImpact?.carCommutesAvoided));
   const safeObservedAt =
     typeof observedAt === 'string' && observedAt.trim().length > 0 ? observedAt.trim() : '—';
@@ -277,7 +289,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               {t('ecoUnavailable')}
             </p>
           ) : (
-            highlightedCorridors.map((corridor) => {
+            highlightedCorridors.map((corridor, idx) => {
               const safeDelta = toFiniteOrZero(corridor.deltaPct);
               const safeDayCount = toNonNegativeFinite(corridor.totalDayCount);
               const sign = safeDelta > 0 ? '+' : '';
@@ -292,7 +304,7 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               const dotColor = toSafeCssColor(corridor.color);
               return (
                 <button
-                  key={corridor.corridor}
+                  key={`${corridor.corridor}-${idx}`}
                   type="button"
                   disabled={!canSelect}
                   onClick={() => topId && typeof onSelectStation === 'function' && onSelectStation(topId)}

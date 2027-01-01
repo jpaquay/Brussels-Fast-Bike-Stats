@@ -142,20 +142,23 @@ export function buildCommuterHourlySignature(
 
 export function toFiniteNumber(value: unknown, fallback = 0): number {
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : fallback;
+    if (!Number.isFinite(value)) return fallback;
+    return value === 0 ? 0 : value;
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) return fallback;
     const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : fallback;
+    if (!Number.isFinite(parsed)) return fallback;
+    return parsed === 0 ? 0 : parsed;
   }
   return fallback;
 }
 
 export function toNonNegativeFinite(value: unknown, fallback = 0): number {
   const num = toFiniteNumber(value, fallback);
-  return num >= 0 ? num : fallback;
+  if (!(num >= 0)) return fallback;
+  return num === 0 ? 0 : num;
 }
 
 export function sanitizeAggregatedStats<T extends Record<string, any>>(
@@ -176,7 +179,7 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
     .map((row: Record<string, any>, idx: number) => {
       const clean: Record<string, any> = {
         ...row,
-        month: typeof row.month === 'string' && row.month ? row.month : MONTHS[idx % 12],
+        month: typeof row.month === 'string' && row.month.trim() ? row.month.trim() : MONTHS[idx % 12],
         monthIdx:
           typeof row.monthIdx === 'number' && Number.isFinite(row.monthIdx) && row.monthIdx >= 1 && row.monthIdx <= 12
             ? Math.trunc(row.monthIdx)
@@ -294,28 +297,38 @@ export function computeCommuterSignatureMetrics(
   const safeWeekday = Number.isFinite(weekdayAvg) && weekdayAvg > 0 ? weekdayAvg : 41848;
   const safeWeekend = Number.isFinite(weekendAvg) && weekendAvg > 0 ? weekendAvg : 23445;
   const rawRatio = Math.round((safeWeekday / safeWeekend) * 100) / 100;
-  const commuterRatio = Number.isFinite(rawRatio) ? rawRatio : 0;
+  const commuterRatio = Number.isFinite(rawRatio) ? (rawRatio === 0 ? 0 : rawRatio) : 0;
   const weeklyWeekdayTotal = safeWeekday * 5;
   const weeklyWeekendTotal = safeWeekend * 2;
   const weeklyTotal = weeklyWeekdayTotal + weeklyWeekendTotal;
-  const weekdaySharePct =
+  const rawWeekdayShare =
     Number.isFinite(weeklyTotal) && weeklyTotal > 0
       ? Math.round((weeklyWeekdayTotal / weeklyTotal) * 1000) / 10
       : 81.7;
+  const weekdaySharePct = rawWeekdayShare === 0 ? 0 : rawWeekdayShare;
+  const rawWeekendShare = Math.round((100 - weekdaySharePct) * 10) / 10;
   const validDays = Array.isArray(dayOfWeekAverage)
     ? dayOfWeekAverage.filter(
-        (entry) => entry && typeof entry.count === 'number' && Number.isFinite(entry.count) && entry.count >= 0
+        (entry) =>
+          entry &&
+          typeof entry.day === 'string' &&
+          entry.day.trim().length > 0 &&
+          typeof entry.count === 'number' &&
+          Number.isFinite(entry.count) &&
+          entry.count >= 0
       )
     : [];
-  const peakDay =
+  const rawPeakDay =
     validDays.length > 0
       ? validDays.reduce((best, cur) => (cur.count > best.count ? cur : best), validDays[0])
       : { day: 'Tue', count: 45210 };
+  const peakDay =
+    rawPeakDay.count === 0 ? { ...rawPeakDay, count: 0 } : rawPeakDay;
 
   return {
     commuterRatio,
     weekdaySharePct,
-    weekendSharePct: Math.round((100 - weekdaySharePct) * 10) / 10,
+    weekendSharePct: rawWeekendShare === 0 ? 0 : rawWeekendShare,
     peakDay,
   };
 }
@@ -340,7 +353,7 @@ export function buildHistoricalSeriesCsv(
         const val = row[yr];
         if (val === null || val === undefined) return '';
         const parsed = toFiniteNumber(val, Number.NaN);
-        return Number.isFinite(parsed) ? escapeCsvField(parsed) : '';
+        return Number.isFinite(parsed) && parsed >= 0 ? escapeCsvField(parsed) : '';
       }),
     ];
     lines.push(cells.join(','));
@@ -351,7 +364,10 @@ export function buildHistoricalSeriesCsv(
   if (Array.isArray(perYearTotals)) {
     for (const item of perYearTotals) {
       if (!item || typeof item !== 'object') continue;
-      totalsByYear.set(String(item.year), toNonNegativeFinite(item.total, 0));
+      const yearKey = String(item.year ?? '').trim();
+      if (yearKey) {
+        totalsByYear.set(yearKey, toNonNegativeFinite(item.total, 0));
+      }
     }
   }
   const totalCells = [
@@ -362,9 +378,11 @@ export function buildHistoricalSeriesCsv(
       }
       const sum = safeRows.reduce((acc, r) => {
         const v = r && typeof r === 'object' ? r[yr] : null;
-        return acc + (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return acc;
+        const next = acc + v;
+        return Number.isFinite(next) ? next : acc;
       }, 0);
-      return escapeCsvField(sum);
+      return escapeCsvField(sum === 0 ? 0 : sum);
     }),
   ];
   lines.push(totalCells.join(','));
@@ -749,7 +767,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       .then(json => {
         if (!controller.signal.aborted && json && Array.isArray(json.corridors) && json.corridors.length > 0) {
           const items: CorridorShareItem[] = json.corridors
-            .filter((c: unknown): c is Record<string, any> => Boolean(c && typeof c === 'object'))
+            .filter((c: unknown): c is Record<string, any> => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
             .map((c: Record<string, any>, idx: number) => ({
               id: String(c.id || `corridor-${idx}`),
               name: String(c.name || 'Brussels Corridor'),
@@ -836,8 +854,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           const dStr = typeof rawDate === 'string' && rawDate.trim() ? rawDate.trim() : '';
           if (c > 0) {
             const nextSum = sum + c;
-            if (Number.isFinite(nextSum)) sum = nextSum;
-            days += 1;
+            if (Number.isFinite(nextSum)) {
+              sum = nextSum;
+              days += 1;
+            }
             if (c > bestCnt) {
               bestCnt = c;
               bestDate = dStr || bestDate;
@@ -876,12 +896,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       };
     }
     const localReport = computeCorridorIntelligence(liveStationMap);
-    const totalDay = localReport.corridors.reduce(
-      (sum, c) => sum + (c.totalDayCount > 0 ? c.totalDayCount : c.baselineDayCount),
-      0
-    );
+    const totalDay = localReport.corridors.reduce((sum, c) => {
+      const dayVal = toNonNegativeFinite(c.totalDayCount, 0);
+      const baseVal = toNonNegativeFinite(c.baselineDayCount, 0);
+      const effective = dayVal > 0 ? dayVal : baseVal;
+      const next = sum + effective;
+      return Number.isFinite(next) ? next : sum;
+    }, 0);
     const corridors = localReport.corridors.map((c) => {
-      const effectiveDay = c.totalDayCount > 0 ? c.totalDayCount : c.baselineDayCount;
+      const dayVal = toNonNegativeFinite(c.totalDayCount, 0);
+      const baseVal = toNonNegativeFinite(c.baselineDayCount, 0);
+      const effectiveDay = dayVal > 0 ? dayVal : baseVal;
       return {
         id: c.corridor,
         name: c.name,
@@ -1086,8 +1111,11 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   );
 
   const currentMonthIdxActive =
-    typeof aggStats.currentMonthIdx === 'number'
-      ? aggStats.currentMonthIdx
+    typeof aggStats.currentMonthIdx === 'number' &&
+    Number.isFinite(aggStats.currentMonthIdx) &&
+    aggStats.currentMonthIdx >= 0 &&
+    aggStats.currentMonthIdx <= 11
+      ? Math.trunc(aggStats.currentMonthIdx)
       : new Date().getUTCMonth();
 
   return (
@@ -2034,10 +2062,10 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   aria-valuemax={55}
                   aria-valuenow={simulatedTemp}
                   aria-valuetext={`${simulatedTemp > 0 ? '+' : ''}${simulatedTemp}°C, ${t('analyticsTempShift', { pct: tempImpact.pct })}`}
-                  onChange={(e) => setSimulatedTemp(Number(e.target.value))}
-                  onPointerUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
-                  onKeyUp={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
-                  onBlur={(e) => commitTempAnalytics(Number((e.target as HTMLInputElement).value))}
+                  onChange={(e) => setSimulatedTemp(toFiniteNumber(e.target.value, 21))}
+                  onPointerUp={(e) => commitTempAnalytics(toFiniteNumber((e.target as HTMLInputElement).value, 21))}
+                  onKeyUp={(e) => commitTempAnalytics(toFiniteNumber((e.target as HTMLInputElement).value, 21))}
+                  onBlur={(e) => commitTempAnalytics(toFiniteNumber((e.target as HTMLInputElement).value, 21))}
                   className="w-full h-6 py-2 bg-transparent cursor-pointer accent-emerald-600"
                 />
               </div>
