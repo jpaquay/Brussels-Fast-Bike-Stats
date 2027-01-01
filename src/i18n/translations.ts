@@ -1568,13 +1568,13 @@ export const TRANSLATIONS: Record<SupportedLang, Record<TranslationKey, string>>
   nl: NL_TRANSLATIONS,
 };
 
+const BCP47_LANG_RE = /^(en|fr|nl)(?:-[a-z0-9]{2,8})*$/;
+
 export function normalizeLang(input: unknown): SupportedLang {
   if (typeof input !== 'string') return DEFAULT_LANG;
   const lowered = input.trim().toLowerCase();
-  if (lowered === 'fr' || lowered.startsWith('fr-')) return 'fr';
-  if (lowered === 'nl' || lowered.startsWith('nl-')) return 'nl';
-  if (lowered === 'en' || lowered.startsWith('en-')) return 'en';
-  return DEFAULT_LANG;
+  const match = BCP47_LANG_RE.exec(lowered);
+  return match ? (match[1] as SupportedLang) : DEFAULT_LANG;
 }
 
 function hasOwn(obj: object, key: PropertyKey): boolean {
@@ -1694,9 +1694,9 @@ export function localizeMomentumForLang(lang: SupportedLang, status: SurgeStatus
 
 export function localizeGearTipForLang(lang: SupportedLang, tip: string): string {
   if (typeof tip !== 'string' || !tip) return '';
-  if (lang !== 'fr' && lang !== 'nl') return tip;
   const normalizedTip = tip.trim();
   if (!normalizedTip) return '';
+  if (lang !== 'fr' && lang !== 'nl') return tip;
 
   if (normalizedTip.startsWith('Pack a waterproof rain shell')) {
     return lang === 'fr'

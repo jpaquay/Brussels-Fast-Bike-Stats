@@ -35,10 +35,21 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
+const BIDI_OR_WS_CLASS = '\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\s';
+const ACCOUNTING_ZERO_RE = new RegExp(
+  `^([${BIDI_OR_WS_CLASS}]*)\\(([^()]*0[^()]*)\\)([${BIDI_OR_WS_CLASS}]*)$`,
+);
+
 function stripFormattedNegativeZero(formatted: string): string {
-  if (!/[-\u2212]/.test(formatted)) return formatted;
   if (!/\d/.test(formatted) || /[1-9]/.test(formatted)) return formatted;
-  return formatted.replace(/^([^\d]*)[-\u2212](?=[^\d]*0)/, '$1');
+  if (/[-\u2212]/.test(formatted)) {
+    return formatted.replace(/^([^\d]*)[-\u2212](?=[^\d]*0)/, '$1');
+  }
+  const accountingZero = ACCOUNTING_ZERO_RE.exec(formatted);
+  if (accountingZero) {
+    return `${accountingZero[1]}${accountingZero[2]}${accountingZero[3]}`;
+  }
+  return formatted;
 }
 
 function safeFormatNumber(
@@ -79,6 +90,8 @@ const I18nContext = createContext<I18nContextValue>({
   localizeMomentum: (status) => localizeMomentumForLang(DEFAULT_LANG, status),
 });
 
+const EXPLICIT_BCP47_LANG_RE = /^(en|fr|nl)(?:-[a-z0-9]{2,8})+$/;
+
 function parseExplicitLang(raw: string | null | undefined): SupportedLang | null {
   if (typeof raw !== 'string') return null;
   const lowered = raw.trim().toLowerCase();
@@ -86,10 +99,8 @@ function parseExplicitLang(raw: string | null | undefined): SupportedLang | null
   if (SUPPORTED_LANGS.includes(lowered as SupportedLang)) {
     return lowered as SupportedLang;
   }
-  if (lowered.startsWith('fr-') || lowered.startsWith('nl-') || lowered.startsWith('en-')) {
-    return normalizeLang(lowered);
-  }
-  return null;
+  const match = EXPLICIT_BCP47_LANG_RE.exec(lowered);
+  return match ? (match[1] as SupportedLang) : null;
 }
 
 function readUrlLang(): SupportedLang | null {
