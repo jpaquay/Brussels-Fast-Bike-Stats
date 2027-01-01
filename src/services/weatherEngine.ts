@@ -331,7 +331,7 @@ function toBrusselsHourKey(isoTime: string): string {
     const brussels = formatBrusselsIsoParts(parsed);
     if (brussels) return brussels.hourKey;
   }
-  return isoTime.slice(0, 13);
+  return isoTime.slice(0, 13).replace(" ", "T");
 }
 
 function extractHourLabel(isoTime: string): string {
@@ -340,7 +340,7 @@ function extractHourLabel(isoTime: string): string {
     const brussels = formatBrusselsIsoParts(parsed);
     if (brussels) return brussels.label;
   }
-  const match = /T(\d{2}:\d{2})/.exec(isoTime);
+  const match = /[T ](\d{2}:\d{2})/.exec(isoTime);
   return match ? match[1] : isoTime;
 }
 
@@ -355,7 +355,7 @@ function addHoursToIsoLabel(isoTime: string, hoursToAdd: number): { iso: string;
       }
     }
   }
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/.exec(isoTime);
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(isoTime);
   if (match) {
     const [, datePart, hhStr, mmStr] = match;
     const baseMs = Date.parse(`${datePart}T${hhStr}:${mmStr}:00Z`);
@@ -555,9 +555,26 @@ export function computeCyclistGearTips(
   const curWeatherCode = normalizeWeatherCode(safeCur.weatherCode, 0);
   const curIsDay = typeof safeCur.isDay === "boolean" ? safeCur.isDay : true;
 
-  const next6h = Array.isArray(hourly)
-    ? hourly.slice(0, 6).filter((h): h is HourlyForecastPoint => Boolean(h) && typeof h === "object")
-    : [];
+  const next6h: HourlyForecastPoint[] = [];
+  if (Array.isArray(hourly)) {
+    let limit = 0;
+    try {
+      limit = Math.min(6, hourly.length);
+    } catch {
+      limit = 0;
+    }
+    for (let i = 0; i < limit; i++) {
+      let item: unknown;
+      try {
+        item = hourly[i];
+      } catch {
+        continue;
+      }
+      if (item && typeof item === "object") {
+        next6h.push(item as HourlyForecastPoint);
+      }
+    }
+  }
   const maxNext6hPrecipProb = next6h.reduce(
     (max, h) =>
       Math.max(max, clamp(toFiniteNumber(safeGetProp(h, "precipitationProbability"), 0), 0, 100)),
@@ -987,9 +1004,25 @@ async function fetchAndCacheWeather(
       ? { redirect: "error", signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS) }
       : { redirect: "error" };
   const res = await fetchFn(OPEN_METEO_BRUSSELS_URL, init);
-  if (!res || !res.ok) {
+  let resOk = false;
+  try {
+    resOk = Boolean(res && res.ok);
+  } catch (err) {
     cancelResponseBodySafe(res);
-    throw new Error(`Open-Meteo HTTP ${res?.status ?? "unknown"}`);
+    throw err;
+  }
+  if (!resOk) {
+    cancelResponseBodySafe(res);
+    let statusText = "unknown";
+    try {
+      const status = res?.status;
+      if (status !== undefined && status !== null) {
+        statusText = String(status);
+      }
+    } catch {
+      // Ignore hostile status getter
+    }
+    throw new Error(`Open-Meteo HTTP ${statusText}`);
   }
   const raw = await res.json();
   let hasError = false;

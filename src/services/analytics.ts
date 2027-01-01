@@ -144,10 +144,11 @@ const ENCODED_EMAIL_PII_RE =
   /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
 const JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
 const TOKEN_PII_RE =
-  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35,}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|bearer(?:\s|\+)+[a-z0-9._~+/=-]{8,})(?=$|[^a-z0-9_-])/i;
+  /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35,}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|(?:bearer|basic)(?:\s|\+)+[a-z0-9._~+/=-]{8,})(?=$|[^a-z0-9_-])/i;
 const IPV4_PII_RE = /(?<![0-9])(?:\d{1,3}\.){3}\d{1,3}(?![0-9])/;
 const IPV6_PII_RE =
   /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
+const IPV6_LABEL_PREFIX_RE = /(?<=^|[^a-z0-9])[0-9a-f]*[g-z_.-][a-z0-9_.-]*:(?!\/)/gi;
 
 function hasOwnKey(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -165,6 +166,15 @@ function safeGetOwn(
   }
 }
 
+function matchesIpv6Pii(val: string): boolean {
+  if (IPV6_PII_RE.test(val)) return true;
+  if (val.includes(':')) {
+    const stripped = val.replace(IPV6_LABEL_PREFIX_RE, ' ');
+    if (stripped !== val && IPV6_PII_RE.test(stripped)) return true;
+  }
+  return false;
+}
+
 function matchesAnyPiiPattern(val: string): boolean {
   return (
     EMAIL_PII_RE.test(val) ||
@@ -172,7 +182,7 @@ function matchesAnyPiiPattern(val: string): boolean {
     JWT_PII_RE.test(val) ||
     TOKEN_PII_RE.test(val) ||
     IPV4_PII_RE.test(val) ||
-    IPV6_PII_RE.test(val)
+    matchesIpv6Pii(val)
   );
 }
 

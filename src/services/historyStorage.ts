@@ -103,8 +103,15 @@ export function pruneCacheDirIfNeeded(
       protectedFiles && typeof protectedFiles.has === 'function'
         ? protectedFiles
         : PROTECTED_CACHE_FILES;
+    const isProtectedFile = (name: string): boolean => {
+      try {
+        return Boolean(protectedSet.has(name));
+      } catch {
+        return PROTECTED_CACHE_FILES.has(name);
+      }
+    };
     const entries = rawNames
-      .filter((name) => name.endsWith('.json') && !protectedSet.has(name))
+      .filter((name) => name.endsWith('.json') && !isProtectedFile(name))
       .map((name) => {
         const fullPath = path.join(dirPath, name);
         try {
@@ -1077,7 +1084,14 @@ export async function getAggregatedStats(
 
   if (cachedAggregatedStats && cachedAggregatedStats.schemaVersion === 'v2-verified-2026') {
     const ageMs = now - lastAggregatedAt;
-    const stale = ageMs < -AGGREGATED_CLOCK_SKEW_TOLERANCE_MS || ageMs > AGGREGATED_TTL_MS;
+    const nowUtc = new Date(now);
+    const periodRolledOver =
+      cachedAggregatedStats.currentYear !== nowUtc.getUTCFullYear() ||
+      cachedAggregatedStats.currentMonthIdx !== nowUtc.getUTCMonth();
+    const stale =
+      periodRolledOver ||
+      ageMs < -AGGREGATED_CLOCK_SKEW_TOLERANCE_MS ||
+      ageMs > AGGREGATED_TTL_MS;
     if (stale && !isRevalidating) {
       revalidateAggregatedStats(liveDataMap, generation).catch(console.error);
     }
@@ -1209,14 +1223,20 @@ export async function runFullBackfill(counters: string[]) {
     console.warn('Historical backfill already in progress; skipping duplicate invocation.');
     return;
   }
-  const uniqueValidCounters = Array.from(
-    new Set(
-      counters.filter(
-        (counterId): counterId is string =>
-          typeof counterId === 'string' && VALID_COUNTERS.has(counterId)
-      )
-    )
-  );
+  const validCountersSet = new Set<string>();
+  let counterCount = 0;
+  try {
+    counterCount = counters.length;
+  } catch {
+    return;
+  }
+  for (let i = 0; i < counterCount; i++) {
+    const entry = safeReadOwn(counters as unknown as Record<string, unknown>, String(i));
+    if (entry.ok && typeof entry.value === 'string' && VALID_COUNTERS.has(entry.value)) {
+      validCountersSet.add(entry.value);
+    }
+  }
+  const uniqueValidCounters = Array.from(validCountersSet);
   if (uniqueValidCounters.length === 0) return;
   backfillInProgress = true;
   console.log(`Starting background historical backfill for ${uniqueValidCounters.length} counters (2018-2026)...`);
