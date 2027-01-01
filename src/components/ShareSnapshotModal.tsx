@@ -107,10 +107,21 @@ export function getSafeShareUrl(rawHref?: string): string {
       : typeof window !== 'undefined' && typeof window.location?.href === 'string'
         ? window.location.href
         : fallback;
+  const trimmed = candidate.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) {
+    return fallback;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return fallback;
+  }
   try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return candidate;
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password
+    ) {
+      return trimmed;
     }
   } catch {
     // Fall back to canonical URL

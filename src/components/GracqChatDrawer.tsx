@@ -58,13 +58,14 @@ export function isSafeMarkdownHref(href?: string): boolean {
   if (typeof href !== 'string') return false;
   const trimmed = href.trim();
   if (CONTROL_CHAR_RE.test(trimmed)) return false;
-  if (!/^(https?:|mailto:)/i.test(trimmed)) return false;
+  if (!/^(https?:\/\/|mailto:)/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'mailto:') {
       return parsed.pathname.trim().length > 0;
     }
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return !parsed.username && !parsed.password;
   } catch {
     return false;
   }
@@ -260,7 +261,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
       const prefersReducedMotion =
         typeof window !== 'undefined' &&
         typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
       chatEndRef.current?.scrollIntoView?.({
         behavior: prefersReducedMotion ? 'auto' : 'smooth',
       });

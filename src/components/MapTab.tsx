@@ -330,7 +330,7 @@ function computeMonthlyComparison(station: StationMetadata, primaryMonth: string
 }
 
 const SAFE_CSS_COLOR_RE =
-  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\(\s*[\d.\s%,/+-]+\)|[a-z]{3,20})$/i;
+  /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?)\(\s*[\d.\s%,/+-]+\)|[a-z]{3,20})$/i;
 
 export function toSafeMarkerColor(raw: unknown, fallback = '#10b981'): string {
   if (typeof raw !== 'string') return fallback;
@@ -342,6 +342,16 @@ export function isSafePhotoUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return false;
+  if (/^\/(?![\/\\])/.test(trimmed)) {
+    if (trimmed.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(trimmed)) return false;
+  } else if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return false;
+    } catch {
+      return false;
+    }
+  }
   return /^(\/(?![\/\\])|https?:\/\/)/i.test(trimmed);
 }
 
@@ -725,7 +735,17 @@ export function MapTab({
     currentIdx: number,
     onSelect: (id: T) => void
   ) => {
-    if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (
+      e.nativeEvent?.isComposing ||
+      e.nativeEvent?.keyCode === 229 ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+    ) {
+      return;
+    }
     let nextIdx = -1;
     if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % items.length;
     else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + items.length) % items.length;
