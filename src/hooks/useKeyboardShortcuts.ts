@@ -42,6 +42,7 @@ export interface KeyboardEventLike {
   shiftKey?: boolean;
   target?: EventTarget | null;
   composedPath?: () => EventTarget[];
+  getModifierState?: (keyArg: string) => boolean;
 }
 
 interface ElementLike {
@@ -91,9 +92,9 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
       } catch {
         // Ignore selector errors in synthetic DOM mocks
       }
-      return false;
     }
-    // Walk up parentElement for non-Element nodes (e.g. Text nodes without closest())
+    // Continue walking parentElement for non-Element nodes and case/whitespace-padded
+    // contenteditable or role attributes that CSS attribute selectors may miss.
     current = el.parentElement;
   }
 
@@ -114,6 +115,13 @@ export function shouldIgnoreShortcutEvent(
   if (event.isComposing || event.keyCode === 229) return true;
   if (event.repeat) return true;
   if (event.ctrlKey || event.metaKey || event.altKey) return true;
+  if (typeof event.getModifierState === 'function') {
+    try {
+      if (event.getModifierState('AltGraph')) return true;
+    } catch {
+      // Ignore getModifierState errors in synthetic DOM mocks
+    }
+  }
   if (!options?.allowShift && event.shiftKey) return true;
 
   if (typeof event.composedPath === 'function') {
@@ -171,19 +179,25 @@ export function useAppKeyboardShortcuts({
   onActionRef.current = onAction;
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined') return;
+    if (!enabled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (getActiveFocusTrapDepth() > 0) return;
       const action = resolveAppShortcut(event);
       if (!action) return;
-      event.preventDefault();
+      if (typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
       onActionRef.current(action, event);
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', handleKeyDown);
+      }
     };
   }, [enabled]);
 }
