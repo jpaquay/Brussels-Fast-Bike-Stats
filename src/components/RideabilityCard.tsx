@@ -70,11 +70,14 @@ export function computeSparklineMetrics(
   );
   const maxGusts = normalizeZero(points.reduce((m, p) => Math.max(m, p.windGusts), 0));
   const scaleMaxGusts = Math.max(40, maxGusts);
+  const plotH = Math.max(0, safeH - 8);
+  const padY = Math.min(4, (safeH - plotH) / 2);
 
   const windLinePoints = points
     .map((pt, idx) => {
       const x = points.length > 1 ? (idx / (points.length - 1)) * safeW : safeW / 2;
-      const y = safeH - (Math.min(scaleMaxGusts, pt.windGusts) / scaleMaxGusts) * (safeH - 8) - 4;
+      const rawY = safeH - (Math.min(scaleMaxGusts, pt.windGusts) / scaleMaxGusts) * plotH - padY;
+      const y = Math.min(safeH, Math.max(0, rawY));
       return `${normalizeZero(x).toFixed(1)},${normalizeZero(y).toFixed(1)}`;
     })
     .join(' ');
@@ -304,6 +307,7 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
         .filter((tip): tip is string => typeof tip === 'string' && tip.trim().length > 0)
         .slice(0, 3)
         .map((tip) => localizeGearTip(tip))
+        .filter((tip): tip is string => typeof tip === 'string' && tip.trim().length > 0)
     : [];
 
   return (
