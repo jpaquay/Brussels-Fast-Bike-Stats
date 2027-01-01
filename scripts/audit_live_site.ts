@@ -154,7 +154,7 @@ export function isCacheControlSane(
     return { ok: true, reason: "absent (browser default revalidation)" };
   }
   const normalized = cacheControl.trim();
-  if (/\bimmutable\b/i.test(normalized)) {
+  if (/(?:^|[,;\s])immutable(?:$|[,;\s=])/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
   }
   const directives = [
@@ -249,7 +249,7 @@ async function safeGet(
   url: string,
   timeoutMs: number,
   fetchImpl: typeof fetch
-): Promise<{ response?: Response; error?: string }> {
+): Promise<{ response?: Response; deadlineMs?: number; error?: string }> {
   let currentUrl = url;
   const deadline = Date.now() + timeoutMs;
 
@@ -277,7 +277,7 @@ async function safeGet(
           cancelBodyQuietly(response);
           return { error: check.error };
         }
-        return { response };
+        return { response, deadlineMs: deadline };
       }
       if (REDIRECT_STATUS_CODES.has(response.status)) {
         const location = response.headers.get("location");
@@ -295,7 +295,7 @@ async function safeGet(
         currentUrl = check.url;
         continue;
       }
-      return { response };
+      return { response, deadlineMs: deadline };
     } catch (err: unknown) {
       const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
       return { error: message };
@@ -304,12 +304,42 @@ async function safeGet(
   return { error: `Exceeded maximum redirect depth (${MAX_REDIRECTS})` };
 }
 
-async function safeReadText(response: Response): Promise<{ text?: string; error?: string }> {
+async function safeReadText(
+  response: Response,
+  deadlineMs?: number
+): Promise<{ text?: string; error?: string }> {
+  if (deadlineMs === undefined) {
+    try {
+      return { text: await response.text() };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      return { error: message };
+    }
+  }
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    cancelBodyQuietly(response);
+    return { error: "TimeoutError: Request exceeded timeout while reading body" };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return { text: await response.text() };
+    const readPromise = response.text();
+    // Prevent unhandled rejection if timeout wins the race before readPromise settles
+    readPromise.catch(() => {});
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        cancelBodyQuietly(response);
+        const timeoutErr = new Error("Request exceeded timeout while reading body");
+        timeoutErr.name = "TimeoutError";
+        reject(timeoutErr);
+      }, remainingMs);
+    });
+    return { text: await Promise.race([readPromise, timeoutPromise]) };
   } catch (err: unknown) {
     const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     return { error: message };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -326,7 +356,7 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
-  const allDirectives = [...hsts.matchAll(/(?:^|[;\s])max-age\s*=\s*(?:"([^"]*)"|([^;\s]*))/gi)];
+  const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi)];
   if (allDirectives.length !== 1) return false;
   const rawVal = allDirectives[0][1] ?? allDirectives[0][2] ?? "";
   if (!/^\d+$/.test(rawVal)) return false;
@@ -441,7 +471,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
   // 2. GET /api/healthz — JSON health payload (must NOT be SPA HTML fallback)
   {
     const endpoint = "/api/healthz";
-    const { response, error } = await safeGet(`${baseUrl}${endpoint}`, timeoutMs, fetchImpl);
+    const { response, deadlineMs, error } = await safeGet(`${baseUrl}${endpoint}`, timeoutMs, fetchImpl);
     if (error || !response) {
       checks.push({
         id: "healthz-fetch",
@@ -462,8 +492,8 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
 
       const contentType = response.headers.get("content-type") ?? "";
-      const isJsonContentType = /application\/json/i.test(contentType);
-      const isHtmlFallback = /text\/html/i.test(contentType);
+      const isJsonContentType = /^\s*application\/(?:[a-z0-9.+-]+\+)?json\s*(?:;|$)/i.test(contentType);
+      const isHtmlFallback = /^\s*text\/html\b/i.test(contentType);
       checks.push({
         id: "healthz-content-type-json",
         endpoint,
@@ -475,7 +505,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
           : contentType || "missing",
       });
 
-      const { text: bodyText, error: bodyError } = await safeReadText(response);
+      const { text: bodyText, error: bodyError } = await safeReadText(response, deadlineMs);
       let jsonPassed = false;
       let jsonActual = "";
       if (bodyError !== undefined || bodyText === undefined) {
@@ -598,7 +628,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
     ["server-cjs", "/server.cjs"],
     ["server-cjs-map", "/server.cjs.map"],
   ] as const) {
-    const { response, error } = await safeGet(`${baseUrl}${endpoint}`, timeoutMs, fetchImpl);
+    const { response, deadlineMs, error } = await safeGet(`${baseUrl}${endpoint}`, timeoutMs, fetchImpl);
     if (error || !response) {
       checks.push({
         id: `${idPrefix}-not-exposed`,
@@ -610,7 +640,7 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
       });
     } else {
       const ct = (response.headers.get("content-type") ?? "").toLowerCase();
-      const { text: bodyText, error: bodyError } = await safeReadText(response);
+      const { text: bodyText, error: bodyError } = await safeReadText(response, deadlineMs);
       if (bodyError !== undefined || bodyText === undefined) {
         checks.push({
           id: `${idPrefix}-not-exposed`,
@@ -661,7 +691,8 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
 }
 
 function escapeMarkdownCell(value: string): string {
-  return value
+  return String(value ?? "")
+    .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
     .replace(/[\x00-\x1f\x7f]+/g, " ");
@@ -670,9 +701,9 @@ function escapeMarkdownCell(value: string): string {
 export function formatMarkdownReport(report: AuditReport): string {
   const statusBadge = report.passed ? "PASS" : "FAIL";
   const lines: string[] = [
-    `## Live Site Audit — ${report.baseUrl} (${statusBadge})`,
+    `## Live Site Audit — ${escapeMarkdownCell(report.baseUrl)} (${statusBadge})`,
     "",
-    `- **Audited At (UTC):** \`${report.auditedAt}\``,
+    `- **Audited At (UTC):** \`${escapeMarkdownCell(report.auditedAt)}\``,
     `- **Timeout:** \`${report.timeoutMs}ms\``,
     `- **Summary:** ${report.summary.passed}/${report.summary.total} passed, ${report.summary.failed} failed`,
     "",

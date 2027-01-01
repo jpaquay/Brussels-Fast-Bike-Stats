@@ -898,6 +898,15 @@ function cancelResponseBodySafe(res: unknown): void {
   }
 }
 
+function safeReadNow(nowFn: () => number): number {
+  try {
+    const rawNow = nowFn();
+    return isValidDateMs(rawNow) ? rawNow : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
 async function fetchAndCacheWeather(
   fetchFn: typeof fetch,
   nowFn: () => number,
@@ -936,9 +945,8 @@ async function fetchAndCacheWeather(
   }
   const report = parseOpenMeteoResponse(raw, "live", false);
   if (generation === cacheGeneration && fetchSeq > latestCommittedFetchSeq) {
-    const rawCachedAt = nowFn();
     cachedReport = report;
-    cachedAt = isValidDateMs(rawCachedAt) ? rawCachedAt : Date.now();
+    cachedAt = safeReadNow(nowFn);
     latestCommittedFetchSeq = fetchSeq;
     if (clearInFlightOnCommit) {
       inFlightRevalidation = null;
@@ -954,10 +962,9 @@ export async function getBrusselsWeather(
   options: WeatherEngineOptions = {}
 ): Promise<BrusselsWeatherReport> {
   const safeOptions = options && typeof options === "object" ? options : {};
-  const fetchFn = safeOptions.fetchFn ?? fetch;
-  const nowFn = safeOptions.nowFn ?? Date.now;
-  const rawNow = nowFn();
-  const now = isValidDateMs(rawNow) ? rawNow : Date.now();
+  const fetchFn = typeof safeOptions.fetchFn === "function" ? safeOptions.fetchFn : fetch;
+  const nowFn = typeof safeOptions.nowFn === "function" ? safeOptions.nowFn : Date.now;
+  const now = safeReadNow(nowFn);
   const generation = cacheGeneration;
 
   if (cachedReport && !safeOptions.forceRefresh) {

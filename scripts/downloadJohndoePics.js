@@ -17,6 +17,7 @@ export const COUNTERS = [
 
 const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const VALID_COUNTER_ID_SET = new Set(COUNTERS);
 
@@ -60,6 +61,7 @@ function isDisallowedHost(hostname) {
       host.startsWith('2001:20:') ||
       /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       /^fe[89ab][0-9a-f]:/.test(host) ||
+      /^fe[c-f][0-9a-f]:/.test(host) ||
       /^f[cd][0-9a-f]{2}:/.test(host) ||
       /^ff[0-9a-f]{2}:/.test(host)
     ) {
@@ -91,9 +93,13 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
   return parsed.toString();
 }
 
-function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirectCount = 0) {
-  if (redirectCount > MAX_REDIRECTS) {
+function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirectCount = 0, deadlineMs = Date.now() + REQUEST_TIMEOUT_MS) {
+  if (!Number.isInteger(redirectCount) || redirectCount < 0 || redirectCount > MAX_REDIRECTS) {
     return Promise.reject(new Error(`Exceeded maximum redirect depth (${MAX_REDIRECTS}) for ${counterId}`));
+  }
+  const remainingMs = deadlineMs - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+    return Promise.reject(new Error(`Download request timed out for ${counterId}`));
   }
   let safeUrl;
   try {
@@ -104,6 +110,7 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let receivedBytes = 0;
     let req = null;
     let pendingDestroy = false;
     const destroyReq = () => {
@@ -143,7 +150,7 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
           destroyReq();
           file.close();
           fsImpl.unlink(destPath, () => {
-            downloadUrlToFile(nextUrl, destPath, counterId, httpsImpl, fsImpl, redirectCount + 1).then(resolve).catch(reject);
+            downloadUrlToFile(nextUrl, destPath, counterId, httpsImpl, fsImpl, redirectCount + 1, deadlineMs).then(resolve).catch(reject);
           });
           return;
         }
@@ -151,8 +158,19 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
           response.resume?.();
           return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode} for ${counterId}`));
         }
+        response.on('data', (chunk) => {
+          receivedBytes += typeof chunk?.length === 'number' ? chunk.length : Buffer.byteLength(String(chunk ?? ''));
+          if (receivedBytes > MAX_RESPONSE_BYTES) {
+            cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes) for ${counterId}`));
+          }
+        });
         response.on('error', cleanupAndReject);
         response.on('aborted', () => cleanupAndReject(new Error(`Response aborted before completion for ${counterId}`)));
+        response.on('close', () => {
+          if (!settled && response.complete === false) {
+            cleanupAndReject(new Error(`Response closed before completion for ${counterId}`));
+          }
+        });
         response.pipe(file);
         file.on('finish', () => {
           if (settled) return;
@@ -173,7 +191,7 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
     if (pendingDestroy) {
       req?.destroy?.();
     }
-    req?.setTimeout?.(REQUEST_TIMEOUT_MS, () => {
+    req?.setTimeout?.(Math.max(1, Math.min(REQUEST_TIMEOUT_MS, Math.ceil(remainingMs))), () => {
       cleanupAndReject(new Error(`Download request timed out for ${counterId}`));
     });
     req?.on?.('error', cleanupAndReject);
@@ -183,6 +201,9 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
 export async function downloadWebp(counterId, httpsImpl = https, fsImpl = fs, destDir = DEST_DIR) {
   if (typeof counterId !== 'string' || !VALID_COUNTER_ID_SET.has(counterId)) {
     throw new Error(`Invalid counterId: ${String(counterId)}`);
+  }
+  if (typeof destDir !== 'string' || !destDir.trim() || destDir.includes('\0')) {
+    throw new Error('Invalid destination directory');
   }
   const resolvedDestDir = path.resolve(destDir);
   const destPath = path.resolve(resolvedDestDir, `${counterId}.webp`);

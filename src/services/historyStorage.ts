@@ -23,6 +23,9 @@ function resolveWritableDir(preferredDir: string, fallbackSubdir: string): strin
       if (!fs.existsSync(candidate)) {
         fs.mkdirSync(candidate, { recursive: true });
       }
+      if (!fs.statSync(candidate).isDirectory()) {
+        continue;
+      }
       fs.accessSync(candidate, fs.constants.W_OK);
       return candidate;
     } catch {
@@ -457,10 +460,25 @@ export function sanitizeHistoryRecords(
     const entry = entryRes.value;
     if (Array.isArray(entry)) {
       // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
-      const cleanSeries = entry
-        .slice(0, MAX_HISTORY_RECORDS)
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_SNAPSHOT_DAY_COUNT)
-        .map((v) => normalizeRoundedCount(v));
+      const cleanSeries: number[] = [];
+      let limit = 0;
+      try {
+        limit = Math.min(entry.length, MAX_HISTORY_RECORDS);
+      } catch {
+        limit = 0;
+      }
+      for (let i = 0; i < limit; i++) {
+        let v: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(entry, i)) continue;
+          v = entry[i];
+        } catch {
+          continue;
+        }
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_SNAPSHOT_DAY_COUNT) {
+          cleanSeries.push(normalizeRoundedCount(v));
+        }
+      }
       if (cleanSeries.length > 0) {
         clean[key] = cleanSeries;
         kept++;

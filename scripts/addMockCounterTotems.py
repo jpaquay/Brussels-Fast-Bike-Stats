@@ -8,9 +8,11 @@ DEST_DIR = os.path.abspath(os.path.join(os.getcwd(), "public", "images", "counte
 SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 
 def draw_totem(img_path, counter_id, total_count, out_name):
-  if not SAFE_OUTPUT_NAME_RE.match(str(out_name)):
+  if not isinstance(out_name, str) or not SAFE_OUTPUT_NAME_RE.match(out_name):
     raise ValueError(f"Invalid output name: {out_name!r}")
-  if not os.path.isfile(img_path):
+  if not isinstance(counter_id, str):
+    raise ValueError(f"Invalid counter_id: {counter_id!r}")
+  if not isinstance(img_path, (str, os.PathLike)) or not os.path.isfile(img_path):
     raise FileNotFoundError(f"Source image not found: {img_path!r}")
   os.makedirs(DEST_DIR, exist_ok=True)
   with Image.open(img_path) as raw_im:
@@ -39,16 +41,19 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   sx2, sy2 = tx2 - screen_margin, ty1 + int((ty2 - ty1) * 0.38)
   draw.rectangle([sx1, sy1, sx2, sy2], fill=(0, 0, 0, 255), outline=(16, 185, 129, 200), width=2)
   
-  # Draw Bike Icon Circle & Text
+  # Draw Bike Icon Circle & Text (guarded for tiny source images)
   cy = sy1 + int((sy2 - sy1) * 0.3)
-  draw.ellipse([sx1 + 4, sy1 + 4, sx2 - 4, cy], fill=(16, 185, 129, 220))
+  if sx2 - 4 >= sx1 + 4 and cy >= sy1 + 4:
+    draw.ellipse([sx1 + 4, sy1 + 4, sx2 - 4, cy], fill=(16, 185, 129, 220))
   
   # Digital Counter Text Box
-  draw.rectangle([sx1 + 4, cy + 4, sx2 - 4, sy2 - 4], fill=(5, 5, 5, 255))
+  if sx2 - 4 >= sx1 + 4 and sy2 - 4 >= cy + 4:
+    draw.rectangle([sx1 + 4, cy + 4, sx2 - 4, sy2 - 4], fill=(5, 5, 5, 255))
   
   # Draw "BRUSSELS BIKE COUNTER" text label below screen
   label_y = sy2 + 8
-  draw.rectangle([sx1, label_y, sx2, label_y + 16], fill=(16, 185, 129, 255))
+  if sx2 >= sx1 and label_y + 16 <= h:
+    draw.rectangle([sx1, label_y, sx2, label_y + 16], fill=(16, 185, 129, 255))
 
   # Composite overlay
   out = Image.alpha_composite(im, overlay).convert("RGB")
@@ -56,14 +61,25 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   dest_dir_real = os.path.realpath(DEST_DIR)
   dest_jpg = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.jpg"))
   dest_webp = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.webp"))
-  if os.path.commonpath([dest_dir_real, dest_jpg]) != dest_dir_real or os.path.commonpath([dest_dir_real, dest_webp]) != dest_dir_real:
+  try:
+    jpg_common = os.path.commonpath([dest_dir_real, dest_jpg])
+    webp_common = os.path.commonpath([dest_dir_real, dest_webp])
+  except ValueError as exc:
+    raise ValueError(f"Output path escapes destination directory: {out_name!r}") from exc
+  if jpg_common != dest_dir_real or webp_common != dest_dir_real:
     raise ValueError(f"Output path escapes destination directory: {out_name!r}")
   
   out.save(dest_jpg, "JPEG", quality=92)
   print(f"Saved {dest_jpg}")
   
-  # Convert to WebP using ffmpeg
-  subprocess.run(["ffmpeg", "-y", "-i", dest_jpg, dest_webp], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+  # Convert to WebP using ffmpeg with a bounded timeout
+  subprocess.run(
+      ["ffmpeg", "-y", "-i", dest_jpg, dest_webp],
+      stdout=subprocess.DEVNULL,
+      stderr=subprocess.DEVNULL,
+      check=True,
+      timeout=60,
+  )
   print(f"Saved {dest_webp}")
 
 def main():

@@ -221,6 +221,7 @@ export async function fetchWithRetry(
 
     const requestInit: RequestInit = { ...safeInit };
     let retryAfterMs: number | null = null;
+    let nonRetryableError = false;
 
     try {
       if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
@@ -235,7 +236,16 @@ export async function fetchWithRetry(
             }
             attemptController?.abort(reason);
           };
-          callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
+          try {
+            callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
+          } catch (listenerErr) {
+            cleanupAttempt();
+            if (safeIsAborted(callerSignal)) {
+              throw createAbortError(callerSignal);
+            }
+            nonRetryableError = true;
+            throw listenerErr;
+          }
           if (safeIsAborted(callerSignal)) {
             cleanupAttempt();
             throw createAbortError(callerSignal);
@@ -285,7 +295,10 @@ export async function fetchWithRetry(
     } catch (err) {
       cleanupAttempt();
 
-      // Caller cancellation always wins — never retry.
+      // Caller cancellation or non-retryable listener failure always wins — never retry.
+      if (nonRetryableError) {
+        throw err instanceof Error ? err : new Error(safeErrorMessage(err));
+      }
       if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
       }

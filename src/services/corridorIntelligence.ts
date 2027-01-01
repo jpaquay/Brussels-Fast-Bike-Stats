@@ -161,6 +161,17 @@ function resolveSeasonalFactor(options?: MomentumOptions): number {
   return 1;
 }
 
+function safeGetOwn(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 1. Commute Momentum & Surge Anomaly Detector
  * Compares live `day_cnt` and `hour_cnt` against the station's seasonal baseline
@@ -176,11 +187,14 @@ export function computeStationMomentum(
   const baselineHourCount = sanitizeBaseline(station.peakHourBikes, seasonalFactor);
 
   const safeReading = reading && typeof reading === 'object' ? reading : null;
-  const hasDay = typeof safeReading?.day_cnt === 'number' && Number.isFinite(safeReading.day_cnt) && safeReading.day_cnt >= 0;
-  const hasHour = typeof safeReading?.hour_cnt === 'number' && Number.isFinite(safeReading.hour_cnt) && safeReading.hour_cnt >= 0;
+  const rawDay = safeGetOwn(safeReading, 'day_cnt');
+  const rawHour = safeGetOwn(safeReading, 'hour_cnt');
+  const rawCntTime = safeGetOwn(safeReading, 'cnt_time');
+  const hasDay = typeof rawDay === 'number' && Number.isFinite(rawDay) && rawDay >= 0;
+  const hasHour = typeof rawHour === 'number' && Number.isFinite(rawHour) && rawHour >= 0;
 
-  const liveDayCount = hasDay ? sanitizeCount(safeReading?.day_cnt) : 0;
-  const liveHourCount = hasHour ? sanitizeCount(safeReading?.hour_cnt) : 0;
+  const liveDayCount = hasDay ? sanitizeCount(rawDay) : 0;
+  const liveHourCount = hasHour ? sanitizeCount(rawHour) : 0;
 
   const dayDeltaPct = computeDeltaPct(liveDayCount, baselineDayCount);
   const hourDeltaPct = computeDeltaPct(liveHourCount, baselineHourCount);
@@ -207,7 +221,7 @@ export function computeStationMomentum(
     hourDeltaPct,
     compositeDeltaPct,
     status: classifySurgeStatus(compositeDeltaPct),
-    observedAt: typeof safeReading?.cnt_time === 'string' && safeReading.cnt_time.trim().length > 0 ? safeReading.cnt_time : null
+    observedAt: typeof rawCntTime === 'string' && rawCntTime.trim().length > 0 ? rawCntTime.trim() : null
   };
 }
 
