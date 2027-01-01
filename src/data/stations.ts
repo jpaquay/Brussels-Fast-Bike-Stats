@@ -8,66 +8,68 @@ export interface GeoBounds {
 }
 
 /** Geographic bounding box covering the Brussels-Capital Region. */
-export const BRUSSELS_BOUNDS: Readonly<GeoBounds> = {
+export const BRUSSELS_BOUNDS: Readonly<GeoBounds> = Object.freeze({
   minLat: 50.75,
   maxLat: 50.95,
   minLng: 4.25,
   maxLng: 4.5
-} as const;
+});
 
 /** Default central Brussels fallback coordinate (Grand-Place / Inner Ring). */
-export const BRUSSELS_CENTER: Readonly<StationCoordinates> = {
+export const BRUSSELS_CENTER: Readonly<StationCoordinates> = Object.freeze({
   lat: 50.8467,
   lng: 4.3525
-} as const;
+});
 
 const EARTH_RADIUS_KM = 6371;
 
-export const CORRIDORS: readonly CorridorMeta[] = [
-  {
-    id: 'eu-quarter',
+export const CORRIDORS: readonly CorridorMeta[] = Object.freeze([
+  Object.freeze({
+    id: 'eu-quarter' as const,
     name: 'European Quarter',
     description: 'Rue de la Loi, Schuman, and Jourdan commuter spine',
     color: '#2563eb'
-  },
-  {
-    id: 'canal-axis',
+  }),
+  Object.freeze({
+    id: 'canal-axis' as const,
     name: 'Canal Axis',
     description: 'North-south expressway along the Brussels-Charleroi Canal',
     color: '#0891b2'
-  },
-  {
-    id: 'pentagon',
+  }),
+  Object.freeze({
+    id: 'pentagon' as const,
     name: 'Pentagon & Inner Ring',
     description: 'Small Ring cycle highway, Gare du Midi, and north-west inner connectors',
     color: '#7c3aed'
-  },
-  {
-    id: 'sonian-forest',
+  }),
+  Object.freeze({
+    id: 'sonian-forest' as const,
     name: 'Sonian Forest & South Greenbelt',
     description: 'Bois de la Cambre, Auderghem, and Forest southern green corridors',
     color: '#059669'
-  },
-  {
-    id: 'ixelles-ulb',
+  }),
+  Object.freeze({
+    id: 'ixelles-ulb' as const,
     name: 'Ixelles & ULB / VUB',
     description: 'University campus axis and Boulevard Général Jacques ring',
     color: '#d97706'
-  },
-  {
-    id: 'woluwe-east',
+  }),
+  Object.freeze({
+    id: 'woluwe-east' as const,
     name: 'Woluwe & East',
     description: 'Tervueren, Woluwe-Saint-Lambert, and Evere / NATO eastern arterials',
     color: '#dc2626'
-  }
-] as const;
+  })
+]);
 
-export const CORRIDOR_MAP: Record<CorridorId, CorridorMeta> = CORRIDORS.reduce(
-  (acc, corridor) => {
-    acc[corridor.id] = corridor;
-    return acc;
-  },
-  {} as Record<CorridorId, CorridorMeta>
+export const CORRIDOR_MAP: Record<CorridorId, CorridorMeta> = Object.freeze(
+  CORRIDORS.reduce(
+    (acc, corridor) => {
+      acc[corridor.id] = corridor;
+      return acc;
+    },
+    Object.create(null) as Record<CorridorId, CorridorMeta>
+  )
 );
 
 /**
@@ -419,30 +421,42 @@ export const STATIONS: readonly StationMetadata[] = [
   }
 ] as const;
 
-export const STATION_MAP: Record<string, StationMetadata> = STATIONS.reduce(
-  (acc, station) => {
-    acc[station.id] = station;
-    return acc;
-  },
-  {} as Record<string, StationMetadata>
+for (const station of STATIONS) {
+  Object.freeze(station.coordinates);
+  Object.freeze(station);
+}
+Object.freeze(STATIONS);
+
+export const STATION_MAP: Record<string, StationMetadata> = Object.freeze(
+  STATIONS.reduce(
+    (acc, station) => {
+      acc[station.id] = station;
+      return acc;
+    },
+    Object.create(null) as Record<string, StationMetadata>
+  )
 );
 
 export const VALID_COUNTERS: Set<string> = new Set(STATIONS.map((s) => s.id));
 
-export const SHORT_STATION_LABELS: Record<string, string> = STATIONS.reduce(
-  (acc, station) => {
-    acc[station.id] = station.shortLabel;
-    return acc;
-  },
-  {} as Record<string, string>
+export const SHORT_STATION_LABELS: Record<string, string> = Object.freeze(
+  STATIONS.reduce(
+    (acc, station) => {
+      acc[station.id] = station.shortLabel;
+      return acc;
+    },
+    Object.create(null) as Record<string, string>
+  )
 );
 
-export const STATION_DAILY_BASELINES: Record<string, number> = STATIONS.reduce(
-  (acc, station) => {
-    acc[station.id] = station.peakDayBikes;
-    return acc;
-  },
-  {} as Record<string, number>
+export const STATION_DAILY_BASELINES: Record<string, number> = Object.freeze(
+  STATIONS.reduce(
+    (acc, station) => {
+      acc[station.id] = station.peakDayBikes;
+      return acc;
+    },
+    Object.create(null) as Record<string, number>
+  )
 );
 
 export function getStationById(id: string): StationMetadata | undefined {
@@ -544,7 +558,12 @@ export function findNearestStations(
   const safeLimit = Math.floor(limit);
   if (safeLimit <= 0) return [];
 
-  const results: Array<{ id: string; station: StationMetadata; distanceKm: number }> = [];
+  const results: Array<{
+    id: string;
+    station: StationMetadata;
+    rawDistanceKm: number;
+    distanceKm: number;
+  }> = [];
   for (const station of stations) {
     if (!station || typeof station !== 'object') continue;
     let stationId: unknown;
@@ -564,13 +583,16 @@ export function findNearestStations(
     results.push({
       id: stationId,
       station,
+      rawDistanceKm: dist,
       distanceKm: rounded === 0 ? 0 : rounded
     });
   }
 
   results.sort((a, b) => {
-    if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
-    return a.id.localeCompare(b.id);
+    if (a.rawDistanceKm !== b.rawDistanceKm) return a.rawDistanceKm - b.rawDistanceKm;
+    if (a.id < b.id) return -1;
+    if (a.id > b.id) return 1;
+    return 0;
   });
 
   return results.slice(0, safeLimit).map(({ station, distanceKm }) => ({ station, distanceKm }));

@@ -701,6 +701,18 @@ export function renderSwaggerHtml(): string {
 
 export function renderSwaggerInitJs(): string {
   return `window.addEventListener("load", function () {
+  if (
+    typeof SwaggerUIBundle !== "function" ||
+    typeof SwaggerUIStandalonePreset === "undefined" ||
+    !SwaggerUIBundle.presets ||
+    !SwaggerUIBundle.presets.apis
+  ) {
+    return;
+  }
+  var plugins = [];
+  if (SwaggerUIBundle.plugins && SwaggerUIBundle.plugins.DownloadUrl) {
+    plugins.push(SwaggerUIBundle.plugins.DownloadUrl);
+  }
   SwaggerUIBundle({
     url: "/api-docs/openapi.json",
     dom_id: "#swagger-ui",
@@ -710,21 +722,20 @@ export function renderSwaggerInitJs(): string {
       SwaggerUIBundle.presets.apis,
       SwaggerUIStandalonePreset
     ],
-    plugins: [
-      SwaggerUIBundle.plugins.DownloadUrl
-    ],
+    plugins: plugins,
     layout: "StandaloneLayout",
     onComplete: function () {
       var container = document.getElementById("swagger-ui");
-      if (!container) return;
+      if (!container || typeof container.querySelectorAll !== "function") return;
       var selects = container.querySelectorAll("select");
       for (var i = 0; i < selects.length; i++) {
-        if (!selects[i].getAttribute("aria-label")) {
+        if (selects[i] && !selects[i].getAttribute("aria-label")) {
           selects[i].setAttribute("aria-label", i === 0 ? "API Server" : "Parameter option " + (i + 1));
         }
       }
       var nestedLinks = container.querySelectorAll("button.opblock-summary-control a.nostyle");
       for (var j = 0; j < nestedLinks.length; j++) {
+        if (!nestedLinks[j]) continue;
         nestedLinks[j].setAttribute("tabindex", "-1");
         nestedLinks[j].setAttribute("role", "presentation");
         nestedLinks[j].removeAttribute("href");
