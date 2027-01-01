@@ -152,10 +152,11 @@
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
   var TOKEN_PII_RE =
-    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|whsec_[0-9a-z]{20,}|shp(?:at|ca|pa|ss)_[0-9a-f]{32}|re_[0-9a-z_]{20,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{8,})/i;
+    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35,}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[0-9a-z_-]{32,}|SG\.[0-9a-z_-]{16,}\.[0-9a-z_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|whsec_[0-9a-z]{20,}|shp(?:at|ca|pa|ss)_[0-9a-f]{32,}|re_[0-9a-z_]{20,}|(?:bearer|basic)(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{8,})/i;
   var IPV4_PII_RE = /(?:^|[^a-z0-9.])(?:\d{1,3}\.){3}\d{1,3}(?=$|[^a-z0-9.])/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
+  var IPV6_LABEL_PREFIX_RE = /(^|[^a-z0-9])[0-9a-f]*[g-z_.-][a-z0-9_.-]*:(?!\/)/gi;
   var ENCODED_IPV6_PII_RE = /(?:(?:[0-9a-f]{1,4})?%(?:25)*3a){2,}[0-9a-f]{0,4}/i;
   var INVISIBLE_CHARS_RE = /[\x00-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/g;
   var VALID_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
@@ -170,6 +171,15 @@
     }
   }
 
+  function matchesIpv6Pii(val) {
+    if (IPV6_PII_RE.test(val)) return true;
+    if (val.indexOf(':') !== -1) {
+      var stripped = val.replace(IPV6_LABEL_PREFIX_RE, '$1 ');
+      if (stripped !== val && IPV6_PII_RE.test(stripped)) return true;
+    }
+    return false;
+  }
+
   function matchesRawPiiPatterns(val) {
     return (
       EMAIL_PII_RE.test(val) ||
@@ -177,9 +187,25 @@
       JWT_PII_RE.test(val) ||
       TOKEN_PII_RE.test(val) ||
       IPV4_PII_RE.test(val) ||
-      IPV6_PII_RE.test(val) ||
+      matchesIpv6Pii(val) ||
       ENCODED_IPV6_PII_RE.test(val)
     );
+  }
+
+  function safeDecodePercentSequences(value) {
+    return value.replace(/(?:%[0-9a-f]{2})+/gi, function (seq) {
+      try {
+        return decodeURIComponent(seq);
+      } catch (_e) {
+        return seq.replace(/%[0-9a-f]{2}/gi, function (byte) {
+          try {
+            return decodeURIComponent(byte);
+          } catch (_eb) {
+            return byte;
+          }
+        });
+      }
+    });
   }
 
   function matchesRawPii(val) {
@@ -198,13 +224,7 @@
       try {
         decoded = decodeURIComponent(current);
       } catch (_) {
-        decoded = current.replace(/%(?:[0-9a-f]{2})+/gi, function (seq) {
-          try {
-            return decodeURIComponent(seq);
-          } catch (_e) {
-            return seq;
-          }
-        });
+        decoded = safeDecodePercentSequences(current);
       }
       if (decoded === current) return false;
       current = decoded;
@@ -216,13 +236,7 @@
       try {
         extra = decodeURIComponent(current);
       } catch (_) {
-        extra = current.replace(/%(?:[0-9a-f]{2})+/gi, function (seq) {
-          try {
-            return decodeURIComponent(seq);
-          } catch (_e) {
-            return seq;
-          }
-        });
+        extra = safeDecodePercentSequences(current);
       }
       if (extra !== current) return true;
     }
@@ -372,7 +386,13 @@
         if (eq === -1) continue;
         var key = seg.slice(0, eq).trim();
         if (key !== name) continue;
-        var val = decodeURIComponent(seg.slice(eq + 1)).trim();
+        var rawVal = seg.slice(eq + 1);
+        var val;
+        try {
+          val = decodeURIComponent(rawVal).trim();
+        } catch (_e) {
+          val = rawVal.trim();
+        }
         if (firstMatch === null) firstMatch = val;
         if (name === CONSENT_COOKIE && val === 'denied') return 'denied';
       }
@@ -449,7 +469,7 @@
       debugMode = true;
     }
     if (changedUrl && window.history && window.history.replaceState) {
-      var safeReplacePath = urlObj.pathname.replace(/^[/\\]+/, '/');
+      var safeReplacePath = urlObj.pathname.replace(/[\x00-\x1f\x7f]+/g, '').replace(/^[/\\]+/, '/');
       window.history.replaceState(null, '', safeReplacePath + (urlObj.search || '') + (urlObj.hash || ''));
     }
   } catch (_) {}
@@ -553,7 +573,11 @@
   }
 
   function scheduleIdleBootAfterLoad() {
-    if (gtagLoaded || getCookie(CONSENT_COOKIE) !== 'granted') return;
+    if (gtagLoaded) return;
+    if (getCookie(CONSENT_COOKIE) !== 'granted') {
+      cleanupBootTriggers();
+      return;
+    }
     idleTimerId = setTimeout(function () {
       if (getCookie(CONSENT_COOKIE) === 'granted') bootGtag();
     }, 1500);

@@ -712,6 +712,21 @@ app.use((req, res, next) => {
 });
 
 // Proxy route for official Brussels Mobility API with strict query allow-listing & short TTL cache
+const ACTIVE_UPSTREAM_CONTENT_TYPE_RE =
+  /\b(?:text\/html|application\/xhtml\+xml|application\/vnd\.wap\.xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|text\/xml-external-parsed-entity|application\/xml-external-parsed-entity|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/xsl|application\/xslt\+xml|text\/vbscript|text\/livescript|text\/cache-manifest|text\/event-stream|application\/x-sh|application\/x-msdownload|application\/x-silverlight-app|application\/wasm|multipart\/x-mixed-replace)\b/i;
+
+function isValidBoundedUpstreamLength(fetchRes: Response, maxBytes: number): boolean {
+  const rawContentLength = fetchRes.headers?.get?.("content-length");
+  if (typeof rawContentLength !== "string" || rawContentLength.trim() === "") {
+    return true;
+  }
+  const clParts = rawContentLength.split(",").map((p) => p.trim());
+  const invalidCl = clParts.length === 0 || clParts.some((p) => !/^\d+$/.test(p));
+  const uniqueLengths = new Set(clParts.map((p) => Number(p)));
+  const maxDeclaredLen = invalidCl ? Infinity : Math.max(...uniqueLengths);
+  return !invalidCl && uniqueLengths.size === 1 && Number.isFinite(maxDeclaredLen) && maxDeclaredLen <= maxBytes;
+}
+
 const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const ALLOWED_MOBILITY_REQUESTS = new Set(["live", "devices", "history", "time_gaps"]);
 const mobilityProxyCache = new Map<string, { contentType: string; body: string; expiresAt: number }>();
@@ -793,27 +808,18 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Upstream telemetry service returned an error" });
     }
+    const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
+    if (ACTIVE_UPSTREAM_CONTENT_TYPE_RE.test(upstreamContentType)) {
+      cancelResponseBodySafe(fetchRes);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
+    }
+    if (!isValidBoundedUpstreamLength(fetchRes, MAX_MOBILITY_CSV_BYTES)) {
+      cancelResponseBodySafe(fetchRes);
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+    }
     if (outputFormat === "csv") {
-      const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
-      if (
-        /\b(?:text\/html|application\/xhtml\+xml|application\/vnd\.wap\.xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|text\/xml-external-parsed-entity|application\/xml-external-parsed-entity|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/xsl|application\/xslt\+xml|text\/vbscript|text\/livescript|text\/cache-manifest|text\/event-stream|application\/x-sh|application\/x-msdownload|application\/x-silverlight-app|application\/wasm|multipart\/x-mixed-replace)\b/i.test(upstreamContentType)
-      ) {
-        cancelResponseBodySafe(fetchRes);
-        res.setHeader("Cache-Control", "no-store");
-        return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
-      }
-      const rawContentLength = fetchRes.headers?.get?.("content-length");
-      if (typeof rawContentLength === "string" && rawContentLength.trim() !== "") {
-        const clParts = rawContentLength.split(",").map((p) => p.trim());
-        const invalidCl = clParts.length === 0 || clParts.some((p) => !/^\d+$/.test(p));
-        const uniqueLengths = new Set(clParts.map((p) => Number(p)));
-        const maxDeclaredLen = invalidCl ? Infinity : Math.max(...uniqueLengths);
-        if (invalidCl || uniqueLengths.size !== 1 || !Number.isFinite(maxDeclaredLen) || maxDeclaredLen > MAX_MOBILITY_CSV_BYTES) {
-          cancelResponseBodySafe(fetchRes);
-          res.setHeader("Cache-Control", "no-store");
-          return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
-        }
-      }
       const rawCsv = await readResponseTextBounded(fetchRes, MAX_MOBILITY_CSV_BYTES);
       if (rawCsv === null) {
         res.setHeader("Cache-Control", "no-store");
@@ -830,7 +836,23 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       res.setHeader("Content-Disposition", 'attachment; filename="brussels-counts.csv"');
       return res.send(safeCsv);
     }
-    const data = await fetchRes.json();
+    let data: unknown;
+    const hasReadableStream = Boolean((fetchRes as { body?: { getReader?: unknown } }).body?.getReader);
+    if (hasReadableStream || typeof (fetchRes as { text?: unknown }).text === "function") {
+      const rawJson = await readResponseTextBounded(fetchRes, MAX_MOBILITY_CSV_BYTES);
+      if (rawJson === null) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+      }
+      try {
+        data = JSON.parse(rawJson);
+      } catch {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
+      }
+    } else {
+      data = await fetchRes.json();
+    }
     if (!isPlainObject(data)) {
       res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
@@ -1024,7 +1046,7 @@ export function sanitizeCsvCell(value: unknown): string {
   }
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
+  if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u1680\u180e\u2000-\u200a\u200b-\u200f\u2028-\u202e\u202f\u205f\u2060\u2066-\u2069\u3000\ufeff]*[\t\r\n\v\f])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -2054,6 +2076,7 @@ async function startStandaloneServer() {
     };
 
     const resetIdleTimeout = () => {
+      if (cleanedUp) return;
       clearTimeout(idleTimeout);
       idleTimeout = setTimeout(() => {
         cleanup();

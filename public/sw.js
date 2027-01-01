@@ -230,7 +230,10 @@ function shouldBypassCacheStorage(response) {
   try {
     const cacheControl = response.headers.get('Cache-Control') || '';
     if (hasNoStoreOrPrivateDirective(cacheControl)) return true;
-    const contentDisposition = response.headers.get('Content-Disposition') || '';
+    const contentDisposition = (response.headers.get('Content-Disposition') || '').replace(
+      INVISIBLE_CACHE_HEADER_CHARS,
+      '',
+    );
     if (/\battachment\b/i.test(contentDisposition)) return true;
     const setCookie = response.headers.get('Set-Cookie');
     if (setCookie && setCookie.trim().length > 0) return true;
@@ -251,7 +254,7 @@ function hasVaryStar(response) {
     const vary = response?.headers?.get('Vary') || '';
     return vary
       .split(',')
-      .some((token) => token.trim() === '*');
+      .some((token) => token.replace(INVISIBLE_CACHE_HEADER_CHARS, '').trim() === '*');
   } catch {
     return true;
   }
@@ -274,6 +277,9 @@ const UNSAFE_VARY_HEADERS = new Set([
   'x-goog-iap-jwt-assertion',
   'cf-access-jwt-assertion',
   'x-forwarded-authorization',
+  'x-forwarded-access-token',
+  'x-auth-request-access-token',
+  'x-original-authorization',
   'x-access-token',
   'x-id-token',
 ]);
@@ -284,7 +290,9 @@ function hasUnsafeVary(response) {
     const vary = response?.headers?.get('Vary') || '';
     return vary
       .split(',')
-      .some((token) => UNSAFE_VARY_HEADERS.has(token.trim().toLowerCase()));
+      .some((token) =>
+        UNSAFE_VARY_HEADERS.has(token.replace(INVISIBLE_CACHE_HEADER_CHARS, '').trim().toLowerCase()),
+      );
   } catch {
     return true;
   }
@@ -549,7 +557,9 @@ async function networkFirstApi(request) {
           !hasUnsafeVary(previousCached) &&
           isSameOriginResponseUrl(previousCached)
         ) {
-          await cache.put(request, previousCached).catch(() => {});
+          await cache.put(request, previousCached).catch(() => {
+            cancelBodySafe(previousCached);
+          });
         } else {
           cancelBodySafe(previousCached);
         }
@@ -573,10 +583,19 @@ async function networkFirstApi(request) {
 
 function isUnsafeShellResponse(response) {
   try {
-    const contentType = response?.headers?.get('Content-Type') || '';
+    const contentType = (response?.headers?.get('Content-Type') || '').replace(
+      INVISIBLE_CACHE_HEADER_CHARS,
+      '',
+    );
     const mediaType = contentType.split(';')[0].trim().toLowerCase();
     if (!mediaType || mediaType === 'text/html') return false;
-    if (mediaType === 'application/json') return true;
+    if (
+      mediaType === 'application/json' ||
+      mediaType === 'text/json' ||
+      mediaType.endsWith('+json')
+    ) {
+      return true;
+    }
     return ACTIVE_API_CONTENT_TYPE_PATTERN.test(contentType);
   } catch {
     return true;
@@ -830,6 +849,9 @@ self.addEventListener('fetch', (event) => {
   const iapJwtHeader = safeGetHeader(request.headers, 'x-goog-iap-jwt-assertion');
   const cfAccessJwtHeader = safeGetHeader(request.headers, 'cf-access-jwt-assertion');
   const forwardedAuthHeader = safeGetHeader(request.headers, 'x-forwarded-authorization');
+  const forwardedAccessTokenHeader = safeGetHeader(request.headers, 'x-forwarded-access-token');
+  const authRequestAccessTokenHeader = safeGetHeader(request.headers, 'x-auth-request-access-token');
+  const originalAuthHeader = safeGetHeader(request.headers, 'x-original-authorization');
   const accessTokenHeader = safeGetHeader(request.headers, 'x-access-token');
   const idTokenHeader = safeGetHeader(request.headers, 'x-id-token');
   if (
@@ -864,6 +886,12 @@ self.addEventListener('fetch', (event) => {
     cfAccessJwtHeader.value ||
     !forwardedAuthHeader.ok ||
     forwardedAuthHeader.value ||
+    !forwardedAccessTokenHeader.ok ||
+    forwardedAccessTokenHeader.value ||
+    !authRequestAccessTokenHeader.ok ||
+    authRequestAccessTokenHeader.value ||
+    !originalAuthHeader.ok ||
+    originalAuthHeader.value ||
     !accessTokenHeader.ok ||
     accessTokenHeader.value ||
     !idTokenHeader.ok ||
