@@ -71,7 +71,12 @@ function safeErrorMessage(err: unknown): string {
 }
 
 function createAbortError(signal?: AbortSignal | null): Error {
-  const reason = signal?.reason;
+  let reason: unknown;
+  try {
+    reason = signal?.reason;
+  } catch {
+    reason = undefined;
+  }
   if (reason instanceof Error) {
     return reason;
   }
@@ -108,6 +113,9 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
     }, boundedMs);
     try {
       signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (signal?.aborted) {
+        onAbort();
+      }
     } catch {
       if (!settled) {
         settled = true;
@@ -183,7 +191,15 @@ export async function fetchWithRetry(
       if (timeoutMs > 0 && typeof AbortController !== 'undefined') {
         attemptController = new AbortController();
         if (callerSignal) {
-          onCallerAbort = () => attemptController?.abort(callerSignal.reason);
+          onCallerAbort = () => {
+            let reason: unknown;
+            try {
+              reason = callerSignal.reason;
+            } catch {
+              reason = undefined;
+            }
+            attemptController?.abort(reason);
+          };
           callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
           if (callerSignal.aborted) {
             cleanupAttempt();
