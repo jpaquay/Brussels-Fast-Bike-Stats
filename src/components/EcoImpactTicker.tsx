@@ -19,7 +19,7 @@ function getSurgeStatusRank(status: unknown): number {
 }
 
 const SAFE_CSS_COLOR_RE =
-  /^(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?)\(\s*[\d.\s,%/-]+\)|[a-zA-Z]{3,24})$/;
+  /^(?:#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|(?:rgba?|hsla?)\(\s*[\d.\s,%/-]+\)|[a-zA-Z]{3,24})$/;
 
 function toNonNegativeFinite(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return 0;
@@ -211,7 +211,9 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
               trackEvent('cta_click', { cta_id: 'eco_share_card', tab_name: 'dashboard' });
               onOpenShare();
             }}
-            className="px-3 py-1.5 min-h-[32px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400 focus-visible:ring-offset-2"
+            className={`px-3 py-1.5 min-h-[32px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 dark:focus-visible:ring-emerald-400 focus-visible:ring-offset-2 ${
+              isDark ? 'focus-visible:ring-offset-slate-900' : 'focus-visible:ring-offset-white'
+            }`}
           >
             <Share2 size={13} aria-hidden="true" /> {t('shareCardCta')}
           </button>

@@ -155,6 +155,23 @@ export function toFiniteNumber(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function safeTrimmedString(value: unknown, fallback = ''): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : fallback;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return fallback;
+}
+
+export function clampSimulatedTemp(value: unknown, fallback = 21): number {
+  const num = toFiniteNumber(value, fallback);
+  const clamped = Math.min(55, Math.max(-15, num));
+  return clamped === 0 ? 0 : clamped;
+}
+
 export function toNonNegativeFinite(value: unknown, fallback = 0): number {
   const num = toFiniteNumber(value, fallback);
   if (!(num >= 0)) return fallback;
@@ -201,7 +218,7 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
   const sanitizedPerYear = rawPerYear
     .filter((row: unknown): row is Record<string, any> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
     .map((row: Record<string, any>) => {
-      const year = String(row.year ?? '').trim();
+      const year = safeTrimmedString(row.year, '');
       const total = toNonNegativeFinite(row.total, 0);
       return {
         ...row,
@@ -787,12 +804,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           const items: CorridorShareItem[] = json.corridors
             .filter((c: unknown): c is Record<string, any> => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
             .map((c: Record<string, any>, idx: number) => ({
-              id:
-                typeof c.id === 'string' && c.id.trim().length > 0
-                  ? c.id.trim()
-                  : `corridor-${idx}`,
-              name: String(c.name || 'Brussels Corridor'),
-              description: String(c.description || ''),
+              id: safeTrimmedString(c.id, `corridor-${idx}`),
+              name: safeTrimmedString(c.name, 'Brussels Corridor'),
+              description: safeTrimmedString(c.description, ''),
               activeStations: toNonNegativeFinite(c.activeStations, 0),
               totalStations: toNonNegativeFinite(c.totalStations, 0),
               totalDayCount: toNonNegativeFinite(c.totalDayCount, 0),
@@ -804,7 +818,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
             const rawRegTotal = toNonNegativeFinite(json.regionalTotals?.dayCount, 0);
             const fallbackRegTotal = items.reduce((s, c) => s + c.totalDayCount, 0);
             setApiCorridors({
-              source: String(json.source || 'live'),
+              source: safeTrimmedString(json.source, 'live'),
               regionalDayCount:
                 rawRegTotal > 0
                   ? rawRegTotal
@@ -994,6 +1008,14 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
   );
 
   const handleExportHistoricalCsv = () => {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return;
+    }
     const csv = buildHistoricalSeriesCsv(aggStats.dottedScatterData, aggStats.perYearTotals);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     if (pendingRevokeRef.current) {
@@ -1017,7 +1039,15 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     try {
       link.click();
     } finally {
-      document.body.removeChild(link);
+      try {
+        if (link.parentNode) {
+          link.parentNode.removeChild(link);
+        } else {
+          document.body.removeChild(link);
+        }
+      } catch {
+        // Already detached
+      }
       const timerId = setTimeout(() => URL.revokeObjectURL(url), 1000);
       pendingRevokeRef.current = { timerId, url };
     }
@@ -1038,7 +1068,9 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
 
   const getYearColor = (yr: string) => {
     if (yr === '2026') return isDark ? '#ffffff' : '#0f172a';
-    return YEAR_DOT_COLORS[yr] || '#10b981';
+    return Object.prototype.hasOwnProperty.call(YEAR_DOT_COLORS, yr)
+      ? YEAR_DOT_COLORS[yr]
+      : '#10b981';
   };
 
   const visibleScatterYears = useMemo(
@@ -1067,8 +1099,16 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
     [tempImpactRaw, t]
   );
 
-  const photoInfo = COUNTER_PHOTOS[selectedIsolatedCounter] || COUNTER_PHOTOS['CB1142'];
-  const isolatedStationMeta = getStationById(selectedIsolatedCounter);
+  const safeIsolatedId = Object.prototype.hasOwnProperty.call(SHORT_STATION_NAMES, selectedIsolatedCounter)
+    ? selectedIsolatedCounter
+    : 'CB1142';
+  const photoInfo = Object.prototype.hasOwnProperty.call(COUNTER_PHOTOS, safeIsolatedId)
+    ? COUNTER_PHOTOS[safeIsolatedId]
+    : COUNTER_PHOTOS['CB1142'];
+  const isolatedStationMeta = getStationById(safeIsolatedId);
+  const liveIsolatedEntry = Object.prototype.hasOwnProperty.call(liveStationMap, safeIsolatedId)
+    ? liveStationMap[safeIsolatedId]
+    : undefined;
 
   const toggleYear = (year: string) => {
     const willBeActive = !activeYears.includes(year);
@@ -1945,12 +1985,13 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 aria-label={t('counterSelectAria')}
                 value={selectedIsolatedCounter}
                 onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedIsolatedCounter(nextId);
-                  setFilterAnnouncement(`${t('analyticsPanel7Title')}: ${nextId}`);
+                  const rawId = e.target.value;
+                  if (!Object.prototype.hasOwnProperty.call(SHORT_STATION_NAMES, rawId)) return;
+                  setSelectedIsolatedCounter(rawId);
+                  setFilterAnnouncement(`${t('analyticsPanel7Title')}: ${rawId}`);
                   trackEvent('analytics_interact', {
                     action: 'station_isolator',
-                    filter_value: nextId,
+                    filter_value: rawId,
                   });
                 }}
                 className={`px-3 py-1.5 min-h-[32px] text-xs font-bold rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer border max-w-full ${isDark ? 'bg-black/80 border-white/20 text-emerald-300' : 'bg-slate-100 border-slate-300 text-emerald-800'}`}
@@ -1998,8 +2039,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                 </p>
                 <p className="text-base font-black text-blue-600 dark:text-blue-400 mt-0.5">
                   {formatNumber(
-                    toNonNegativeFinite(liveStationMap[selectedIsolatedCounter]?.day_cnt, Number.NaN) > 0
-                      ? toNonNegativeFinite(liveStationMap[selectedIsolatedCounter]?.day_cnt, stationBackfillStats.avg30d)
+                    toNonNegativeFinite(liveIsolatedEntry?.day_cnt, Number.NaN) > 0
+                      ? toNonNegativeFinite(liveIsolatedEntry?.day_cnt, stationBackfillStats.avg30d)
                       : stationBackfillStats.avg30d
                   )}{' '}
                   {t('bikesUnit')}
@@ -2008,7 +2049,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   {t('counterPastHour')}:{' '}
                   {formatNumber(
                     toNonNegativeFinite(
-                      liveStationMap[selectedIsolatedCounter]?.hour_cnt,
+                      liveIsolatedEntry?.hour_cnt,
                       Math.round(stationBackfillStats.avg30d / 11)
                     )
                   )}{' '}
@@ -2098,7 +2139,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                   aria-label={t('analyticsTempSimTitle')}
                   aria-valuemin={-15}
                   aria-valuemax={55}
-                  aria-valuenow={simulatedTemp}
+                  aria-valuenow={clampSimulatedTemp(simulatedTemp, 21)}
                   aria-valuetext={`${simulatedTemp > 0 ? '+' : ''}${simulatedTemp}°C, ${t('analyticsTempShift', { pct: tempImpact.pct })}`}
                   onChange={(e) => setSimulatedTemp(toFiniteNumber(e.target.value, 21))}
                   onPointerUp={(e) => commitTempAnalytics(toFiniteNumber((e.target as HTMLInputElement).value, 21))}

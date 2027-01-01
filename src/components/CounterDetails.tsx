@@ -57,6 +57,30 @@ const COUNTER_CHART_MARGIN = { top: 10, right: 10, left: -20, bottom: 0 };
 const COUNTER_BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
 const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const NEW_TAB_HINT_LABELS = {
+  en: 'Opens in a new tab',
+  fr: 'Ouvre dans un nouvel onglet',
+  nl: 'Opent in een nieuw tabblad',
+} as const;
+
+/**
+ * Validate that a string is a real YYYY-MM-DD calendar date (rejecting e.g. 2026-99-99 or 2026-02-31).
+ */
+export function isValidIsoCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !ISO_DATE_PREFIX_RE.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 /**
  * Normalize an unknown count to a finite non-negative number, or return fallback.
  */
@@ -115,7 +139,11 @@ export function CounterDetails({
   onCompareStation,
   isDark
 }: CounterDetailsProps) {
-  const { t, formatNumber, localizeCorridor, localizeCommune, localizeMonthFull } = useI18n();
+  const { t, lang, formatNumber, localizeCorridor, localizeCommune, localizeMonthFull } = useI18n();
+  const newTabHint = Object.prototype.hasOwnProperty.call(NEW_TAB_HINT_LABELS, lang)
+    ? NEW_TAB_HINT_LABELS[lang as keyof typeof NEW_TAB_HINT_LABELS]
+    : NEW_TAB_HINT_LABELS.en;
+  const newTabHintId = 'counter-details-new-tab-hint';
 
   const [dailyData, setDailyData] = useState<DailyHistoryRow[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -134,6 +162,23 @@ export function CounterDetails({
   });
 
   const drawerRef = useRef<HTMLDivElement | null>(null);
+  const pendingRevokeRef = useRef<{ timerId: ReturnType<typeof setTimeout>; url: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingRevokeRef.current) {
+        clearTimeout(pendingRevokeRef.current.timerId);
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(pendingRevokeRef.current.url);
+          }
+        } catch {
+          // Ignore revoke failures during unmount
+        }
+        pendingRevokeRef.current = null;
+      }
+    };
+  }, []);
 
   const safeCounterId = typeof counterId === 'string' ? counterId : '';
 
@@ -162,7 +207,9 @@ export function CounterDetails({
     );
   }, [safeCounterId]);
 
-  const corridorMeta = CORRIDOR_MAP[station.corridor];
+  const corridorMeta = Object.prototype.hasOwnProperty.call(CORRIDOR_MAP, station.corridor)
+    ? CORRIDOR_MAP[station.corridor]
+    : undefined;
 
   // Focus trap & Escape key management for ARIA dialog accessibility
   useFocusTrap({
@@ -244,7 +291,7 @@ export function CounterDetails({
                   ? record.value
                   : 0;
           const cnt = sanitizeNonNegativeCount(rawCnt, 0);
-          if (ISO_DATE_PREFIX_RE.test(dateStr)) {
+          if (isValidIsoCalendarDate(dateStr)) {
             const nextTotal = totalSum + cnt;
             totalSum = Number.isFinite(nextTotal) ? nextTotal : totalSum;
             const nextDay = (dayMap[dateStr] || 0) + cnt;
@@ -375,6 +422,17 @@ export function CounterDetails({
     const csv = buildStationHistoryCsv(station, dailyData);
     const safeId = (station.id || 'station').replace(/[^a-zA-Z0-9_-]/g, '_');
     try {
+      if (pendingRevokeRef.current) {
+        clearTimeout(pendingRevokeRef.current.timerId);
+        try {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(pendingRevokeRef.current.url);
+          }
+        } catch {
+          // Ignore revoke failures on prior detached blob
+        }
+        pendingRevokeRef.current = null;
+      }
       const link = document.createElement('a');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -396,11 +454,12 @@ export function CounterDetails({
           }
         }
       } finally {
-        setTimeout(() => {
+        const timerId = setTimeout(() => {
           if (typeof URL.revokeObjectURL === 'function') {
             URL.revokeObjectURL(url);
           }
         }, 1000);
+        pendingRevokeRef.current = { timerId, url };
       }
       trackEvent('data_export', {
         export_format: 'csv_station',
@@ -416,7 +475,7 @@ export function CounterDetails({
       station_id: station.id,
       action: 'open_drawer'
     });
-    if (onCompareStation) {
+    if (typeof onCompareStation === 'function') {
       onCompareStation(station.id);
     } else {
       setShowDuelModal(true);
@@ -444,7 +503,7 @@ export function CounterDetails({
           transition={{ duration: 0.2 }}
           className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex justify-end cursor-pointer"
           onClick={(e) => {
-            if (!e || e.target === e.currentTarget) onClose();
+            if ((!e || e.target === e.currentTarget) && typeof onClose === 'function') onClose();
           }}
         >
           <motion.div
@@ -476,7 +535,7 @@ export function CounterDetails({
                     aria-label={t('counterSelectAria')}
                     value={station.id}
                     onChange={(e) => {
-                      if (onSelectCounter) onSelectCounter(e.target.value);
+                      if (typeof onSelectCounter === 'function') onSelectCounter(e.target.value);
                     }}
                     className={`px-3 py-1.5 min-h-[32px] text-sm font-black rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 cursor-pointer border transition-all max-w-full ${
                       isDark
@@ -521,6 +580,9 @@ export function CounterDetails({
                 </button>
 
                 {/* Direct Google Maps Deep Link */}
+                <span id={newTabHintId} className="sr-only">
+                  {newTabHint}
+                </span>
                 <a
                   href={`https://www.google.com/maps/search/?api=1&query=${
                     isValidCoordinate(station.coordinates)
@@ -530,6 +592,7 @@ export function CounterDetails({
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label={`${t('counterMapsBtn')} — ${station.id}`}
+                  aria-describedby={newTabHintId}
                   onClick={() =>
                     trackEvent('cta_click', {
                       cta_id: 'google_maps_station',
@@ -933,7 +996,7 @@ export function CounterDetails({
           liveData={liveCount ? { [station.id]: liveCount } : undefined}
           onSelectStation={(id) => {
             setShowDuelModal(false);
-            if (onSelectCounter) {
+            if (typeof onSelectCounter === 'function') {
               onSelectCounter(id);
             }
           }}

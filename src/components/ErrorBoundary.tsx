@@ -45,7 +45,7 @@ export const ErrorBoundaryFallback: React.FC<ErrorBoundaryFallbackProps> = ({
   const HeadingTag = headingLevel === 'h1' ? 'h1' : 'h2';
   const trimmedHeadingId = typeof headingId === 'string' ? headingId.trim() : '';
   const resolvedHeadingId =
-    trimmedHeadingId.length > 0 && !/\s/.test(trimmedHeadingId)
+    trimmedHeadingId.length > 0 && !/[\s\u0000-\u001F\u007F-\u009F]/.test(trimmedHeadingId)
       ? trimmedHeadingId
       : DEFAULT_HEADING_ID;
   const descriptionId = `${resolvedHeadingId}-description`;

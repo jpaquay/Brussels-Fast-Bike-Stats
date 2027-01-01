@@ -141,7 +141,9 @@ export function toSafeHelpHref(rawHref: unknown): string {
   if (trimmed.includes('\\')) return '#';
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' ? trimmed : '#';
+    if (parsed.protocol !== 'https:') return '#';
+    if (parsed.username || parsed.password) return '#';
+    return trimmed;
   } catch {
     return '#';
   }

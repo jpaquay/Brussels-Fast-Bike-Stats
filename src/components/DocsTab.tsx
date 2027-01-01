@@ -144,7 +144,16 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
   });
 
   // Ensure external Swagger links opening in a new tab include noopener noreferrer
-  container.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]').forEach((anchor) => {
+  // Check both exact selector (mock-DOM compatibility) and case-insensitive target attribute.
+  const blankAnchors = new Set<HTMLAnchorElement>();
+  container.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]').forEach((a) => blankAnchors.add(a));
+  container.querySelectorAll<HTMLAnchorElement>('a[target]').forEach((a) => {
+    const tAttr = a.getAttribute('target');
+    if (typeof tAttr === 'string' && tAttr.trim().toLowerCase() === '_blank') {
+      blankAnchors.add(a);
+    }
+  });
+  blankAnchors.forEach((anchor) => {
     const rawRel = anchor.getAttribute('rel');
     const tokens = (typeof rawRel === 'string' ? rawRel : '')
       .split(/\s+/)
@@ -273,9 +282,15 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     }
 
     if (swaggerContainerRef.current && typeof MutationObserver !== 'undefined') {
+      let isPatching = false;
       observer = new MutationObserver(() => {
-        if (!cancelled) {
+        if (cancelled || isPatching) return;
+        isPatching = true;
+        try {
           patchSwaggerAccessibility(swaggerContainerRef.current, selectLabelRef.current);
+        } finally {
+          observer?.takeRecords?.();
+          isPatching = false;
         }
       });
       observer.observe(swaggerContainerRef.current, { childList: true, subtree: true });
