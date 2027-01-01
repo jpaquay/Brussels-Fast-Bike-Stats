@@ -238,7 +238,7 @@ describe('Keyboard navigation shortcuts, input-focus guards & ARIA metadata', ()
     assert.match(mapSrc, /if \(getActiveFocusTrapDepth\(\) > 0\) return;/);
     assert.match(mapSrc, /shouldIgnoreShortcutEvent\(event, \{ allowShift: true \}\)/);
     assert.match(mapSrc, /aria-keyshortcuts="\/"/);
-    assert.match(mapSrc, /if \(e\.nativeEvent\?\.isComposing \|\| e\.altKey \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey\) return;/);
+    assert.match(mapSrc, /if \(\s*e\.nativeEvent\?\.isComposing \|\|[\s\S]*?e\.altKey \|\|[\s\S]*?e\.ctrlKey \|\|[\s\S]*?e\.metaKey \|\|[\s\S]*?e\.shiftKey[\s\S]*?\)\s*\{?\s*return;/);
 
     const analyticsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'AnalyticsTab.tsx'), 'utf8');
     assert.match(analyticsSrc, /if \(e\.nativeEvent\?\.isComposing \|\| e\.altKey \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey\) return;/);
