@@ -356,7 +356,7 @@ export function computeBestRideWindow(
   }
 
   const sanitizedHourly = hourly.filter(
-    (h): h is HourlyForecastPoint => Boolean(h) && typeof h === "object"
+    (h): h is HourlyForecastPoint => Boolean(h) && typeof h === "object" && !Array.isArray(h)
   );
   if (sanitizedHourly.length === 0) {
     return null;
