@@ -261,10 +261,16 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      const prefersReducedMotion =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+      let prefersReducedMotion = false;
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        try {
+          prefersReducedMotion = Boolean(
+            window.matchMedia('(prefers-reduced-motion: reduce)')?.matches,
+          );
+        } catch {
+          prefersReducedMotion = false;
+        }
+      }
       chatEndRef.current?.scrollIntoView?.({
         behavior: prefersReducedMotion ? 'auto' : 'smooth',
       });
@@ -568,6 +574,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
               <button
                 type="button"
                 onClick={onClose}
+                aria-keyshortcuts="Escape"
                 className={`p-2 min-w-[32px] min-h-[32px] rounded-lg transition-colors cursor-pointer flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                   isDark
                     ? 'bg-white/10 hover:bg-white/20 text-white'

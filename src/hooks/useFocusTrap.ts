@@ -77,9 +77,34 @@ function isElementVisible(el: HTMLElement): boolean {
   if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
     return false;
   }
+  let rects: DOMRectList | null = null;
   if (typeof el.getClientRects !== 'function') return false;
-  const rects = el.getClientRects();
+  try {
+    rects = el.getClientRects();
+  } catch {
+    return false;
+  }
   return Boolean(rects && rects.length > 0);
+}
+
+function safeSetTabIndexNegative(container: HTMLElement): void {
+  if (!safeHasAttribute(container, 'tabindex') && typeof container.setAttribute === 'function') {
+    try {
+      container.setAttribute('tabindex', '-1');
+    } catch {
+      // Ignore setAttribute errors on read-only or synthetic DOM nodes
+    }
+  }
+}
+
+function safeCancelAnimationFrame(rafId: number): void {
+  if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    try {
+      window.cancelAnimationFrame(rafId);
+    } catch {
+      // Ignore cancelAnimationFrame errors in synthetic DOM mocks
+    }
+  }
 }
 
 function safeFocus(el: HTMLElement | null | undefined): void {
@@ -153,9 +178,7 @@ export function useFocusTrap({
   useEffect(() => {
     return () => {
       if (restoreRafRef.current !== null) {
-        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-          window.cancelAnimationFrame(restoreRafRef.current);
-        }
+        safeCancelAnimationFrame(restoreRafRef.current);
         restoreRafRef.current = null;
       }
     };
@@ -165,9 +188,7 @@ export function useFocusTrap({
     if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return;
 
     if (restoreRafRef.current !== null) {
-      if (typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(restoreRafRef.current);
-      }
+      safeCancelAnimationFrame(restoreRafRef.current);
       restoreRafRef.current = null;
     }
 
@@ -209,9 +230,7 @@ export function useFocusTrap({
       if (focusables.length > 0) {
         safeFocus(focusables[0]);
       } else {
-        if (!safeHasAttribute(container, 'tabindex') && typeof container.setAttribute === 'function') {
-          container.setAttribute('tabindex', '-1');
-        }
+        safeSetTabIndexNegative(container);
         safeFocus(container);
       }
     };
@@ -249,9 +268,7 @@ export function useFocusTrap({
       const focusables = getFocusableElements(container);
       if (focusables.length === 0) {
         event.preventDefault();
-        if (!safeHasAttribute(container, 'tabindex') && typeof container.setAttribute === 'function') {
-          container.setAttribute('tabindex', '-1');
-        }
+        safeSetTabIndexNegative(container);
         safeFocus(container);
         return;
       }
@@ -275,12 +292,8 @@ export function useFocusTrap({
     window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
-      if (
-        rafId !== null &&
-        typeof window !== 'undefined' &&
-        typeof window.cancelAnimationFrame === 'function'
-      ) {
-        window.cancelAnimationFrame(rafId);
+      if (rafId !== null) {
+        safeCancelAnimationFrame(rafId);
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('keydown', handleKeyDown, true);

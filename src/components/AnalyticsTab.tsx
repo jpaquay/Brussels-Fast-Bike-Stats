@@ -1038,6 +1038,8 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         pendingRevokeRef.current = null;
       }
       url = URL.createObjectURL(blob);
+      if (!url) return;
+      let didClick = false;
       const link = document.createElement('a');
       const safeDate = sanitizeCsvFilenamePart(
         aggStats.asOfDate,
@@ -1048,6 +1050,7 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
       document.body.appendChild(link);
       try {
         link.click();
+        didClick = true;
       } finally {
         try {
           if (link.parentNode) {
@@ -1058,26 +1061,28 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
         } catch {
           // Already detached
         }
-        didScheduleRevoke = true;
-        const timerId = setTimeout(() => {
-          if (pendingRevokeRef.current?.timerId === timerId) {
-            pendingRevokeRef.current = null;
-          }
-          try {
-            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-              URL.revokeObjectURL(url);
+        if (didClick) {
+          didScheduleRevoke = true;
+          const timerId = setTimeout(() => {
+            if (pendingRevokeRef.current?.timerId === timerId) {
+              pendingRevokeRef.current = null;
             }
-          } catch {
-            // Ignore revoke failures in restricted contexts
-          }
-        }, 1000);
-        pendingRevokeRef.current = { timerId, url };
+            try {
+              if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(url);
+              }
+            } catch {
+              // Ignore revoke failures in restricted contexts
+            }
+          }, 1000);
+          pendingRevokeRef.current = { timerId, url };
+        }
       }
     } catch {
       if (!didScheduleRevoke) {
         if (url) {
           try {
-            if (typeof URL.revokeObjectURL === 'function') {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
               URL.revokeObjectURL(url);
             }
           } catch {

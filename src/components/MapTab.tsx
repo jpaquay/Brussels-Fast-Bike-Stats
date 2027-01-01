@@ -338,12 +338,39 @@ export function toSafeMarkerColor(raw: unknown, fallback = '#10b981'): string {
   return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : fallback;
 }
 
+function hasRelativeTraversalOrControl(raw: string): boolean {
+  let current = raw;
+  for (let i = 0; i < 3; i++) {
+    if (
+      /[\u0000-\u001F\u007F-\u009F]/.test(current) ||
+      current.includes('\\') ||
+      /(?:^|\/)\.\.(?:\/|$)/.test(current)
+    ) {
+      return true;
+    }
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (next === current) return false;
+    current = next;
+  }
+  return (
+    /[\u0000-\u001F\u007F-\u009F]/.test(current) ||
+    current.includes('\\') ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(current) ||
+    /%2e|%5c|%[01][0-9a-f]|%7f|%c2%[89][0-9a-f]/i.test(current)
+  );
+}
+
 export function isSafePhotoUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return false;
   if (/^\/(?![\/\\])/.test(trimmed)) {
-    if (trimmed.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(trimmed)) return false;
+    if (hasRelativeTraversalOrControl(trimmed)) return false;
   } else if (/^https?:\/\//i.test(trimmed)) {
     if (/^https?:\/\/[^/?#]*@/i.test(trimmed)) return false;
     try {
@@ -590,7 +617,7 @@ export function MapTab({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      if (typeof window.removeEventListener === 'function') {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('keydown', handleKeyDown);
       }
     };
