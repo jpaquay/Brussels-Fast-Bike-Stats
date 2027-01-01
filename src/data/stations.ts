@@ -616,6 +616,7 @@ export function findNearestStations(
     let stationId: unknown;
     let rawCoords: unknown;
     try {
+      if (!hasOwn(stations, i)) continue;
       station = stations[i];
       if (!station || typeof station !== 'object') continue;
       if (!hasOwn(station, 'id') || !hasOwn(station, 'coordinates')) continue;
@@ -677,6 +678,7 @@ export function getStationBounds(
     let station: StationMetadata | undefined;
     let rawCoords: unknown;
     try {
+      if (!hasOwn(stations, i)) continue;
       station = stations[i];
       if (!station || typeof station !== 'object') continue;
       if (!hasOwn(station, 'coordinates')) continue;
