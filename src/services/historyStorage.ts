@@ -23,6 +23,9 @@ function resolveWritableDir(preferredDir: string, fallbackSubdir: string): strin
       if (!fs.existsSync(candidate)) {
         fs.mkdirSync(candidate, { recursive: true });
       }
+      if (!fs.statSync(candidate).isDirectory()) {
+        continue;
+      }
       fs.accessSync(candidate, fs.constants.W_OK);
       return candidate;
     } catch {
@@ -457,7 +460,12 @@ export function sanitizeHistoryRecords(
     const entry = entryRes.value;
     if (Array.isArray(entry)) {
       // Preserve compact series arrays (e.g. { CB1101: [120, 145, 160] }) with finite non-negative bounds
-      const maxLen = Math.min(entry.length, MAX_HISTORY_RECORDS);
+      let maxLen = 0;
+      try {
+        maxLen = Math.min(entry.length, MAX_HISTORY_RECORDS);
+      } catch {
+        maxLen = 0;
+      }
       const cleanSeries: number[] = [];
       for (let i = 0; i < maxLen; i++) {
         const itemRes = safeReadOwn(entry as unknown as Record<string, unknown>, String(i));
