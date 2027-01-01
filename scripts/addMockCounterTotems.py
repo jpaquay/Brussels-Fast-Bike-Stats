@@ -11,10 +11,12 @@ SAFE_OUTPUT_NAME_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 MAX_OUTPUT_NAME_LEN = 64
 MAX_IMAGE_DIMENSION = 16384
 MAX_IMAGE_PIXELS = 64_000_000
+MAX_SOURCE_BYTES = 50 * 1024 * 1024
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 WINDOWS_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{i}" for i in range(1, 10)}
-    | {f"LPT{i}" for i in range(1, 10)}
+    {"CON", "PRN", "AUX", "NUL", "CLOCK$"}
+    | {f"COM{i}" for i in range(0, 10)}
+    | {f"LPT{i}" for i in range(0, 10)}
 )
 
 def draw_totem(img_path, counter_id, total_count, out_name):
@@ -26,7 +28,7 @@ def draw_totem(img_path, counter_id, total_count, out_name):
       or not SAFE_OUTPUT_NAME_RE.match(out_name)
   ):
     raise ValueError(f"Invalid output name: {out_name!r}")
-  if not isinstance(counter_id, str):
+  if not isinstance(counter_id, str) or not counter_id.strip() or CONTROL_CHARS_RE.search(counter_id):
     raise ValueError(f"Invalid counter_id: {counter_id!r}")
   if not isinstance(img_path, (str, os.PathLike)):
     raise FileNotFoundError(f"Source image not found: {img_path!r}")
@@ -35,6 +37,11 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     raise ValueError(f"Invalid source image path: {img_path!r}")
   if not os.path.isfile(img_path):
     raise FileNotFoundError(f"Source image not found: {img_path!r}")
+  src_stat = os.stat(img_path)
+  if not stat.S_ISREG(src_stat.st_mode):
+    raise ValueError(f"Source image is not a regular file: {img_path!r}")
+  if src_stat.st_size <= 0 or src_stat.st_size > MAX_SOURCE_BYTES:
+    raise ValueError(f"Invalid source image file size: {src_stat.st_size} bytes")
   os.makedirs(DEST_DIR, exist_ok=True)
   with Image.open(img_path) as raw_im:
     w, h = raw_im.size
@@ -145,7 +152,7 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   replaced = False
   try:
     subprocess.run(
-        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-f", "mjpeg", "-i", dest_jpg, "-f", "webp", tmp_webp],
+        ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-f", "mjpeg", "-i", f"file:{dest_jpg}", "-f", "webp", f"file:{tmp_webp}"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=True,
@@ -158,6 +165,11 @@ def draw_totem(img_path, counter_id, total_count, out_name):
     if os.path.isfile(tmp_webp) and not os.path.islink(tmp_webp):
       try:
         os.unlink(tmp_webp)
+      except OSError:
+        pass
+    if os.path.isfile(dest_jpg) and not os.path.islink(dest_jpg):
+      try:
+        os.unlink(dest_jpg)
       except OSError:
         pass
     if replaced and os.path.isfile(dest_webp) and not os.path.islink(dest_webp):

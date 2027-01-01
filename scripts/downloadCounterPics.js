@@ -57,6 +57,7 @@ function isDisallowedHost(hostname) {
     host.endsWith('.invalid') ||
     host.endsWith('.example') ||
     host.endsWith('.test') ||
+    host.endsWith('.alt') ||
     host === 'nip.io' ||
     host.endsWith('.nip.io') ||
     host === 'sslip.io' ||
@@ -67,6 +68,16 @@ function isDisallowedHost(hostname) {
     host.endsWith('.lvh.me') ||
     host === 'localtest.me' ||
     host.endsWith('.localtest.me') ||
+    host === 'vcap.me' ||
+    host.endsWith('.vcap.me') ||
+    host === 'traefik.me' ||
+    host.endsWith('.traefik.me') ||
+    host === 'local.gd' ||
+    host.endsWith('.local.gd') ||
+    host === 'rbndr.us' ||
+    host.endsWith('.rbndr.us') ||
+    host === 'rebind.network' ||
+    host.endsWith('.rebind.network') ||
     host === 'metadata' ||
     host === 'instance-data' ||
     host === 'metadata.aws' ||
@@ -81,6 +92,12 @@ function isDisallowedHost(hostname) {
     host === 'metadata.oraclecloud.com' ||
     host === 'metadata.platformequinix.com' ||
     host === 'metadata.tencentyun.com' ||
+    host === 'metadata.aliyun.com' ||
+    host.endsWith('.metadata.aliyun.com') ||
+    host === 'metadata.hetzner.cloud' ||
+    host.endsWith('.metadata.hetzner.cloud') ||
+    host === 'metadata.digitalocean.com' ||
+    host.endsWith('.metadata.digitalocean.com') ||
     host === 'kubernetes' ||
     host === 'kubernetes.default' ||
     host.endsWith('.svc') ||
@@ -96,7 +113,17 @@ function isDisallowedHost(hostname) {
     if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) return true;
+    if (
+      a === 192 &&
+      (b === 168 ||
+        (b === 0 && (c === 0 || c === 2)) ||
+        (b === 31 && c === 196) ||
+        (b === 52 && c === 193) ||
+        (b === 88 && c === 99) ||
+        (b === 175 && c === 48))
+    ) {
+      return true;
+    }
     if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
     if (a === 203 && b === 0 && c === 113) return true;
@@ -128,7 +155,11 @@ function isDisallowedHost(hostname) {
 }
 
 export function validateDownloadUrl(rawUrl, baseUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f-\x9f\\]/.test(rawUrl)) {
+  if (
+    typeof rawUrl !== 'string' ||
+    !rawUrl.trim() ||
+    /[\x00-\x1f\x7f-\x9f\\\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(rawUrl)
+  ) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
@@ -160,7 +191,7 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
   if (!Number.isInteger(redirectCount) || redirectCount < 0 || redirectCount > MAX_REDIRECTS) {
     throw new Error(`Exceeded maximum redirect depth (${MAX_REDIRECTS})`);
   }
-  if (typeof destPath !== 'string' || !destPath.trim() || /[\x00-\x1f\x7f]/.test(destPath)) {
+  if (typeof destPath !== 'string' || !destPath.trim() || /[\x00-\x1f\x7f-\x9f]/.test(destPath)) {
     throw new Error('Invalid destination file path');
   }
   if (typeof fsImpl?.lstatSync === 'function') {
@@ -275,7 +306,6 @@ export async function downloadFile(url, destPath, httpsImpl = https, fsImpl = fs
         if (clValues.length > 0) {
           let parsedCl = null;
           for (const val of clValues) {
-            if (val === '') continue;
             if (!/^\d+$/.test(val)) {
               response.resume?.();
               return cleanupAndReject(new Error(`Invalid Content-Length header: ${val}`));
