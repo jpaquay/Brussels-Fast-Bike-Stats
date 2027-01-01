@@ -89,7 +89,41 @@ function isNativeShareAbort(err: unknown): boolean {
   return false;
 }
 
-function triggerBlobDownload(content: string, mimeType: string, filename: string): boolean {
+function safeRevokeObjectUrl(url: string): void {
+  try {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    // Ignore revoke errors in restricted contexts
+  }
+}
+
+export function getSafeShareUrl(rawHref?: string): string {
+  const fallback = 'https://fb.netdev.be';
+  const candidate =
+    typeof rawHref === 'string'
+      ? rawHref
+      : typeof window !== 'undefined' && typeof window.location?.href === 'string'
+        ? window.location.href
+        : fallback;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return candidate;
+    }
+  } catch {
+    // Fall back to canonical URL
+  }
+  return fallback;
+}
+
+function triggerBlobDownload(
+  content: string,
+  mimeType: string,
+  filename: string,
+  pendingRevokes?: Set<{ timer: ReturnType<typeof setTimeout>; url: string }>,
+): boolean {
   if (
     typeof document === 'undefined' ||
     typeof document.createElement !== 'function' ||
@@ -102,12 +136,14 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
     const a = document.createElement('a');
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
+    let didClick = false;
     try {
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
       try {
         a.click();
+        didClick = true;
       } finally {
         try {
           if (a.parentNode) {
@@ -123,11 +159,20 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
     } catch {
       return false;
     } finally {
-      setTimeout(() => {
-        if (typeof URL.revokeObjectURL === 'function') {
-          URL.revokeObjectURL(url);
-        }
-      }, 1000);
+      if (didClick) {
+        const entry = {
+          url,
+          timer: setTimeout(() => {
+            if (typeof URL.revokeObjectURL === 'function') {
+              pendingRevokes?.delete(entry);
+              safeRevokeObjectUrl(url);
+            }
+          }, 1000),
+        };
+        pendingRevokes?.add(entry);
+      } else {
+        safeRevokeObjectUrl(url);
+      }
     }
   } catch {
     return false;
@@ -260,6 +305,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const [copyFailed, setCopyFailed] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRevokesRef = useRef<Set<{ timer: ReturnType<typeof setTimeout>; url: string }>>(
+    new Set(),
+  );
   const isOpenRef = useRef<boolean>(isOpen);
   const isMountedRef = useRef<boolean>(true);
   const openSessionRef = useRef<number>(0);
@@ -269,9 +317,15 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const pendingRevokes = pendingRevokesRef.current;
     return () => {
       isMountedRef.current = false;
       openSessionRef.current += 1;
+      for (const entry of pendingRevokes) {
+        clearTimeout(entry.timer);
+        safeRevokeObjectUrl(entry.url);
+      }
+      pendingRevokes.clear();
     };
   }, []);
 
@@ -329,7 +383,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     : '—';
   const regionDateLabel = t('snapshotRegionLabel', { date: dateStamp });
 
-  const shareUrl = typeof window !== 'undefined' && window.location?.href ? window.location.href : 'https://fb.netdev.be';
+  const shareUrl = getSafeShareUrl();
   const summaryText = [
     `🚴 ${t('appTitle')} (${dateStamp})`,
     `${t('snapshotYtd')}: ${ytdStr}`,
@@ -469,7 +523,12 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     });
     try {
       const csv = formatCorridorReportAsCsv(corridorReport);
-      triggerBlobDownload(csv, 'text/csv;charset=utf-8', `brussels-bike-corridors-${dateStamp}.csv`);
+      triggerBlobDownload(
+        csv,
+        'text/csv;charset=utf-8',
+        `brussels-bike-corridors-${dateStamp}.csv`,
+        pendingRevokesRef.current,
+      );
     } catch {
       // Export unavailable when report or DOM APIs are restricted
     }
@@ -487,6 +546,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
         json,
         'application/json;charset=utf-8',
         `brussels-bike-corridors-${dateStamp}.json`,
+        pendingRevokesRef.current,
       );
     } catch {
       // Export unavailable when report or DOM APIs are restricted

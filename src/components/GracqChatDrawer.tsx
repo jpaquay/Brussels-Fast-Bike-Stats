@@ -27,7 +27,8 @@ const IMAGE_REQUEST_TIMEOUT_MS = 45_000;
 const MAX_CLIENT_HISTORY_TURNS = 6;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const RESIDUAL_ENCODED_DANGEROUS_RE = /%2e|%5c|%[01][0-9a-f]|%7f|%c2%[89][0-9a-f]/i;
 
 function containsTraversalOrControl(raw: string): boolean {
   if (CONTROL_CHAR_RE.test(raw)) return true;
@@ -49,7 +50,7 @@ function containsTraversalOrControl(raw: string): boolean {
     current.includes('..') ||
     current.includes('\\') ||
     CONTROL_CHAR_RE.test(current) ||
-    /%2e|%5c/i.test(current)
+    RESIDUAL_ENCODED_DANGEROUS_RE.test(current)
   );
 }
 
@@ -132,7 +133,10 @@ export function formatSafeMapUrlsSection(urls: unknown, heading: string): string
   );
   if (safeUrls.length === 0) return '';
   const list = safeUrls.map((u) => `- ${u}`).join('\n');
-  const cleanHeading = typeof heading === 'string' ? heading.trim() : '';
+  const cleanHeading =
+    typeof heading === 'string'
+      ? heading.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\*/g, '').trim()
+      : '';
   return cleanHeading ? `\n\n**${cleanHeading}**\n${list}` : `\n\n${list}`;
 }
 
@@ -199,6 +203,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const activeRequestRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
+  const isSubmittingRef = useRef(false);
   const prevIsOpenRef = useRef(isOpen);
   const isMountedRef = useRef(true);
 
@@ -206,6 +211,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      isSubmittingRef.current = false;
       requestIdRef.current += 1;
       activeRequestRef.current?.abort();
       activeRequestRef.current = null;
@@ -240,6 +246,7 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
     const wasOpen = prevIsOpenRef.current;
     prevIsOpenRef.current = isOpen;
     if (wasOpen && !isOpen) {
+      isSubmittingRef.current = false;
       requestIdRef.current += 1;
       activeRequestRef.current?.abort();
       activeRequestRef.current = null;
@@ -304,8 +311,9 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
   ) => {
     if (e) e.preventDefault();
     const text = (forceInput ?? chatInput).trim();
-    if (!text || isLoading) return;
+    if (!text || isLoading || isSubmittingRef.current) return;
 
+    isSubmittingRef.current = true;
     trackEvent('ai_ask', {
       chat_mode: chatMode,
       prompt_type: type,
@@ -352,7 +360,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
+        if (currentRequestId === requestIdRef.current) {
+          isSubmittingRef.current = false;
+          if (isMountedRef.current) setIsLoading(false);
+        }
       }
       return;
     }
@@ -392,7 +403,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
         if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
         setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
       } finally {
-        if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
+        if (currentRequestId === requestIdRef.current) {
+          isSubmittingRef.current = false;
+          if (isMountedRef.current) setIsLoading(false);
+        }
       }
       return;
     }
@@ -438,7 +452,10 @@ export const GracqChatDrawer: React.FC<GracqChatDrawerProps> = ({
       if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
       setChatMessages((prev) => [...prev, { role: 'model', text: t('gracqError'), isError: true }]);
     } finally {
-      if (isMountedRef.current && currentRequestId === requestIdRef.current) setIsLoading(false);
+      if (currentRequestId === requestIdRef.current) {
+        isSubmittingRef.current = false;
+        if (isMountedRef.current) setIsLoading(false);
+      }
     }
   };
 
