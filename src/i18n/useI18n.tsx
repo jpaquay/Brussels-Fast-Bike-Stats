@@ -35,21 +35,31 @@ export interface I18nContextValue {
   localizeMomentum: (status: SurgeStatus | string) => string;
 }
 
-const BIDI_OR_WS_CLASS = '\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\s';
+const BIDI_OR_WS_CLASS = '\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\s';
+const ZERO_DIGIT_CLASS = '0\\u0660\\u06f0\\u0966';
+const NON_ZERO_DIGIT_CLASS = '1-9\\u0661-\\u0669\\u06f1-\\u06f9\\u0967-\\u096f';
+const ANY_DIGIT_RE = new RegExp(`[${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]`);
+const NON_ZERO_DIGIT_RE = new RegExp(`[${NON_ZERO_DIGIT_CLASS}]`);
+const LEADING_MINUS_ZERO_RE = new RegExp(
+  `^([^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*)[-\\u2212](?=[^${ZERO_DIGIT_CLASS}${NON_ZERO_DIGIT_CLASS}]*[${ZERO_DIGIT_CLASS}])`,
+);
+const TRAILING_MINUS_ZERO_RE = new RegExp(`[-\\u2212]([${BIDI_OR_WS_CLASS}]*)$`);
 const ACCOUNTING_ZERO_RE = new RegExp(
-  `^([${BIDI_OR_WS_CLASS}]*)\\(([^()]*0[^()]*)\\)([${BIDI_OR_WS_CLASS}]*)$`,
+  `^([${BIDI_OR_WS_CLASS}]*)\\(([^()]*[${ZERO_DIGIT_CLASS}][^()]*)\\)([${BIDI_OR_WS_CLASS}]*)$`,
 );
 
 function stripFormattedNegativeZero(formatted: string): string {
-  if (!/\d/.test(formatted) || /[1-9]/.test(formatted)) return formatted;
-  if (/[-\u2212]/.test(formatted)) {
-    return formatted.replace(/^([^\d]*)[-\u2212](?=[^\d]*0)/, '$1');
+  if (!ANY_DIGIT_RE.test(formatted) || NON_ZERO_DIGIT_RE.test(formatted)) return formatted;
+  let next = formatted;
+  if (/[-\u2212]/.test(next)) {
+    next = next.replace(LEADING_MINUS_ZERO_RE, '$1');
+    next = next.replace(TRAILING_MINUS_ZERO_RE, '$1');
   }
-  const accountingZero = ACCOUNTING_ZERO_RE.exec(formatted);
+  const accountingZero = ACCOUNTING_ZERO_RE.exec(next);
   if (accountingZero) {
-    return `${accountingZero[1]}${accountingZero[2]}${accountingZero[3]}`;
+    next = `${accountingZero[1]}${accountingZero[2]}${accountingZero[3]}`;
   }
-  return formatted;
+  return next;
 }
 
 function safeFormatNumber(
@@ -103,22 +113,31 @@ function parseExplicitLang(raw: string | null | undefined): SupportedLang | null
   return match ? (match[1] as SupportedLang) : null;
 }
 
+function parseFirstExplicitLang(values: string[]): SupportedLang | null {
+  for (const raw of values) {
+    const parsed = parseExplicitLang(raw);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 function readUrlLang(): SupportedLang | null {
   if (typeof window === 'undefined') return null;
   try {
     const search = typeof window.location?.search === 'string' ? window.location.search : '';
     const params = new URLSearchParams(search);
-    const searchRaw = params.get('lang');
-    const fromSearch = parseExplicitLang(searchRaw);
+    const searchValues = params.getAll('lang');
+    const fromSearch = parseFirstExplicitLang(searchValues);
     if (fromSearch) return fromSearch;
-    if ((!searchRaw || !searchRaw.trim()) && typeof window.location?.hash === 'string') {
+    const hasNonEmptySearchLang = searchValues.some((v) => v.trim().length > 0);
+    if (!hasNonEmptySearchLang && typeof window.location?.hash === 'string') {
       const hash = window.location.hash;
       const qIdx = hash.indexOf('?');
       if (qIdx !== -1) {
         const afterQ = hash.slice(qIdx + 1);
         const fragIdx = afterQ.indexOf('#');
         const hashQuery = fragIdx === -1 ? afterQ : afterQ.slice(0, fragIdx);
-        return parseExplicitLang(new URLSearchParams(hashQuery).get('lang'));
+        return parseFirstExplicitLang(new URLSearchParams(hashQuery).getAll('lang'));
       }
     }
     return null;
@@ -137,6 +156,34 @@ function readStoredLang(): SupportedLang | null {
   }
 }
 
+function readNavigatorLang(): SupportedLang | null {
+  if (typeof navigator === 'undefined') return null;
+  try {
+    const primary = navigator.language;
+    const parsed = parseExplicitLang(primary);
+    if (parsed) return parsed;
+  } catch {
+    // Ignore restricted navigator.language access errors
+  }
+  try {
+    const list = navigator.languages;
+    if (list && typeof list.length === 'number' && Number.isFinite(list.length)) {
+      const maxEntries = Math.min(Math.max(0, Math.floor(list.length)), 32);
+      for (let i = 0; i < maxEntries; i += 1) {
+        try {
+          const parsed = parseExplicitLang(list[i]);
+          if (parsed) return parsed;
+        } catch {
+          // Ignore individual throwing entries
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted navigator.languages access errors
+  }
+  return null;
+}
+
 export function resolveInitialLang(): SupportedLang {
   const fromUrl = readUrlLang();
   if (fromUrl) return fromUrl;
@@ -144,13 +191,8 @@ export function resolveInitialLang(): SupportedLang {
   const fromStorage = readStoredLang();
   if (fromStorage) return fromStorage;
 
-  try {
-    if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
-      return normalizeLang(navigator.language);
-    }
-  } catch {
-    // Ignore restricted navigator access errors
-  }
+  const fromNavigator = readNavigatorLang();
+  if (fromNavigator) return fromNavigator;
 
   return DEFAULT_LANG;
 }
@@ -245,7 +287,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         const safePath = url.pathname.startsWith('//')
           ? `/${url.pathname.replace(/^\/+/, '')}`
-          : url.pathname;
+          : url.pathname || '/';
         window.history.replaceState({}, '', `${safePath}${url.search}${nextHash}`);
       } catch {
         // Ignore history restrictions

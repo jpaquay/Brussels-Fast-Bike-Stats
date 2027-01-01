@@ -9,7 +9,7 @@ export interface CounterPhotoInfo {
   lng: number;
 }
 
-export const COUNTER_PHOTOS: { [key: string]: CounterPhotoInfo } = {
+const RAW_COUNTER_PHOTOS: { [key: string]: CounterPhotoInfo } = {
   'CB1101': {
     photo: '/images/counters/CB1101.webp',
     caption: 'Avenue des Arts 26 (Inner Ring Cycle Highway)',
@@ -191,3 +191,10 @@ export const COUNTER_PHOTOS: { [key: string]: CounterPhotoInfo } = {
     lng: 4.3180
   }
 };
+
+export const COUNTER_PHOTOS: { [key: string]: CounterPhotoInfo } = Object.freeze(
+  Object.keys(RAW_COUNTER_PHOTOS).reduce((acc, key) => {
+    acc[key] = Object.freeze(RAW_COUNTER_PHOTOS[key]);
+    return acc;
+  }, Object.create(null) as { [key: string]: CounterPhotoInfo })
+);
