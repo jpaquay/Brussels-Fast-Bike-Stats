@@ -570,11 +570,30 @@ export default function App() {
     if (!trigger) return;
     privacyTriggerRef.current = null;
     const restoreFocus = () => {
+      let insideHiddenAncestor = false;
+      if (typeof trigger.closest === 'function') {
+        try {
+          insideHiddenAncestor = Boolean(trigger.closest('[hidden], [inert], [aria-hidden="true"]'));
+        } catch {
+          insideHiddenAncestor = false;
+        }
+      }
+      let isAriaHidden = false;
+      if (typeof trigger.getAttribute === 'function') {
+        try {
+          isAriaHidden = trigger.getAttribute('aria-hidden') === 'true';
+        } catch {
+          isAriaHidden = false;
+        }
+      }
       if (
         trigger.isConnected &&
         !trigger.hasAttribute('disabled') &&
-        (typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0) &&
-        !trigger.closest?.('[inert], [aria-hidden="true"]')
+        !trigger.hasAttribute('hidden') &&
+        !trigger.hasAttribute('inert') &&
+        !isAriaHidden &&
+        typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0 &&
+        !insideHiddenAncestor
       ) {
         try {
           trigger.focus();

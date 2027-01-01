@@ -996,7 +996,13 @@ export function MapTab({
               onChange={(e) => handleSearchChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent?.isComposing || e.nativeEvent?.keyCode === 229) return;
-                if (e.key === 'Escape' && searchQuery) {
+                if (
+                  e.key === 'Escape' &&
+                  searchQuery &&
+                  !e.altKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey
+                ) {
                   e.preventDefault();
                   e.stopPropagation();
                   handleSearchChange('');

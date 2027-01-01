@@ -71,20 +71,28 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
     if (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
       return true;
     }
-    if (el.isContentEditable === true) {
-      return true;
+    try {
+      if (el.isContentEditable === true) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile or cross-origin isContentEditable getters
     }
     if (typeof el.getAttribute === 'function') {
-      const contentEditable = el.getAttribute('contenteditable');
-      if (typeof contentEditable === 'string') {
-        const normalized = contentEditable.trim().toLowerCase();
-        if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+      try {
+        const contentEditable = el.getAttribute('contenteditable');
+        if (typeof contentEditable === 'string') {
+          const normalized = contentEditable.trim().toLowerCase();
+          if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+            return true;
+          }
+        }
+        const role = el.getAttribute('role');
+        if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
           return true;
         }
-      }
-      const role = el.getAttribute('role');
-      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) {
-        return true;
+      } catch {
+        // Ignore getAttribute errors in synthetic or cross-origin DOM nodes
       }
     }
     if (typeof el.closest === 'function') {
