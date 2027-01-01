@@ -525,8 +525,15 @@ export function filterVisibleYears(
   activeYears: readonly string[]
 ): string[] {
   if (!Array.isArray(years)) return [];
-  if (!Array.isArray(activeYears) || activeYears.length === 0) return [...years];
-  return years.filter((yr) => activeYears.includes(yr));
+  const safeYears = years.filter(
+    (yr): yr is string => typeof yr === 'string' && yr.trim().length > 0
+  );
+  if (!Array.isArray(activeYears) || activeYears.length === 0) return safeYears;
+  const activeSet = new Set(
+    activeYears.filter((yr): yr is string => typeof yr === 'string' && yr.trim().length > 0)
+  );
+  if (activeSet.size === 0) return [];
+  return safeYears.filter((yr) => activeSet.has(yr));
 }
 
 export interface TemperatureVolumeImpact {

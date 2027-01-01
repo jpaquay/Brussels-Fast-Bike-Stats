@@ -177,12 +177,13 @@ export function parseGoAwayDelayMs(timeLeft?: string | null): number {
  * Merge an incremental transcription chunk into the active turn buffer.
  */
 export function mergeTranscriptChunk(previous: string, incoming: string): string {
-  const cleanIncoming = incoming.trim();
-  if (!cleanIncoming) return previous;
-  if (!previous) return cleanIncoming;
-  if (cleanIncoming.startsWith(previous)) return cleanIncoming;
-  const needsSpace = !/[\s\n]$/.test(previous) && !/^[,.;:!?]/.test(cleanIncoming);
-  return needsSpace ? `${previous} ${cleanIncoming}` : `${previous}${cleanIncoming}`;
+  const safePrevious = typeof previous === 'string' ? previous : '';
+  const cleanIncoming = typeof incoming === 'string' ? incoming.trim() : '';
+  if (!cleanIncoming) return safePrevious;
+  if (!safePrevious) return cleanIncoming;
+  if (cleanIncoming.startsWith(safePrevious)) return cleanIncoming;
+  const needsSpace = !/[\s\n]$/.test(safePrevious) && !/^[,.;:!?]/.test(cleanIncoming);
+  return needsSpace ? `${safePrevious} ${cleanIncoming}` : `${safePrevious}${cleanIncoming}`;
 }
 
 /**
@@ -196,10 +197,18 @@ export function applyTranscriptTurnChunk(
   incomingText: string,
   finished: boolean
 ): string {
-  const base = finishedRef.current ? '' : textRef.current;
+  const hasTextRef = Boolean(textRef && typeof textRef === 'object');
+  const hasFinishedRef = Boolean(finishedRef && typeof finishedRef === 'object');
+  const wasFinished = hasFinishedRef ? Boolean(finishedRef.current) : false;
+  const currentText = hasTextRef && typeof textRef.current === 'string' ? textRef.current : '';
+  const base = wasFinished ? '' : currentText;
   const merged = mergeTranscriptChunk(base, incomingText);
-  textRef.current = merged;
-  finishedRef.current = finished;
+  if (hasTextRef) {
+    textRef.current = merged;
+  }
+  if (hasFinishedRef) {
+    finishedRef.current = Boolean(finished);
+  }
   return merged;
 }
 
