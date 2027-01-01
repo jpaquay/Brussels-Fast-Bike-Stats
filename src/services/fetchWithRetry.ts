@@ -70,6 +70,15 @@ function safeErrorMessage(err: unknown): string {
   }
 }
 
+function safeIsAborted(signal?: AbortSignal | null): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return false;
+  }
+}
+
 function createAbortError(signal?: AbortSignal | null): Error {
   let reason: unknown;
   try {
@@ -86,7 +95,7 @@ function createAbortError(signal?: AbortSignal | null): Error {
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
-  if (signal?.aborted) {
+  if (safeIsAborted(signal)) {
     return Promise.reject(createAbortError(signal));
   }
   if (!Number.isFinite(ms) || ms <= 0) {
@@ -113,14 +122,14 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
     }, boundedMs);
     try {
       signal?.addEventListener?.('abort', onAbort, { once: true });
-      if (signal?.aborted) {
+      if (safeIsAborted(signal)) {
         onAbort();
       }
     } catch {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        if (signal?.aborted) {
+        if (safeIsAborted(signal)) {
           reject(createAbortError(signal));
         } else {
           resolve();
@@ -158,7 +167,7 @@ export async function fetchWithRetry(
       : 0;
   const callerSignal = safeInit.signal;
 
-  if (callerSignal?.aborted) {
+  if (safeIsAborted(callerSignal)) {
     throw createAbortError(callerSignal);
   }
 
@@ -201,7 +210,7 @@ export async function fetchWithRetry(
             attemptController?.abort(reason);
           };
           callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
-          if (callerSignal.aborted) {
+          if (safeIsAborted(callerSignal)) {
             cleanupAttempt();
             throw createAbortError(callerSignal);
           }
@@ -218,7 +227,7 @@ export async function fetchWithRetry(
       const response = await fetch(url, requestInit);
       cleanupAttempt();
 
-      if (callerSignal?.aborted) {
+      if (safeIsAborted(callerSignal)) {
         cancelResponseBody(response);
         throw createAbortError(callerSignal);
       }
@@ -241,7 +250,7 @@ export async function fetchWithRetry(
       cleanupAttempt();
 
       // Caller cancellation always wins — never retry.
-      if (callerSignal?.aborted || (isAbortError(err) && !timedOut)) {
+      if (safeIsAborted(callerSignal) || (isAbortError(err) && !timedOut)) {
         throw isAbortError(err) ? err : createAbortError(callerSignal);
       }
 

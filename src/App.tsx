@@ -79,13 +79,32 @@ function safeRemoveStorageKey(key: string): void {
 
 function isQuotaExceededError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const e = err as { name?: unknown; code?: unknown };
-  return (
-    e.name === 'QuotaExceededError' ||
-    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
-    e.code === 22 ||
-    e.code === 1014
-  );
+  try {
+    const e = err as { name?: unknown; code?: unknown };
+    return (
+      e.name === 'QuotaExceededError' ||
+      e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      e.code === 22 ||
+      e.code === 1014
+    );
+  } catch {
+    return false;
+  }
+}
+
+function cancelResponseBody(response: unknown): void {
+  if (!response || typeof response !== 'object') return;
+  try {
+    const body = (response as { body?: { cancel?: () => unknown } }).body;
+    if (body && typeof body.cancel === 'function') {
+      const result = body.cancel();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort stream cleanup
+  }
 }
 
 function evictSwrCacheForQuota(targetKey: string): void {
@@ -111,26 +130,53 @@ function evictSwrCacheForQuota(targetKey: string): void {
 
 export function isValidWeatherCachePayload(payload: unknown): payload is BrusselsWeatherReport {
   if (!isPlainObject(payload)) return false;
-  return (
-    typeof payload.temperature === 'number' &&
-    Number.isFinite(payload.temperature) &&
-    typeof payload.rideabilityScore === 'number' &&
-    Number.isFinite(payload.rideabilityScore)
-  );
+  if (
+    typeof payload.temperature !== 'number' ||
+    !Number.isFinite(payload.temperature) ||
+    typeof payload.rideabilityScore !== 'number' ||
+    !Number.isFinite(payload.rideabilityScore)
+  ) {
+    return false;
+  }
+  if (payload.hourly !== undefined && !Array.isArray(payload.hourly)) return false;
+  if (payload.gearTips !== undefined && !Array.isArray(payload.gearTips)) return false;
+  if (payload.condition !== undefined && typeof payload.condition !== 'string') return false;
+  if (
+    payload.windSpeed !== undefined &&
+    (typeof payload.windSpeed !== 'number' || !Number.isFinite(payload.windSpeed))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isValidBikesCachePayload(
   payload: unknown,
 ): payload is { data: any; observedAt: string | null } {
   if (!isPlainObject(payload)) return false;
-  return isPlainObject(payload.data);
+  if (!isPlainObject(payload.data)) return false;
+  try {
+    if (Object.keys(payload.data).length === 0) return false;
+  } catch {
+    return false;
+  }
+  if (
+    payload.observedAt !== undefined &&
+    payload.observedAt !== null &&
+    typeof payload.observedAt !== 'string'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function readSwrCache<T>(
   key: string,
   validator?: (payload: unknown) => payload is T,
 ): T | null {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || typeof key !== 'string' || key.trim().length === 0) {
+    return null;
+  }
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
@@ -158,7 +204,14 @@ export function readSwrCache<T>(
 }
 
 export function writeSwrCache<T>(key: string, payload: T): boolean {
-  if (typeof window === 'undefined' || !isPlainObject(payload)) return false;
+  if (
+    typeof window === 'undefined' ||
+    typeof key !== 'string' ||
+    key.trim().length === 0 ||
+    !isPlainObject(payload)
+  ) {
+    return false;
+  }
   let serialized: string;
   try {
     serialized = JSON.stringify({ savedAt: Date.now(), payload });
@@ -430,7 +483,7 @@ export default function App() {
 
   // Offline / stale telemetry tracking
   const [isOffline, setIsOffline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+    typeof navigator !== 'undefined' && navigator.onLine === false,
   );
 
   // Real-time streaming toggle state (OFF BY DEFAULT per user request)
@@ -472,7 +525,11 @@ export default function App() {
     }
     if (!dlg.open) {
       if (typeof dlg.showModal === 'function') {
-        dlg.showModal();
+        try {
+          dlg.showModal();
+        } catch {
+          dlg.setAttribute('open', '');
+        }
       } else {
         dlg.setAttribute('open', '');
       }
@@ -637,7 +694,12 @@ export default function App() {
         { signal: controller.signal },
         { retries: 1, timeoutMs: 8000 },
       );
+      if (controller.signal.aborted) {
+        cancelResponseBody(res);
+        return;
+      }
       if (!res.ok) {
+        cancelResponseBody(res);
         setRealWeather((prev) =>
           prev
             ? { ...prev, stale: true, source: prev.source === 'fallback' ? 'fallback' : 'stale-cache' }
@@ -689,6 +751,9 @@ export default function App() {
         { signal: controller.signal },
         { retries: 1, timeoutMs: 8000 },
       );
+      if (controller.signal.aborted || !res.ok) {
+        cancelResponseBody(res);
+      }
       if (controller.signal.aborted) return;
       if (!res.ok) {
         setBikeDataSource('fallback');
@@ -697,7 +762,7 @@ export default function App() {
       const srcHeader = res.headers.get('X-Data-Source');
       const data = await res.json();
       if (controller.signal.aborted) return;
-      if (isPlainObject(data?.data)) {
+      if (isPlainObject(data?.data) && Object.keys(data.data).length > 0) {
         setBikeDataSource(srcHeader || 'live');
         setBikeData(data.data);
         const requestDate =
@@ -715,6 +780,10 @@ export default function App() {
         const observed = requestDate || latestCntTime;
         setBikeObservedAt(observed);
         writeSwrCache(FB_SWR_BIKES_KEY, { data: data.data, observedAt: observed });
+      } else {
+        setBikeDataSource((prev) =>
+          prev === 'cache' || prev === 'stale-cache' ? 'stale-cache' : 'fallback',
+        );
       }
     } catch (err) {
       if (isAbortError(err)) return;
@@ -751,7 +820,14 @@ export default function App() {
           { signal: devicesController.signal },
           { retries: 1, timeoutMs: 8000 },
         );
-        if (!res.ok) return;
+        if (cancelled || devicesController.signal.aborted) {
+          cancelResponseBody(res);
+          return;
+        }
+        if (!res.ok) {
+          cancelResponseBody(res);
+          return;
+        }
         const data = await res.json();
         if (!cancelled && !devicesController.signal.aborted && Array.isArray(data?.features)) {
           setDevicesList(data.features);
@@ -1874,9 +1950,19 @@ export default function App() {
 
       {/* Lazy-Loaded Gracq AI Agent Fixed Slide-Over Drawer Panel */}
       {hasOpenedChat && (
-        <Suspense fallback={null}>
-          <GracqChatDrawer isOpen={isChatOpen} onClose={closeChatDrawer} isDark={isDark} />
-        </Suspense>
+        <ErrorBoundary
+          resetKey={isChatOpen ? 'chat-open' : 'chat-closed'}
+          isDark={isDark}
+          fallbackTitle={t('errorBoundaryTitle')}
+          fallbackDescription={t('errorBoundaryDescription')}
+          retryLabel={t('errorBoundaryRetry')}
+          reloadLabel={t('errorBoundaryReload')}
+          headingId="gracq-error-boundary-heading"
+        >
+          <Suspense fallback={null}>
+            <GracqChatDrawer isOpen={isChatOpen} onClose={closeChatDrawer} isDark={isDark} />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Info & Data Sources Modal (ARIA + Escape + Focus Trap + Backdrop Handler) */}
@@ -2038,44 +2124,64 @@ export default function App() {
 
       {/* Shareable Brussels Bike Pulse Snapshot & Open-Data Export Modal */}
       {hasOpenedShareModal && (
-        <Suspense fallback={null}>
-          <ShareSnapshotModal
-            isOpen={showShareModal}
-            onClose={() => setShowShareModal(false)}
-            isDark={isDark}
-            ytdTotal={dashboardMetrics.reconciledYtdTotal}
-            todayTotal={dashboardMetrics.effectiveTodayCount}
-            hourTotal={dashboardMetrics.effectiveHourCount}
-            weather={realWeather}
-            corridorReport={corridorReport}
-            selectedStationId={selectedCounterId || undefined}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKey={showShareModal ? 'share-open' : 'share-closed'}
+          isDark={isDark}
+          fallbackTitle={t('errorBoundaryTitle')}
+          fallbackDescription={t('errorBoundaryDescription')}
+          retryLabel={t('errorBoundaryRetry')}
+          reloadLabel={t('errorBoundaryReload')}
+          headingId="share-error-boundary-heading"
+        >
+          <Suspense fallback={null}>
+            <ShareSnapshotModal
+              isOpen={showShareModal}
+              onClose={() => setShowShareModal(false)}
+              isDark={isDark}
+              ytdTotal={dashboardMetrics.reconciledYtdTotal}
+              todayTotal={dashboardMetrics.effectiveTodayCount}
+              hourTotal={dashboardMetrics.effectiveHourCount}
+              weather={realWeather}
+              corridorReport={corridorReport}
+              selectedStationId={selectedCounterId || undefined}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Counter Details Modal Drawer with Direct Counter Selector */}
       {showDetailsModal && selectedCounterId && (
-        <Suspense fallback={null}>
-          <CounterDetails
-            counterId={selectedCounterId}
-            counterMeta={selectedCounterMeta}
-            liveCount={bikeData?.[selectedCounterId]}
-            onClose={() => {
-              setShowDetailsModal(false);
-              setSelectedCounterId('');
-              setSelectedCounterMeta(null);
-              syncDeepLinkUrl({
-                tab: activeTab,
-                station: '',
-                compare: compareCounterId,
-                lang,
-              });
-            }}
-            onSelectCounter={(cId) => handleSelectCounter(cId, undefined, 'counter_details')}
-            onCompareStation={handleCompareCounter}
-            isDark={isDark}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKey={selectedCounterId}
+          isDark={isDark}
+          fallbackTitle={t('errorBoundaryTitle')}
+          fallbackDescription={t('errorBoundaryDescription')}
+          retryLabel={t('errorBoundaryRetry')}
+          reloadLabel={t('errorBoundaryReload')}
+          headingId="counter-details-error-boundary-heading"
+        >
+          <Suspense fallback={null}>
+            <CounterDetails
+              counterId={selectedCounterId}
+              counterMeta={selectedCounterMeta}
+              liveCount={getOwnBikeEntry(bikeData, selectedCounterId) ?? undefined}
+              onClose={() => {
+                setShowDetailsModal(false);
+                setSelectedCounterId('');
+                setSelectedCounterMeta(null);
+                syncDeepLinkUrl({
+                  tab: activeTab,
+                  station: '',
+                  compare: compareCounterId,
+                  lang,
+                });
+              }}
+              onSelectCounter={(cId) => handleSelectCounter(cId, undefined, 'counter_details')}
+              onCompareStation={handleCompareCounter}
+              isDark={isDark}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Accessible Native Privacy <dialog> */}

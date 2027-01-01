@@ -90,8 +90,12 @@ export function pruneCacheDirIfNeeded(
       }
     }
 
+    const protectedSet =
+      protectedFiles && typeof protectedFiles.has === 'function'
+        ? protectedFiles
+        : PROTECTED_CACHE_FILES;
     const entries = rawNames
-      .filter((name) => name.endsWith('.json') && !protectedFiles.has(name))
+      .filter((name) => name.endsWith('.json') && !protectedSet.has(name))
       .map((name) => {
         const fullPath = path.join(dirPath, name);
         try {
@@ -790,7 +794,9 @@ export function computeReconciledStats(
         .slice(0, MAX_SNAPSHOT_FILES_READ);
       for (const file of files) {
         try {
-          const snap = JSON.parse(fs.readFileSync(path.join(SNAPSHOT_DIR, file), 'utf-8'));
+          const snapPath = path.join(SNAPSHOT_DIR, file);
+          if (!fs.lstatSync(snapPath).isFile()) continue;
+          const snap = JSON.parse(fs.readFileSync(snapPath, 'utf-8'));
           if (
             isPlainRecord(snap) &&
             typeof snap.date === 'string' &&
