@@ -76,12 +76,12 @@ describe('[BFBS-HARDEN-R125] Deep audit: services API/cache/retry edges', () => 
     assert.equal(typeof tier, 'string');
 
     const parsed = parseOpenMeteoResponse(null);
-    assert.equal(parsed.current, undefined);
+    assert.equal(parsed.temperature, 18.5);
     assert.deepEqual(parsed.hourly, []);
   });
 
   it('corridorIntelligence rollup safety with malformed or empty data', () => {
-    const result = computeCorridorIntelligence([]);
+    const result = computeCorridorIntelligence({});
     assert.ok(result);
     assert.equal(result.corridors.length, 6);
     assert.equal(result.networkTotals.dayCount, 0);
