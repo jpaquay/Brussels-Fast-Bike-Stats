@@ -446,6 +446,7 @@ export const STATION_DAILY_BASELINES: Record<string, number> = STATIONS.reduce(
 );
 
 export function getStationById(id: string): StationMetadata | undefined {
+  if (typeof id !== 'string') return undefined;
   return Object.prototype.hasOwnProperty.call(STATION_MAP, id) ? STATION_MAP[id] : undefined;
 }
 
@@ -461,11 +462,15 @@ export function isValidCounterId(id: string): boolean {
  * Validate a WGS84 coordinate pair, rejecting nullish, NaN, Infinity, or out-of-range values.
  */
 export function isValidCoordinate(coords: unknown): coords is StationCoordinates {
-  if (!coords || typeof coords !== 'object') return false;
-  const { lat, lng } = coords as { lat?: unknown; lng?: unknown };
-  if (typeof lat !== 'number' || typeof lng !== 'number') return false;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
-  return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  if (!coords || typeof coords !== 'object' || Array.isArray(coords)) return false;
+  try {
+    const { lat, lng } = coords as { lat?: unknown; lng?: unknown };
+    if (typeof lat !== 'number' || typeof lng !== 'number') return false;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+    return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -532,12 +537,20 @@ export function findNearestStations(
 
   const results: NearestStationResult[] = [];
   for (const station of stations) {
-    if (!station || !isValidCoordinate(station.coordinates)) continue;
-    const dist = calculateDistanceKm(origin, station.coordinates);
+    if (!station || typeof station !== 'object' || typeof station.id !== 'string') continue;
+    let coords: StationCoordinates;
+    try {
+      coords = station.coordinates;
+    } catch {
+      continue;
+    }
+    if (!isValidCoordinate(coords)) continue;
+    const dist = calculateDistanceKm(origin, coords);
     if (dist === null) continue;
+    const rounded = Math.round(dist * 1000) / 1000;
     results.push({
       station,
-      distanceKm: Math.round(dist * 1000) / 1000
+      distanceKm: rounded === 0 ? 0 : rounded
     });
   }
 
@@ -565,8 +578,16 @@ export function getStationBounds(
   let found = false;
 
   for (const station of stations) {
-    if (!station || !isValidCoordinate(station.coordinates)) continue;
-    const { lat, lng } = station.coordinates;
+    if (!station || typeof station !== 'object') continue;
+    let coords: StationCoordinates;
+    try {
+      coords = station.coordinates;
+    } catch {
+      continue;
+    }
+    if (!isValidCoordinate(coords)) continue;
+    const lat = coords.lat === 0 ? 0 : coords.lat;
+    const lng = coords.lng === 0 ? 0 : coords.lng;
     if (lat < minLat) minLat = lat;
     if (lat > maxLat) maxLat = lat;
     if (lng < minLng) minLng = lng;
