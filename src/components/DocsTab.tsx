@@ -56,6 +56,12 @@ const SWAGGER_LOAD_ERROR_FALLBACK = {
   nl: 'De interactieve API-verkenner kon niet worden geladen. U kunt de OpenAPI-specificatie nog steeds rechtstreeks downloaden.',
 } as const;
 
+const NEW_TAB_HINT_LABELS = {
+  en: 'Opens in a new tab',
+  fr: 'Ouvre dans un nouvel onglet',
+  nl: 'Opent in een nieuw tabblad',
+} as const;
+
 export function patchSwaggerAccessibility(container: HTMLElement | null, selectLabel: string): void {
   if (!container) return;
 
@@ -100,6 +106,21 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
     const hasHidden = typeof ariaHidden === 'string' && ariaHidden.trim().length > 0;
     if (!hasName && !hasHidden) {
       svg.setAttribute('aria-hidden', 'true');
+    }
+  });
+
+  // Ensure external Swagger links opening in a new tab include noopener noreferrer
+  container.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]').forEach((anchor) => {
+    const rawRel = anchor.getAttribute('rel');
+    const tokens = (typeof rawRel === 'string' ? rawRel : '')
+      .split(/\s+/)
+      .map((tok) => tok.trim().toLowerCase())
+      .filter(Boolean);
+    if (!tokens.includes('noopener')) tokens.push('noopener');
+    if (!tokens.includes('noreferrer')) tokens.push('noreferrer');
+    const nextRel = tokens.join(' ');
+    if (nextRel !== rawRel) {
+      anchor.setAttribute('rel', nextRel);
     }
   });
 }
@@ -196,6 +217,10 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         presetScript.src = '/vendor/swagger-ui/swagger-ui-standalone-preset.js';
         presetScript.onload = () => initSwagger();
         presetScript.onerror = () => markError();
+        cleanupListeners.push(() => {
+          presetScript.onload = null;
+          presetScript.onerror = null;
+        });
         document.head.appendChild(presetScript);
       } else {
         trackElementListener(existingPreset, 'load', () => initSwagger());
@@ -233,6 +258,10 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
       script.src = '/vendor/swagger-ui/swagger-ui-bundle.js';
       script.onload = () => ensurePresetThenInit();
       script.onerror = () => markError();
+      cleanupListeners.push(() => {
+        script.onload = null;
+        script.onerror = null;
+      });
       document.head.appendChild(script);
     } else {
       const win = window as unknown as {
@@ -273,9 +302,13 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
     return 'bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/30';
   };
 
-  const errorBannerText =
-    SWAGGER_LOAD_ERROR_FALLBACK[lang as keyof typeof SWAGGER_LOAD_ERROR_FALLBACK] ??
-    SWAGGER_LOAD_ERROR_FALLBACK.en;
+  const errorBannerText = Object.prototype.hasOwnProperty.call(SWAGGER_LOAD_ERROR_FALLBACK, lang)
+    ? SWAGGER_LOAD_ERROR_FALLBACK[lang as keyof typeof SWAGGER_LOAD_ERROR_FALLBACK]
+    : SWAGGER_LOAD_ERROR_FALLBACK.en;
+  const newTabHint = Object.prototype.hasOwnProperty.call(NEW_TAB_HINT_LABELS, lang)
+    ? NEW_TAB_HINT_LABELS[lang as keyof typeof NEW_TAB_HINT_LABELS]
+    : NEW_TAB_HINT_LABELS.en;
+  const newTabHintId = 'docs-new-tab-hint';
 
   return (
     <section
@@ -294,6 +327,9 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <span id={newTabHintId} className="sr-only">
+            {newTabHint}
+          </span>
           <a
             href="/api/export.csv"
             download="brussels-bike-counters-live.csv"
@@ -306,6 +342,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
             href="/api-docs/openapi.json"
             target="_blank"
             rel="noopener noreferrer"
+            aria-describedby={newTabHintId}
             onClick={() => trackEvent('cta_click', { cta_id: 'docs_openapi_json', tab_name: 'docs' })}
             className="px-3 py-1.5 min-h-[32px] inline-flex items-center bg-blue-100 text-blue-800 border border-blue-300 dark:bg-blue-500/20 dark:text-blue-300 dark:border-blue-500/30 font-bold text-xs rounded-xl hover:bg-blue-200 dark:hover:bg-blue-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:focus-visible:ring-blue-400 transition-all"
           >
@@ -362,6 +399,7 @@ export function DocsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
             href="/api-docs/openapi.json"
             target="_blank"
             rel="noopener noreferrer"
+            aria-describedby={newTabHintId}
             className="px-3 py-1.5 min-h-[32px] inline-flex items-center rounded-xl border font-bold bg-white dark:bg-black/30 border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           >
             {t('docsOpenApiBtn')}

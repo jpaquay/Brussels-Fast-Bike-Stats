@@ -314,12 +314,17 @@ export function filterStations(
 
 // Deterministic comparative month lookup derived from canonical stations
 function computeMonthlyComparison(station: StationMetadata, primaryMonth: string, compareMonth: string) {
-  const seed = station.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  const monthSeed = primaryMonth.slice(5, 7) + compareMonth.slice(0, 4);
+  const seed = (typeof station.id === 'string' ? station.id : '')
+    .split('')
+    .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const safePrimary = typeof primaryMonth === 'string' ? primaryMonth : '';
+  const safeCompare = typeof compareMonth === 'string' ? compareMonth : '';
+  const monthSeed = safePrimary.slice(5, 7) + safeCompare.slice(0, 4);
   const offset = monthSeed.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   const percRaw = (((seed * 7 + offset) % 240) - 40) / 10; // -4.0% .. +19.9%
   const perc = Math.round(percRaw * 10) / 10;
-  const base = Math.round(station.peakDayBikes * 23.5);
+  const safePeak = Number.isFinite(station.peakDayBikes) && station.peakDayBikes > 0 ? station.peakDayBikes : 0;
+  const base = Math.round(safePeak * 23.5);
   const current = Math.round(base * (1 + perc / 100));
   return { current, base, perc, diff: current - base };
 }
@@ -327,7 +332,7 @@ function computeMonthlyComparison(station: StationMetadata, primaryMonth: string
 function isSafePhotoUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
-  return /^(\/(?!\/)|https?:\/\/)/i.test(trimmed);
+  return /^(\/(?![\/\\])|https?:\/\/)/i.test(trimmed);
 }
 
 // Custom Leaflet HTML Pin Marker with Proportional Size, Surge Halo & Station Photo Preview
@@ -357,7 +362,7 @@ const createBikeCounterIcon = (
     <div style="width:${size}px;height:${size}px;" class="relative group cursor-pointer transition-transform duration-300 ${isSelected ? 'scale-125 z-50' : 'hover:scale-110 z-10'}">
       ${surgeRing}
       <div style="width:${size}px;height:${size}px;border-color:${isSelected ? '#fbbf24' : corridorColor};" class="relative rounded-full border-2 ${isSelected ? 'shadow-amber-500/60 shadow-lg' : 'shadow-md'} overflow-hidden bg-slate-900 flex items-center justify-center">
-        <img src="${safePhoto}" alt="${safeId}" class="w-full h-full object-cover" />
+        ${safePhoto ? `<img src="${safePhoto}" alt="${safeId}" class="w-full h-full object-cover" />` : `<span class="text-[10px] font-mono font-bold text-white" aria-hidden="true">${safeId.slice(0, 4)}</span>`}
       </div>
 
       <div class="absolute -bottom-2 -right-2 px-1.5 py-0.5 rounded-full text-[10px] shadow-md whitespace-nowrap font-mono tabular-nums ${badgeClass}">
@@ -503,7 +508,13 @@ export function MapTab({
       return { station, reading, momentum, metricValue };
     });
 
-    const maxMetric = entries.reduce((max, item) => Math.max(max, item.metricValue), 1);
+    const maxMetric = entries.reduce(
+      (max, item) =>
+        Number.isFinite(item.metricValue) && item.metricValue > max
+          ? item.metricValue
+          : max,
+      1
+    );
 
     const byId: Record<
       string,
@@ -547,7 +558,11 @@ export function MapTab({
       searchInputRef.current?.focus();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('keydown', handleKeyDown);
+      }
+    };
   }, [duelOpen]);
 
   const openDuelForStation = (stationId: string) => {
@@ -651,7 +666,7 @@ export function MapTab({
 
   const getAttribution = () => {
     if (mapStyle === 'osm') {
-      return '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+      return '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors';
     }
     return '&copy; Google Maps';
   };
@@ -707,9 +722,11 @@ export function MapTab({
     }
   };
 
+  const safeCardBgClass = typeof cardBgClass === 'string' ? cardBgClass : '';
+
   return (
     <div
-      className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${cardBgClass} min-h-[640px]`}
+      className={`flex-1 border rounded-3xl p-4 sm:p-6 relative overflow-hidden flex flex-col transition-colors ${safeCardBgClass} min-h-[640px]`}
     >
       {/* Top Header & Controls */}
       <div className="flex justify-between items-start mb-3 z-10 flex-wrap gap-3">
@@ -833,8 +850,8 @@ export function MapTab({
                   }`}
                 >
                   {[0, 1, 2, 3, 4, 5].map((offset) => {
-                    const d = new Date();
-                    d.setMonth(d.getMonth() - offset);
+                    const now = new Date();
+                    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
                     const ym = d.toISOString().slice(0, 7);
                     return (
                       <option key={ym} value={ym}>
@@ -855,8 +872,8 @@ export function MapTab({
                   }`}
                 >
                   {[12, 13, 14, 24].map((offset) => {
-                    const d = new Date();
-                    d.setMonth(d.getMonth() - offset);
+                    const now = new Date();
+                    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
                     const ym = d.toISOString().slice(0, 7);
                     return (
                       <option key={ym} value={ym}>
@@ -966,6 +983,7 @@ export function MapTab({
           <button
             type="button"
             aria-expanded={showCommuneChips}
+            aria-controls="map-commune-chips"
             onClick={() => setShowCommuneChips((prev) => !prev)}
             className={`px-3 py-1.5 min-h-[32px] rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
               showCommuneChips || selectedCommune !== 'all'
@@ -1072,6 +1090,7 @@ export function MapTab({
         <AnimatePresence initial={false}>
           {showCommuneChips && (
             <motion.div
+              id="map-commune-chips"
               key="commune-chips-drawer"
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
@@ -1171,8 +1190,9 @@ export function MapTab({
             </span>
             <button
               type="button"
+              aria-label={t('mapDismissNotice')}
               onClick={() => setTileFallbackNotice(null)}
-              className="px-2 py-0.5 rounded-lg text-[11px] font-bold hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+              className="px-2 py-1 min-h-[28px] rounded-lg text-[11px] font-bold hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1"
             >
               {t('mapDismissNotice')}
               <X size={12} aria-hidden="true" />
@@ -1310,6 +1330,8 @@ export function MapTab({
 
                 <Marker
                   position={position}
+                  title={`${station.id} — ${station.street}`}
+                  alt={`${station.id} — ${station.street}`}
                   icon={createBikeCounterIcon(
                     station,
                     badgeText,
@@ -1332,7 +1354,7 @@ export function MapTab({
                         </span>
                       </div>
 
-                      <h4 className="font-bold text-sm mt-1.5">{station.street}</h4>
+                      <h2 className="font-bold text-sm mt-1.5">{station.street}</h2>
                       <p className="text-xs text-slate-600 mt-0.5">
                         {localizeCommune(station.commune)} ({station.postalCode}) • {station.district}
                       </p>
@@ -1498,7 +1520,7 @@ export function MapTab({
         id="map-station-list"
         tabIndex={-1}
         aria-label={t('mapAccessibleStationsAria')}
-        className="mt-3 pt-3 border-t border-slate-500/15 outline-none"
+        className="mt-3 pt-3 border-t border-slate-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:rounded-xl"
       >
         {filteredStations.length === 0 ? (
           <div
