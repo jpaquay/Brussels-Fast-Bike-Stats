@@ -31,8 +31,8 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/export\.csv(\/|$)/i,
   /^\/api\/voice-config(\/|$)/i,
   /^\/api\/maps-loader\.js(\/|$)/i,
-  /^\/nd-analytics\.js$/i,
-  /^\/sw\.js$/i,
+  /^\/nd-analytics\.js(\/|$)/i,
+  /^\/sw\.js(\/|$)/i,
 ];
 
 const IMMUTABLE_ASSET_PATTERN = /^\/(?:assets|vendor\/swagger-ui)\//i;
@@ -108,7 +108,7 @@ function hasEncodedTraversal(pathname) {
     } catch {
       return true;
     }
-    if (decoded.includes('\\')) return true;
+    if (decoded.includes('\\') || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
     const collapsed = decoded.replace(/\/{2,}/g, '/');
     if (resolveDotSegments(decoded) !== collapsed) {
       return true;
@@ -206,13 +206,19 @@ function offlineResponse(message, isJson) {
       JSON.stringify({ error: message }),
       {
         status: 503,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
       },
     );
   }
   return new Response(message, {
     status: 503,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
   });
 }
 
@@ -278,20 +284,40 @@ async function networkFirstApi(request) {
     if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response))) {
       await cache.delete(request).catch(() => {});
     } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
+      let stamped = null;
+      let previousCached = null;
+      let deletedPrevious = false;
       try {
+        const existing = await cache.match(request).catch(() => null);
+        if (existing && typeof existing.clone === 'function') {
+          previousCached = existing.clone();
+        }
         const headers = new Headers(response.headers);
         headers.set('x-sw-cached-at', String(Date.now()));
-        const stamped = new Response(response.clone().body, {
+        stamped = new Response(response.clone().body, {
           status: response.status,
           statusText: response.statusText,
           headers,
         });
         // Delete existing key first so re-insertion refreshes LRU order.
         await cache.delete(request).catch(() => {});
+        deletedPrevious = true;
         await cache.put(request, stamped);
+        stamped = null;
+        previousCached = null;
         await trimApiCache(cache);
       } catch {
-        // Ignore storage quota or body-clone errors; still return live response.
+        // Cancel unused cloned stream and restore previous cached entry if put failed (e.g. quota).
+        try {
+          if (stamped && stamped.body && typeof stamped.body.cancel === 'function') {
+            stamped.body.cancel().catch(() => {});
+          }
+        } catch {
+          // Ignore stream cancel errors
+        }
+        if (deletedPrevious && previousCached) {
+          await cache.put(request, previousCached).catch(() => {});
+        }
       }
     } else if (response && response.status >= 500) {
       const fallback = await matchApiFallback(cache, request);

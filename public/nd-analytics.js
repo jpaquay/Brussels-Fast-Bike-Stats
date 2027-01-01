@@ -148,9 +148,13 @@
 
   var hasOwn = Object.prototype.hasOwnProperty;
   var EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
-  var ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%(?:25)*40[a-z0-9.-]+\.[a-z]{2,}/i;
-  var JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
+  var ENCODED_EMAIL_PII_RE =
+    /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
+  var JWT_PII_RE = /\beyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
+  var TOKEN_PII_RE = /\b(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,})\b/i;
   var IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+  var IPV6_PII_RE =
+    /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
 
   function safeGetOwn(obj, key) {
     if (!obj || typeof obj !== 'object') return { ok: false };
@@ -168,7 +172,9 @@
       EMAIL_PII_RE.test(val) ||
       ENCODED_EMAIL_PII_RE.test(val) ||
       JWT_PII_RE.test(val) ||
-      IPV4_PII_RE.test(val)
+      TOKEN_PII_RE.test(val) ||
+      IPV4_PII_RE.test(val) ||
+      IPV6_PII_RE.test(val)
     );
   }
 
