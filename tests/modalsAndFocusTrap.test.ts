@@ -32,11 +32,11 @@ describe('useFocusTrap & modal resilience regression checks', () => {
       path.join(process.cwd(), 'src', 'components', 'ShareSnapshotModal.tsx'),
       'utf8'
     );
-    assert.match(src, /function safeFinite/);
+    assert.match(src, /function safeNonNegative/);
     assert.match(src, /Number\.isFinite\(weather\.rideabilityScore\)/);
     assert.match(src, /Number\.isFinite\(weather\.temperature\)/);
     assert.match(src, /copyTimerRef/);
-    assert.match(src, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\)/);
+    assert.match(src, /setTimeout\(\(\) => \{\s*if \(typeof URL\.revokeObjectURL === 'function'\)/);
     assert.match(src, /useFocusTrap\(\{ isOpen, containerRef: dialogRef, onClose \}\)/);
   });
 
@@ -45,7 +45,7 @@ describe('useFocusTrap & modal resilience regression checks', () => {
       path.join(process.cwd(), 'src', 'components', 'StationDuelModal.tsx'),
       'utf8'
     );
-    assert.match(src, /daySum > 0 \? Math\.round\(\(summary\.day\.valueA \/ daySum\) \* 100\) : 50/);
+    assert.match(src, /Number\.isFinite\(daySum\) && daySum > 0\s*\? Math\.round\(\(summary\.day\.valueA \/ daySum\) \* 100\)\s*: 50/);
     assert.match(src, /copyTimerRef/);
     assert.match(src, /if \(controller\.signal\.aborted\) return;/);
     assert.match(src, /useFocusTrap\(\{ isOpen, containerRef: dialogRef, onClose \}\)/);
@@ -61,7 +61,7 @@ describe('useFocusTrap & modal resilience regression checks', () => {
       path.join(process.cwd(), 'src', 'components', 'CounterDetails.tsx'),
       'utf8'
     );
-    assert.match(counterSrc, /setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/);
+    assert.match(counterSrc, /setTimeout\(\(\) => \{\s*if \(typeof URL\.revokeObjectURL === 'function'\) \{\s*URL\.revokeObjectURL\(url\);\s*\}\s*\}, 1000\)/);
     assert.match(counterSrc, /replace\(\/\[\^a-zA-Z0-9_-\]\/g, '_'\)/);
 
     const analyticsSrc = fs.readFileSync(
