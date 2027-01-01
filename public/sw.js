@@ -76,13 +76,26 @@ function resolveDotSegments(pathname) {
   return joined || (hadLeadingSlash ? '/' : '');
 }
 
+function trimPathSegments(pathname) {
+  return pathname
+    .split('/')
+    .map((seg) => seg.trim())
+    .join('/');
+}
+
 function isBypassedPath(pathname) {
   if (typeof pathname !== 'string') return true;
-  const candidates = new Set([
-    pathname,
-    pathname.replace(/\/{2,}/g, '/'),
-    resolveDotSegments(pathname),
-  ]);
+  const addPathCandidates = (set, value) => {
+    const collapsed = value.replace(/\/{2,}/g, '/');
+    const trimmed = trimPathSegments(collapsed);
+    set.add(value);
+    set.add(collapsed);
+    set.add(resolveDotSegments(value));
+    set.add(trimmed);
+    set.add(resolveDotSegments(trimmed));
+  };
+  const candidates = new Set();
+  addPathCandidates(candidates, pathname);
   let current = pathname;
   for (let pass = 0; pass < 5; pass++) {
     let decoded;
@@ -91,9 +104,7 @@ function isBypassedPath(pathname) {
     } catch {
       return true;
     }
-    candidates.add(decoded);
-    candidates.add(decoded.replace(/\/{2,}/g, '/'));
-    candidates.add(resolveDotSegments(decoded));
+    addPathCandidates(candidates, decoded);
     if (decoded === current) break;
     current = decoded;
     if (pass === 4) {
@@ -123,9 +134,10 @@ function hasEncodedTraversal(pathname) {
     } catch {
       return true;
     }
-    if (decoded.includes('\\') || /[\u0000-\u001f\u007f]/.test(decoded)) return true;
+    if (decoded.includes('\\') || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff]/.test(decoded)) return true;
     const collapsed = decoded.replace(/\/{2,}/g, '/');
-    if (resolveDotSegments(decoded) !== collapsed) {
+    const trimmed = trimPathSegments(collapsed);
+    if (resolveDotSegments(decoded) !== collapsed || resolveDotSegments(trimmed) !== trimmed) {
       return true;
     }
     if (decoded === current) return false;
@@ -179,7 +191,7 @@ function isFreshEnough(response) {
 
 function isHtmlResponse(response) {
   const contentType = (response?.headers?.get('Content-Type') || '').toLowerCase();
-  return contentType.includes('text/html');
+  return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
 }
 
 function isCacheableBasicResponse(response) {
@@ -278,7 +290,7 @@ async function matchApiFallback(cache, request) {
   try {
     const cached = await cache.match(request);
     if (!cached) return null;
-    if (isFreshEnough(cached)) {
+    if (isFreshEnough(cached) && !isHtmlResponse(cached)) {
       return cached;
     }
     await cache.delete(request).catch(() => {});
