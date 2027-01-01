@@ -136,7 +136,7 @@ export function toSafeHelpHref(rawHref: unknown): string {
   const trimmed = rawHref.trim();
   if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return '#';
   if (trimmed.startsWith('/')) {
-    return trimmed.startsWith('//') ? '#' : trimmed;
+    return /^\/[\/\\]/.test(trimmed) ? '#' : trimmed;
   }
   try {
     const parsed = new URL(trimmed);
@@ -167,8 +167,9 @@ export function HelpTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
   const safeCardBgClass = typeof cardBgClass === 'string' ? cardBgClass : '';
   const subTextClass = isDark ? 'text-slate-300' : 'text-slate-700 font-medium';
   const descTextClass = isDark ? 'text-slate-400' : 'text-slate-600 font-medium';
-  const newTabHint =
-    NEW_TAB_HINT_LABELS[lang as keyof typeof NEW_TAB_HINT_LABELS] ?? NEW_TAB_HINT_LABELS.en;
+  const newTabHint = Object.prototype.hasOwnProperty.call(NEW_TAB_HINT_LABELS, lang)
+    ? NEW_TAB_HINT_LABELS[lang as keyof typeof NEW_TAB_HINT_LABELS]
+    : NEW_TAB_HINT_LABELS.en;
   const newTabHintId = 'help-new-tab-hint';
 
   return (
@@ -305,13 +306,14 @@ export function HelpTab({ isDark, cardBgClass }: { isDark: boolean; cardBgClass:
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           {HELP_ENDPOINTS.map((endpoint) => {
             const safeHref = toSafeHelpHref(endpoint.href);
+            const isExternal = endpoint.external && safeHref !== '#';
             return (
               <a
                 key={endpoint.labelKey}
                 href={safeHref}
-                target={endpoint.external ? '_blank' : undefined}
-                rel={endpoint.external ? 'noopener noreferrer' : undefined}
-                aria-describedby={endpoint.external ? newTabHintId : undefined}
+                target={isExternal ? '_blank' : undefined}
+                rel={isExternal ? 'noopener noreferrer' : undefined}
+                aria-describedby={isExternal ? newTabHintId : undefined}
                 download={endpoint.download}
                 onClick={() => {
                   if (endpoint.eventName === 'data_export') {
