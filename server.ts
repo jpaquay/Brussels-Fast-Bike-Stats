@@ -115,7 +115,10 @@ function cancelResponseBodySafe(res: unknown): void {
 
 async function readResponseTextBounded(res: Response, maxBytes: number): Promise<string | null> {
   const body = (res as { body?: ReadableStream<Uint8Array> | null }).body;
-  if (body && typeof body.getReader === "function" && !body.locked) {
+  if (body && typeof body.getReader === "function") {
+    if (body.locked) {
+      return null;
+    }
     const reader = body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: false });
     let totalBytes = 0;
@@ -208,7 +211,9 @@ function setBoundedMap<K, V extends { resetAt?: number; expiresAt?: number }>(
   maxEntries: number,
   now: number
 ): void {
-  if (!map.has(key) && map.size >= maxEntries) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
     for (const [k, v] of map.entries()) {
       const expiry = v.expiresAt ?? v.resetAt ?? 0;
       if (expiry <= now) {
@@ -243,7 +248,7 @@ function hasEmbeddedOrEmptyCredentials(rawUrl: string, parsed: URL): boolean {
 
 function parseStrictHostHeader(rawHost: string): string | null {
   const trimmed = rawHost.trim().toLowerCase();
-  if (!trimmed || trimmed.includes("@") || /[\s/\\?#]/.test(trimmed)) {
+  if (!trimmed || trimmed.includes("@") || trimmed.includes("..") || /[\s/\\?#]/.test(trimmed)) {
     return null;
   }
   const m = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/.exec(trimmed);
@@ -428,22 +433,52 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
     globalDailyResetAt = now + 86_400_000;
   }
 
-  const normalizeGuardPath = (raw: string): string => {
+  const normalizeGuardPath = (raw: string): string | null => {
     let current = (raw || "").split("?")[0].split("#")[0];
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 5; pass++) {
+      let decoded: string;
       try {
-        const decoded = decodeURIComponent(current);
-        if (decoded === current) break;
-        current = decoded;
+        decoded = decodeURIComponent(current);
       } catch {
-        break;
+        decoded = current.replace(/%(?:[0-9a-f]{2})+/gi, (seq) => {
+          try {
+            return decodeURIComponent(seq);
+          } catch {
+            return seq;
+          }
+        });
+      }
+      if (decoded === current) break;
+      current = decoded;
+      if (pass === 4) {
+        try {
+          if (decodeURIComponent(current) !== current) return null;
+        } catch {
+          return null;
+        }
       }
     }
-    return current.replace(/\/{2,}/g, "/").toLowerCase();
+    const cleaned = current
+      .replace(/\\/g, "/")
+      .replace(/\/{2,}/g, "/")
+      .split("/")
+      .map((seg) => {
+        const semi = seg.indexOf(";");
+        return (semi === -1 ? seg : seg.slice(0, semi)).trim();
+      });
+    const resolved: string[] = [];
+    for (const seg of cleaned) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") resolved.pop();
+      else resolved.push(seg);
+    }
+    return ("/" + resolved.join("/")).toLowerCase();
   };
   const normalizedBasePath = normalizeGuardPath(req.baseUrl || "");
   const normalizedOriginalPath = normalizeGuardPath(req.originalUrl || "");
   const isImageEndpoint =
+    normalizedBasePath === null ||
+    normalizedOriginalPath === null ||
     normalizedBasePath === "/api/image" ||
     normalizedBasePath.startsWith("/api/image/") ||
     normalizedOriginalPath === "/api/image" ||
@@ -573,14 +608,14 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   const viaRaw = typeof req.headers.via === "string" ? req.headers.via : "";
   const fhChannelRaw = req.headers["x-firebase-hosting-channel"];
   const hasFhChannel = typeof fhChannelRaw === "string" && fhChannelRaw.trim().length > 0;
-  const forwardedHost = forwardedHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
-  const fhHost = fhHostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
-  const hostHeader = hostRaw.split(",")[0].trim().split(":")[0].toLowerCase();
+  const forwardedHost = parseStrictHostHeader(forwardedHostRaw.split(",")[0] || "") || "";
+  const fhHost = parseStrictHostHeader(fhHostRaw.split(",")[0] || "") || "";
+  const hostHeader = parseStrictHostHeader(hostRaw.split(",")[0] || "") || "";
   const viaHeader = viaRaw.toLowerCase();
   const isFirebaseProxy = viaHeader.includes("firebase hosting") || hasFhChannel;
 
   const requestHost = forwardedHost || fhHost || hostHeader;
-  const isAllowedDomain = isAllowedFrontendHost(requestHost);
+  const isAllowedDomain = Boolean(requestHost) && isAllowedFrontendHost(requestHost);
   return isAllowedDomain && (!hostHeader.includes("run.app") || isFirebaseProxy);
 }
 
@@ -641,6 +676,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     const targetUrl = new URL("https://data.mobility.brussels/bike/api/counts/");
     const reqType = req.query.request === undefined ? "live" : req.query.request;
     if (typeof reqType !== "string" || !ALLOWED_MOBILITY_REQUESTS.has(reqType)) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "Invalid request parameter" });
     }
     targetUrl.searchParams.set("request", reqType);
@@ -648,17 +684,21 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     if (req.query.featureID !== undefined) {
       const fid = typeof req.query.featureID === "string" ? req.query.featureID.trim() : "";
       if (!VALID_COUNTERS.has(fid)) {
+        res.setHeader("Cache-Control", "no-store");
         return res.status(400).json({ error: "Invalid featureID parameter" });
       }
       targetUrl.searchParams.set("featureID", fid);
     } else if (reqType === "history") {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "featureID is required when request=history" });
     }
 
     if (req.query.startDate !== undefined && (typeof req.query.startDate !== "string" || !/^\d{8}$/.test(req.query.startDate))) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "Invalid startDate format; expected YYYYMMDD" });
     }
     if (req.query.endDate !== undefined && (typeof req.query.endDate !== "string" || !/^\d{8}$/.test(req.query.endDate))) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "Invalid endDate format; expected YYYYMMDD" });
     }
 
@@ -677,6 +717,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
         outputFormat = req.query.outputFormat;
         targetUrl.searchParams.set("outputFormat", outputFormat);
       } else {
+        res.setHeader("Cache-Control", "no-store");
         return res.status(400).json({ error: "Invalid outputFormat parameter" });
       }
     }
@@ -711,24 +752,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     if (outputFormat === "csv") {
       const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
       if (
-        upstreamContentType.includes("text/html") ||
-        upstreamContentType.includes("application/xhtml+xml") ||
-        upstreamContentType.includes("image/svg+xml") ||
-        upstreamContentType.includes("text/xml") ||
-        upstreamContentType.includes("application/xml") ||
-        upstreamContentType.includes("text/javascript") ||
-        upstreamContentType.includes("application/javascript") ||
-        upstreamContentType.includes("text/ecmascript") ||
-        upstreamContentType.includes("application/ecmascript") ||
-        upstreamContentType.includes("application/x-javascript") ||
-        upstreamContentType.includes("text/jscript") ||
-        upstreamContentType.includes("text/xsl") ||
-        upstreamContentType.includes("application/xslt+xml") ||
-        upstreamContentType.includes("text/vbscript") ||
-        upstreamContentType.includes("application/x-sh") ||
-        upstreamContentType.includes("application/x-msdownload") ||
-        upstreamContentType.includes("application/wasm") ||
-        upstreamContentType.includes("multipart/x-mixed-replace")
+        /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/xsl|application\/xslt\+xml|text\/vbscript|text\/livescript|text\/cache-manifest|application\/x-sh|application\/x-msdownload|application\/wasm|multipart\/x-mixed-replace)\b/i.test(upstreamContentType)
       ) {
         cancelResponseBodySafe(fetchRes);
         res.setHeader("Cache-Control", "no-store");
@@ -1108,7 +1132,7 @@ app.post("/api/maps-chat", async (req, res) => {
         chunks
           .map((c: any) => (typeof c?.web?.uri === "string" ? c.web.uri.trim() : ""))
           .filter((u: string) => {
-            if (!u || /[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]/.test(u)) return false;
+            if (!u || /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/.test(u)) return false;
             try {
               const parsed = new URL(u);
               return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password && !hasEmbeddedOrEmptyCredentials(u, parsed);
@@ -1767,6 +1791,13 @@ app.get(['/dashboard', '/map', '/hotspots', '/stats', '/analytics', '/help'], (r
   } else {
     res.redirect('/');
   }
+});
+
+// Consistent JSON 404 for unknown /api/* routes (including Cloud Functions & tests)
+app.use("/api", (_req, res) => {
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(404).json({ error: "Not Found" });
 });
 
 // Final catch-all error handler returning safe JSON (never HTML or stack traces)
