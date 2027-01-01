@@ -35,6 +35,9 @@ function isDisallowedHost(hostname) {
     host === 'instance-data' ||
     host === 'metadata.goog' ||
     host === 'metadata.google.internal' ||
+    host === 'kubernetes' ||
+    host === 'kubernetes.default' ||
+    host.endsWith('.svc') ||
     host.endsWith('.internal')
   ) {
     return true;
@@ -61,11 +64,8 @@ function isDisallowedHost(hostname) {
       host.startsWith('100::') ||
       host.startsWith('2002:') ||
       host.startsWith('2001::') ||
-      host.startsWith('2001:0:') ||
-      host.startsWith('2001:2:') ||
-      host.startsWith('2001:3:') ||
+      /^2001:(?:[0-9a-f]{1,2}|1[0-9a-f]{2}):/.test(host) ||
       host.startsWith('2001:db8:') ||
-      /^2001:[12][0-9a-f]:/.test(host) ||
       host.startsWith('3fff::') ||
       /^3fff:[0-9a-f]{1,3}:/.test(host) ||
       host.startsWith('5f00:') ||
@@ -86,7 +86,7 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
     throw new Error('Invalid download URL');
   }
   const trimmedUrl = rawUrl.trim();
-  if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*@/.test(trimmedUrl)) {
+  if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/*|\/{2,})[^/?#]*@/.test(trimmedUrl)) {
     throw new Error('Refusing download URL with embedded credentials');
   }
   let parsed;
@@ -135,7 +135,19 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
         pendingDestroy = true;
       }
     };
-    const file = fsImpl.createWriteStream(destPath);
+    const fsConsts = fsImpl?.constants;
+    const writeStreamOpts =
+      fsConsts &&
+      typeof fsConsts.O_WRONLY === 'number' &&
+      typeof fsConsts.O_CREAT === 'number' &&
+      typeof fsConsts.O_TRUNC === 'number' &&
+      typeof fsConsts.O_NOFOLLOW === 'number' &&
+      fsConsts.O_NOFOLLOW !== 0
+        ? { flags: fsConsts.O_WRONLY | fsConsts.O_CREAT | fsConsts.O_TRUNC | fsConsts.O_NOFOLLOW }
+        : undefined;
+    const file = writeStreamOpts
+      ? fsImpl.createWriteStream(destPath, writeStreamOpts)
+      : fsImpl.createWriteStream(destPath);
     const cleanupAndReject = (err) => {
       if (settled) return;
       settled = true;
@@ -180,11 +192,19 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
           response.resume?.();
           return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode} for ${counterId}`));
         }
-        const rawContentLength = response.headers?.['content-length'];
-        if (rawContentLength !== undefined && rawContentLength !== null) {
-          const clValues = (Array.isArray(rawContentLength) ? rawContentLength : [rawContentLength]).map((v) =>
-            typeof v === 'string' ? v.trim() : String(v ?? '').trim()
-          );
+        const clValues = [];
+        if (response.headers && typeof response.headers === 'object') {
+          for (const headerKey of Object.keys(response.headers)) {
+            if (headerKey.toLowerCase() !== 'content-length') continue;
+            const rawVal = response.headers[headerKey];
+            if (rawVal === undefined || rawVal === null) continue;
+            const items = Array.isArray(rawVal) ? rawVal : [rawVal];
+            for (const v of items) {
+              clValues.push(typeof v === 'string' ? v.trim() : String(v ?? '').trim());
+            }
+          }
+        }
+        if (clValues.length > 0) {
           let parsedCl = null;
           for (const val of clValues) {
             if (val === '') continue;
@@ -265,8 +285,12 @@ export async function downloadWebp(counterId, httpsImpl = https, fsImpl = fs, de
   }
   if (typeof fsImpl?.lstatSync === 'function') {
     try {
-      if (fsImpl.lstatSync(destPath).isSymbolicLink()) {
+      const destStat = fsImpl.lstatSync(destPath);
+      if (destStat.isSymbolicLink()) {
         throw new Error(`Refusing to overwrite symlink destination for ${counterId}`);
+      }
+      if (destStat.isDirectory?.()) {
+        throw new Error(`Refusing to overwrite directory destination for ${counterId}`);
       }
     } catch (err) {
       if (err && err.code !== 'ENOENT') {
