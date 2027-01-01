@@ -30,7 +30,8 @@ export function sanitizeImpactPct(raw: unknown): string {
 function sanitizeLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '—';
   const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : '—';
+  if (!trimmed || /\b(?:nan|infinity)\b/i.test(trimmed)) return '—';
+  return trimmed;
 }
 
 export interface SparklineMetrics {
@@ -59,7 +60,7 @@ export function computeSparklineMetrics(
   const safeH = Number.isFinite(chartH) && chartH > 0 ? chartH : SPARKLINE_HEIGHT;
 
   const points = (Array.isArray(rawHourly) ? rawHourly.slice(0, 24) : []).map((h) => ({
-    time: typeof h?.time === 'string' ? h.time : '',
+    time: typeof h?.time === 'string' ? h.time.trim() : '',
     precipitationProbability: toClampedFinite(h?.precipitationProbability, 0, 100),
     windGusts: toNonNegativeFinite(h?.windGusts),
   }));
@@ -268,10 +269,14 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
   const sparkline = computeSparklineMetrics(weather?.hourly, chartW, chartH);
   const hourly = sparkline.points;
 
+  const bestWindow =
+    weather?.bestRideWindow &&
+    typeof weather.bestRideWindow === 'object' &&
+    !Array.isArray(weather.bestRideWindow)
+      ? weather.bestRideWindow
+      : null;
   const bestWindowStart =
-    typeof weather?.bestRideWindow?.startTime === 'string'
-      ? weather.bestRideWindow.startTime.trim()
-      : '';
+    typeof bestWindow?.startTime === 'string' ? bestWindow.startTime.trim() : '';
   const bestWindowIdx = bestWindowStart
     ? hourly.findIndex((h) => h.time === bestWindowStart)
     : -1;
@@ -433,20 +438,21 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             <p className="text-[9px] uppercase tracking-wider font-bold text-slate-600 dark:text-slate-300">
               {t('bestRideWindow')}
             </p>
-            {weather?.bestRideWindow ? (
+            {bestWindow ? (
               <p className="text-xs font-black truncate tabular-nums">
-                {typeof weather.bestRideWindow.startTime === 'string' &&
-                  typeof weather.updatedAt === 'string' &&
-                  weather.bestRideWindow.startTime.slice(0, 10) &&
-                  weather.updatedAt.slice(0, 10) &&
-                  weather.bestRideWindow.startTime.slice(0, 10) > weather.updatedAt.slice(0, 10)
-                  ? `${t('tomorrowPrefix')} `
-                  : ''}
-                {sanitizeLabel(weather.bestRideWindow.startLabel)}–{sanitizeLabel(weather.bestRideWindow.endLabel)}{' '}
+                {(() => {
+                  const updatedTrimmed = typeof weather.updatedAt === 'string' ? weather.updatedAt.trim() : '';
+                  const windowDate = /^\d{4}-\d{2}-\d{2}/.exec(bestWindowStart)?.[0] ?? '';
+                  const updatedDate = /^\d{4}-\d{2}-\d{2}/.exec(updatedTrimmed)?.[0] ?? '';
+                  return windowDate && updatedDate && windowDate > updatedDate
+                    ? `${t('tomorrowPrefix')} `
+                    : '';
+                })()}
+                {sanitizeLabel(bestWindow.startLabel)}–{sanitizeLabel(bestWindow.endLabel)}{' '}
                 <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  ({typeof weather.bestRideWindow.avgTemperature === 'number' && Number.isFinite(weather.bestRideWindow.avgTemperature) ? normalizeZero(weather.bestRideWindow.avgTemperature) : '—'}°C ·{' '}
-                  {normalizeZero(Math.round(toClampedFinite(weather.bestRideWindow.maxPrecipitationProbability, 0, 100)))}% {t('rainChance')} ·{' '}
-                  {toNonNegativeFinite(weather.bestRideWindow.maxWindGusts)} km/h)
+                  ({typeof bestWindow.avgTemperature === 'number' && Number.isFinite(bestWindow.avgTemperature) ? normalizeZero(bestWindow.avgTemperature) : '—'}°C ·{' '}
+                  {normalizeZero(Math.round(toClampedFinite(bestWindow.maxPrecipitationProbability, 0, 100)))}% {t('rainChance')} ·{' '}
+                  {toNonNegativeFinite(bestWindow.maxWindGusts)} km/h)
                 </span>
               </p>
             ) : (
@@ -454,13 +460,13 @@ export const RideabilityCard: React.FC<RideabilityCardProps> = ({
             )}
           </div>
         </div>
-        {weather?.bestRideWindow && (
+        {bestWindow && (
           <span
             className={`px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0 tabular-nums ${
-              getTierStyles(weather.bestRideWindow.tier).badge
+              getTierStyles(bestWindow.tier).badge
             }`}
           >
-            {normalizeZero(Math.round(toClampedFinite(weather.bestRideWindow.score, 0, 100)))}/100
+            {normalizeZero(Math.round(toClampedFinite(bestWindow.score, 0, 100)))}/100
           </span>
         )}
       </div>
