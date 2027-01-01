@@ -48,7 +48,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
   }
 
   flush() {
-    if (!this.buffer || this.buffer.buffer.byteLength === 0) {
+    if (!this.buffer || !this.buffer.buffer || this.buffer.buffer.byteLength === 0) {
       this.offset = 0;
       if (!this.stopped) {
         this.buffer = new Int16Array(this.bufferSize);
@@ -75,7 +75,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     }
 
     const input = inputs && inputs[0];
-    if (!input || !input[0]) {
+    if (!input || typeof input !== 'object' || !input[0] || typeof input[0] !== 'object') {
       return true;
     }
 
@@ -86,7 +86,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     }
     const frameLength = Math.min(Math.floor(rawLen), MAX_SAMPLES_PER_PROCESS);
 
-    if (!this.buffer || this.buffer.buffer.byteLength === 0) {
+    if (!this.buffer || !this.buffer.buffer || this.buffer.buffer.byteLength === 0) {
       this.buffer = new Int16Array(this.bufferSize);
       this.offset = 0;
     } else if (!Number.isInteger(this.offset) || this.offset < 0 || this.offset >= this.buffer.length) {
@@ -106,6 +106,9 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
           this.port?.postMessage(chunk.buffer, [chunk.buffer]);
         } catch {
           // Keep buffer state consistent even if the port is closed or throws
+        }
+        if (this.stopped) {
+          return false;
         }
       }
     }

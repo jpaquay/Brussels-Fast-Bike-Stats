@@ -49,6 +49,7 @@ interface ElementLike {
   tagName?: string;
   isContentEditable?: boolean;
   parentElement?: EventTarget | null;
+  parentNode?: EventTarget | null;
   getAttribute?: (name: string) => string | null;
   closest?: (selector: string) => unknown;
 }
@@ -93,9 +94,10 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
         // Ignore selector errors in synthetic DOM mocks
       }
     }
-    // Continue walking parentElement for non-Element nodes and case/whitespace-padded
-    // contenteditable or role attributes that CSS attribute selectors may miss.
-    current = el.parentElement;
+    // Continue walking parentElement (falling back to parentNode for non-Element
+    // nodes in synthetic mocks) and case/whitespace-padded attributes that CSS
+    // attribute selectors may miss.
+    current = el.parentElement ?? el.parentNode;
   }
 
   return false;
@@ -126,9 +128,14 @@ export function shouldIgnoreShortcutEvent(
 
   if (typeof event.composedPath === 'function') {
     try {
-      const origin = event.composedPath()[0];
-      if (origin && origin !== event.target && isEditableTarget(origin)) {
-        return true;
+      const path = event.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (node === event.target) break;
+          if (node && isEditableTarget(node)) {
+            return true;
+          }
+        }
       }
     } catch {
       // Ignore composedPath errors in synthetic DOM mocks
