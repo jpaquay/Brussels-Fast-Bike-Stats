@@ -238,9 +238,10 @@ function sanitizeUserText(raw: unknown, maxLen: number): string {
 
 function hasEmbeddedOrEmptyCredentials(rawUrl: string, parsed: URL): boolean {
   if (parsed.username || parsed.password) return true;
-  const schemeEnd = rawUrl.indexOf("://");
-  if (schemeEnd === -1) return false;
-  const rest = rawUrl.slice(schemeEnd + 3);
+  const trimmed = rawUrl.trim();
+  const prefixMatch = /^(?:https?|wss?):[/\\]*|^[/\\]{2,}/i.exec(trimmed);
+  if (!prefixMatch) return false;
+  const rest = trimmed.slice(prefixMatch[0].length);
   const authorityEnd = rest.search(/[/?#\\]/);
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
   return authority.includes("@");
@@ -308,7 +309,7 @@ function isAllZeroIpv6Prefix(prefix: string): boolean {
 
 function unwrapIpv4MappedIpv6(trimmed: string): string | null {
   const idx = trimmed.indexOf("ffff:");
-  if (idx === -1) return null;
+  if (idx === -1 || idx === 0 || trimmed[idx - 1] !== ":") return null;
   const prefixRaw = trimmed.slice(0, idx);
   const prefix = prefixRaw.endsWith(":") && !prefixRaw.endsWith("::") ? prefixRaw.slice(0, -1) : prefixRaw;
   if (!isAllZeroIpv6Prefix(prefix)) return null;
@@ -608,9 +609,16 @@ export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
   const viaRaw = typeof req.headers.via === "string" ? req.headers.via : "";
   const fhChannelRaw = req.headers["x-firebase-hosting-channel"];
   const hasFhChannel = typeof fhChannelRaw === "string" && fhChannelRaw.trim().length > 0;
-  const forwardedHost = parseStrictHostHeader(forwardedHostRaw.split(",")[0] || "") || "";
-  const fhHost = parseStrictHostHeader(fhHostRaw.split(",")[0] || "") || "";
-  const hostHeader = parseStrictHostHeader(hostRaw.split(",")[0] || "") || "";
+  const forwardedFirst = forwardedHostRaw.split(",")[0] || "";
+  const fhFirst = fhHostRaw.split(",")[0] || "";
+  const hostFirst = hostRaw.split(",")[0] || "";
+  const parsedHost = hostFirst.trim() ? parseStrictHostHeader(hostFirst) : "";
+  if (parsedHost === null) {
+    return false;
+  }
+  const forwardedHost = parseStrictHostHeader(forwardedFirst) || "";
+  const fhHost = parseStrictHostHeader(fhFirst) || "";
+  const hostHeader = parsedHost;
   const viaHeader = viaRaw.toLowerCase();
   const isFirebaseProxy = viaHeader.includes("firebase hosting") || hasFhChannel;
 
@@ -752,17 +760,23 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     if (outputFormat === "csv") {
       const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
       if (
-        /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/xsl|application\/xslt\+xml|text\/vbscript|text\/livescript|text\/cache-manifest|application\/x-sh|application\/x-msdownload|application\/wasm|multipart\/x-mixed-replace)\b/i.test(upstreamContentType)
+        /\b(?:text\/html|application\/xhtml\+xml|application\/vnd\.wap\.xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|application\/xml-dtd|text\/xml-external-parsed-entity|application\/xml-external-parsed-entity|application\/rdf\+xml|application\/mathml\+xml|application\/rss\+xml|application\/atom\+xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|application\/x-ecmascript|application\/x-jscript|text\/jscript|text\/xsl|application\/xslt\+xml|text\/vbscript|text\/livescript|text\/cache-manifest|text\/event-stream|application\/x-sh|application\/x-msdownload|application\/x-silverlight-app|application\/wasm|multipart\/x-mixed-replace)\b/i.test(upstreamContentType)
       ) {
         cancelResponseBodySafe(fetchRes);
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
       }
-      const declaredLen = Number(fetchRes.headers?.get?.("content-length") || "");
-      if (Number.isFinite(declaredLen) && declaredLen > MAX_MOBILITY_CSV_BYTES) {
-        cancelResponseBodySafe(fetchRes);
-        res.setHeader("Cache-Control", "no-store");
-        return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+      const rawContentLength = fetchRes.headers?.get?.("content-length");
+      if (typeof rawContentLength === "string" && rawContentLength.trim() !== "") {
+        const clParts = rawContentLength.split(",").map((p) => p.trim()).filter(Boolean);
+        const invalidCl = clParts.length === 0 || clParts.some((p) => !/^\d+$/.test(p));
+        const uniqueLengths = new Set(clParts.map((p) => Number(p)));
+        const maxDeclaredLen = invalidCl ? Infinity : Math.max(...uniqueLengths);
+        if (invalidCl || uniqueLengths.size !== 1 || !Number.isFinite(maxDeclaredLen) || maxDeclaredLen > MAX_MOBILITY_CSV_BYTES) {
+          cancelResponseBodySafe(fetchRes);
+          res.setHeader("Cache-Control", "no-store");
+          return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+        }
       }
       const rawCsv = await readResponseTextBounded(fetchRes, MAX_MOBILITY_CSV_BYTES);
       if (rawCsv === null) {
@@ -962,7 +976,16 @@ export function sanitizeCsvCell(value: unknown): string {
   if (typeof value === "number" && !Number.isFinite(value)) {
     return "";
   }
-  let str = value === null || value === undefined ? "" : String(value);
+  let str: string;
+  if (value === null || value === undefined) {
+    str = "";
+  } else {
+    try {
+      str = String(value);
+    } catch {
+      return "";
+    }
+  }
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
   if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f-\x9f\u00a0\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
@@ -1051,6 +1074,7 @@ async function generateWithGeminiFlash(contents: any, config: any) {
 
 // API Route: Chatbot & Low Thinking (Powered by Gemini Flash - Cost Optimized & Surge Protected)
 app.post("/api/chat", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     // Untrusted client-supplied systemInstruction is strictly ignored to prevent prompt injection & cache poisoning.
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-MAX_HISTORY_TURNS) : [];
@@ -1101,6 +1125,7 @@ app.post("/api/chat", async (req, res) => {
 
 // API Route: Maps Grounding (Powered by Gemini Flash - Low Thinking & Token Cap)
 app.post("/api/maps-chat", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     if (typeof req.body?.prompt !== "string") {
       return res.status(400).json({ error: "Prompt is required" });
@@ -1160,6 +1185,7 @@ app.post("/api/maps-chat", async (req, res) => {
 
 // API Route: Image Generation (Cached & Stricter Per-IP Daily Cap)
 app.post("/api/image", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     if (typeof req.body?.prompt !== "string") {
       return res.status(400).json({ error: "Prompt is required" });
@@ -1229,6 +1255,7 @@ app.post("/api/image", async (req, res) => {
 
 // API Route: Fast stats analysis (Powered by Gemini Flash - Low Thinking & Token Cap)
 app.post("/api/stats-analysis", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const rawContext = req.body?.dataContext;
     let serializedContext = "";
@@ -1471,15 +1498,18 @@ app.get("/api/bike-history-query", async (req, res) => {
     let featureID = "CB1101";
     if (rawFeatureId !== undefined) {
       if (typeof rawFeatureId !== "string" || !VALID_COUNTERS.has(rawFeatureId.trim())) {
+        res.setHeader("Cache-Control", "no-store");
         return res.status(400).json({ error: "Invalid featureID parameter" });
       }
       featureID = rawFeatureId.trim();
     }
 
     if (req.query.startDate !== undefined && (typeof req.query.startDate !== "string" || !/^\d{8}$/.test(req.query.startDate))) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "Invalid startDate format; expected YYYYMMDD" });
     }
     if (req.query.endDate !== undefined && (typeof req.query.endDate !== "string" || !/^\d{8}$/.test(req.query.endDate))) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(400).json({ error: "Invalid endDate format; expected YYYYMMDD" });
     }
 

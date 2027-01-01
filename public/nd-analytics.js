@@ -152,7 +152,7 @@
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:(?:[a-z0-9-]|%(?:25)*2d)+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /(?:^|[^a-z0-9])eyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
   var TOKEN_PII_RE =
-    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprs]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|bearer(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{16,})/i;
+    /(?:^|[^a-z0-9])(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|GOCSPX-[0-9a-z_-]{20,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|glpat-[0-9a-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|(?:xox[baprsfe]|xapp)-[0-9a-z-]{10,}|npm_[0-9a-z]{30,}|hf_[0-9a-z]{30,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9a-z]{16,}|bearer(?:\s|\+|%(?:25)*20)+[0-9a-z._~+/=-]{16,})/i;
   var IPV4_PII_RE = /(?:^|[^a-z0-9.])(?:\d{1,3}\.){3}\d{1,3}(?=$|[^a-z0-9.])/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
@@ -267,7 +267,7 @@
 
   function normalizeBannerLang(raw) {
     if (typeof raw !== 'string') return 'en';
-    var l = raw.trim().toLowerCase();
+    var l = raw.replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
     if (l === 'fr' || l.indexOf('fr-') === 0) return 'fr';
     if (l === 'nl' || l.indexOf('nl-') === 0) return 'nl';
     return 'en';
@@ -613,7 +613,7 @@
             typeof rawSearch === 'function' ||
             typeof rawSearch === 'symbol'
               ? ''
-              : String(rawSearch).trim().toLowerCase();
+              : String(rawSearch).replace(INVISIBLE_CHARS_RE, '').trim().toLowerCase();
           clean[k] = rawFilter === '' || rawFilter === 'cleared' ? 'cleared' : 'active';
         } else {
           var v = cleanSafeParamVal(entry.value);
@@ -807,15 +807,11 @@
         if (dest.protocol !== 'https:' && dest.protocol !== 'http:') return;
         if (dest.username || dest.password) return;
         var authority = '';
-        var schemeEnd = href.indexOf('://');
-        if (schemeEnd !== -1) {
-          var rest = href.slice(schemeEnd + 3);
+        var prefixMatch = /^(?:https?:[/\\]*|[/\\]{2,})/i.exec(href);
+        if (prefixMatch) {
+          var rest = href.slice(prefixMatch[0].length);
           var authEnd = rest.search(/[/?#\\]/);
           authority = authEnd === -1 ? rest : rest.slice(0, authEnd);
-        } else if (href.indexOf('//') === 0) {
-          var relRest = href.slice(2);
-          var relAuthEnd = relRest.search(/[/?#\\]/);
-          authority = relAuthEnd === -1 ? relRest : relRest.slice(0, relAuthEnd);
         }
         if (authority.indexOf('@') !== -1) return;
         var dh = dest.hostname.toLowerCase();
