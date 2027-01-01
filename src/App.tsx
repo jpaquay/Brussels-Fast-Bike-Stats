@@ -421,7 +421,9 @@ function syncDeepLinkUrl(params: {
   if (typeof window === 'undefined') return;
   try {
     const url = new URL(window.location.href);
-    url.pathname = TAB_TO_PATH[params.tab];
+    url.pathname = Object.prototype.hasOwnProperty.call(TAB_TO_PATH, params.tab)
+      ? TAB_TO_PATH[params.tab]
+      : '/dashboard';
     url.searchParams.set('tab', params.tab);
     url.searchParams.set('lang', params.lang);
     if (params.station) {
@@ -559,10 +561,14 @@ export default function App() {
     }
     setIsPrivacyOpen(false);
     if (dlg) {
-      if (typeof dlg.close === 'function') {
-        if (dlg.open) dlg.close();
-      } else {
-        dlg.removeAttribute('open');
+      try {
+        if (typeof dlg.close === 'function') {
+          if (dlg.open) dlg.close();
+        } else {
+          dlg.removeAttribute('open');
+        }
+      } catch {
+        // Ignore dialog close failures in restricted or synthetic DOM environments
       }
     }
   }, []);

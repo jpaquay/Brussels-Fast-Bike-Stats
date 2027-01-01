@@ -54,17 +54,45 @@ function hasNegativeTabIndex(el: HTMLElement): boolean {
   return Number.isFinite(parsed) && parsed < 0;
 }
 
-function isElementVisible(el: HTMLElement): boolean {
-  if (safeHasAttribute(el, 'hidden') || safeHasAttribute(el, 'inert')) return false;
-  if (safeGetAttribute(el, 'aria-hidden') === 'true') return false;
+function isAriaHiddenTrue(el: HTMLElement): boolean {
+  const val = safeGetAttribute(el, 'aria-hidden');
+  return typeof val === 'string' && val.trim().toLowerCase() === 'true';
+}
+
+function hasHiddenAncestor(el: HTMLElement): boolean {
   if (typeof el.closest === 'function') {
     try {
       if (el.closest('[hidden], [inert], [aria-hidden="true"]')) {
-        return false;
+        return true;
       }
     } catch {
       // Ignore selector errors in synthetic DOM mocks
     }
+  }
+  const visited = new Set<HTMLElement>();
+  let current: HTMLElement | null | undefined = el;
+  while (current && typeof current === 'object') {
+    if (visited.has(current)) break;
+    visited.add(current);
+    if (
+      safeHasAttribute(current, 'hidden') ||
+      safeHasAttribute(current, 'inert') ||
+      isAriaHiddenTrue(current)
+    ) {
+      return true;
+    }
+    try {
+      current = current.parentElement;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
+function isElementVisible(el: HTMLElement): boolean {
+  if (hasHiddenAncestor(el)) {
+    return false;
   }
   let style: CSSStyleDeclaration | null = null;
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
@@ -118,6 +146,11 @@ function safeFocus(el: HTMLElement | null | undefined): void {
 
 function isElementDisabled(el: HTMLElement): boolean {
   if (safeHasAttribute(el, 'disabled')) return true;
+  try {
+    if ((el as HTMLButtonElement).disabled === true) return true;
+  } catch {
+    // Ignore hostile disabled property getters in synthetic DOM mocks
+  }
   if (typeof el.matches === 'function') {
     try {
       if (el.matches(':disabled')) return true;
@@ -142,11 +175,17 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   if (!container || typeof container.querySelectorAll !== 'function') {
     return [];
   }
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+  let nodes: HTMLElement[];
+  try {
+    nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  } catch {
+    return [];
+  }
+  return nodes.filter(
     (el) =>
       !isElementDisabled(el) &&
       !hasNegativeTabIndex(el) &&
-      safeGetAttribute(el, 'aria-hidden') !== 'true' &&
+      !isAriaHiddenTrue(el) &&
       isElementVisible(el),
   );
 }
@@ -219,7 +258,7 @@ export function useFocusTrap({
         preferred.isConnected !== false &&
         safeContains(container, preferred) &&
         !isElementDisabled(preferred) &&
-        safeGetAttribute(preferred, 'aria-hidden') !== 'true' &&
+        !isAriaHiddenTrue(preferred) &&
         isElementVisible(preferred)
       ) {
         safeFocus(preferred);

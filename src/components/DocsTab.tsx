@@ -111,6 +111,10 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
       if (!anchor.parentNode) return;
       const replacement = document.createElement('span');
       replacement.className = anchor.className;
+      const title = typeof anchor.getAttribute === 'function' ? anchor.getAttribute('title') : null;
+      if (typeof title === 'string' && title.trim().length > 0 && typeof replacement.setAttribute === 'function') {
+        replacement.setAttribute('title', title);
+      }
       while (anchor.firstChild) {
         replacement.appendChild(anchor.firstChild);
       }
@@ -136,14 +140,24 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
     }
   });
 
-  // Neutralize unsafe link schemes inside Swagger-rendered HTML (javascript:, data:, vbscript:, etc.)
-  container.querySelectorAll<HTMLAnchorElement>('a[href]').forEach((anchor) => {
-    const rawHref = anchor.getAttribute('href');
+  // Neutralize unsafe link/area/form action schemes inside Swagger-rendered HTML (javascript:, data:, vbscript:, etc.)
+  // Query a[href] and area[href] separately for mock-DOM compatibility.
+  const neutralizeHrefEl = (el: HTMLAnchorElement | HTMLAreaElement) => {
+    const rawHref = el.getAttribute('href');
     const safeHref = toSafeDocsHref(rawHref);
     if (rawHref !== null && safeHref === '#' && rawHref.trim() !== '#') {
-      anchor.setAttribute('href', '#');
-      anchor.removeAttribute('target');
-      anchor.removeAttribute('rel');
+      el.setAttribute('href', '#');
+      el.removeAttribute('target');
+      el.removeAttribute('rel');
+    }
+  };
+  container.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(neutralizeHrefEl);
+  container.querySelectorAll<HTMLAreaElement>('area[href]').forEach(neutralizeHrefEl);
+  container.querySelectorAll<HTMLFormElement>('form[action]').forEach((form) => {
+    const rawAction = form.getAttribute('action');
+    const safeAction = toSafeDocsHref(rawAction);
+    if (rawAction !== null && safeAction === '#' && rawAction.trim() !== '#') {
+      form.setAttribute('action', '#');
     }
   });
 
@@ -162,7 +176,7 @@ export function patchSwaggerAccessibility(container: HTMLElement | null, selectL
     const tokens = (typeof rawRel === 'string' ? rawRel : '')
       .split(/\s+/)
       .map((tok) => tok.trim().toLowerCase())
-      .filter(Boolean);
+      .filter((tok) => Boolean(tok) && tok !== 'opener');
     if (!tokens.includes('noopener')) tokens.push('noopener');
     if (!tokens.includes('noreferrer')) tokens.push('noreferrer');
     const nextRel = tokens.join(' ');

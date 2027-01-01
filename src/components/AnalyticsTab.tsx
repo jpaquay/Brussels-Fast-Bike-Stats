@@ -195,7 +195,6 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
     .filter((row: unknown): row is Record<string, any> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
     .map((row: Record<string, any>, idx: number) => {
       const clean: Record<string, any> = {
-        ...row,
         month: typeof row.month === 'string' && row.month.trim() ? row.month.trim() : MONTHS[idx % 12],
         monthIdx:
           typeof row.monthIdx === 'number' && Number.isFinite(row.monthIdx) && row.monthIdx >= 1 && row.monthIdx <= 12
@@ -280,7 +279,6 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
 
   return {
     ...fallback,
-    ...incoming,
     schemaVersion:
       typeof incoming.schemaVersion === 'string' && incoming.schemaVersion.trim()
         ? incoming.schemaVersion
@@ -289,6 +287,16 @@ export function sanitizeAggregatedStats<T extends Record<string, any>>(
       typeof incoming.asOfDate === 'string' && incoming.asOfDate.trim()
         ? incoming.asOfDate
         : fallback.asOfDate,
+    ytdRangeLabel:
+      typeof incoming.ytdRangeLabel === 'string' && incoming.ytdRangeLabel.trim()
+        ? incoming.ytdRangeLabel
+        : fallback.ytdRangeLabel,
+    yoyGrowthPct:
+      typeof incoming.yoyGrowthPct === 'string' && incoming.yoyGrowthPct.trim()
+        ? incoming.yoyGrowthPct
+        : fallback.yoyGrowthPct,
+    completedMonthsSum: toNonNegativeFinite(incoming.completedMonthsSum, fallback.completedMonthsSum),
+    currentMonthMtd: toNonNegativeFinite(incoming.currentMonthMtd, fallback.currentMonthMtd),
     dottedScatterData: sanitizedScatter.length > 0 ? sanitizedScatter : fallback.dottedScatterData,
     perYearTotals: sanitizedPerYear.length > 0 ? sanitizedPerYear : fallback.perYearTotals,
     dayOfWeekAverage: sanitizedDow.length > 0 ? sanitizedDow : fallback.dayOfWeekAverage,
