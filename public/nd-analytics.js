@@ -168,8 +168,7 @@
     }
   }
 
-  function isLikelyPii(val) {
-    if (typeof val !== 'string' || !val) return false;
+  function matchesRawPii(val) {
     return (
       EMAIL_PII_RE.test(val) ||
       ENCODED_EMAIL_PII_RE.test(val) ||
@@ -179,6 +178,24 @@
       IPV6_PII_RE.test(val) ||
       ENCODED_IPV6_PII_RE.test(val)
     );
+  }
+
+  function isLikelyPii(val) {
+    if (typeof val !== 'string' || !val) return false;
+    var current = val;
+    for (var pass = 0; pass < 4; pass++) {
+      if (matchesRawPii(current)) return true;
+      if (current.indexOf('%') === -1) return false;
+      var decoded;
+      try {
+        decoded = decodeURIComponent(current);
+      } catch (_) {
+        return false;
+      }
+      if (decoded === current) return false;
+      current = decoded;
+    }
+    return matchesRawPii(current);
   }
 
   function cleanVal(val) {
@@ -194,24 +211,18 @@
       .slice(0, 64);
   }
 
-  function safeDecodeSegment(seg) {
-    try {
-      return decodeURIComponent(seg);
-    } catch (_) {
-      return seg;
-    }
-  }
-
   function sanitizePagePath(pathname) {
     var raw = typeof pathname === 'string' ? pathname : '/';
     var cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+    var cutIdx = cleaned.search(/[?#]/);
+    if (cutIdx !== -1) cleaned = cleaned.slice(0, cutIdx);
     if (!cleaned) return '/';
-    if (cleaned.charAt(0) !== '/') cleaned = '/' + cleaned;
+    cleaned = '/' + cleaned.replace(/^\/+/, '');
     var segments = cleaned.split('/');
     for (var i = 1; i < segments.length; i++) {
       var seg = segments[i];
       if (!seg) continue;
-      if (isLikelyPii(seg) || isLikelyPii(safeDecodeSegment(seg))) {
+      if (isLikelyPii(seg)) {
         segments[i] = '[redacted]';
       }
     }
@@ -253,7 +264,7 @@
 
   function resolveHost(hostname) {
     var h = String(hostname || '').toLowerCase().replace(/\.$/, '');
-    if (!h || (h !== 'netdev.be' && !h.endsWith('.netdev.be'))) {
+    if (!h || h.charAt(0) === '.' || (h !== 'netdev.be' && !h.endsWith('.netdev.be'))) {
       return null;
     }
     var canonicalHost = h.indexOf('www.') === 0 ? h.slice(4) : h;

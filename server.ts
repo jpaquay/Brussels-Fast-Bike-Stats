@@ -304,7 +304,7 @@ function getOrResetQuota(
 // Multi-tier Public Agent Pre-Guard (Bot UA filter + read-only quota check; quota is charged ONLY on cache miss)
 function publicAgentGuard(req: express.Request, res: express.Response, next: express.NextFunction) {
   const now = Date.now();
-  const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].toLowerCase() : "";
+  const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].trim().toLowerCase() : "";
 
   if (!ua || BOT_UA_PATTERN.test(ua)) {
     res.setHeader("Cache-Control", "no-store");
@@ -629,6 +629,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
 // Documentation Endpoint: Interactive Swagger UI & OpenAPI Specification (CSP-compliant external CSS + JS)
 app.get(["/docs", "/api-docs"], (_req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
   res.send(renderSwaggerHtml());
 });
 
@@ -788,7 +789,7 @@ export function sanitizeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\s\u00a0\u200b-\u200d\u2060\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200d\u2060\ufeff]*[\t\r\n])/.test(str)) {
+  if (/^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -1700,7 +1701,7 @@ async function startStandaloneServer() {
         return cb(false, 403, "Forbidden Host");
       }
       const origin = typeof info.origin === "string" ? info.origin.trim() : "";
-      const ua = String(info.req.headers["user-agent"] || "").toLowerCase();
+      const ua = typeof info.req.headers["user-agent"] === "string" ? info.req.headers["user-agent"].trim().toLowerCase() : "";
       if (!ua || BOT_UA_PATTERN.test(ua)) {
         return cb(false, 403, "Forbidden User-Agent");
       }
@@ -1718,7 +1719,7 @@ async function startStandaloneServer() {
           if (isProd ? parsedOrigin.protocol !== "https:" : (parsedOrigin.protocol !== "https:" && parsedOrigin.protocol !== "http:")) {
             return cb(false, 403, "Forbidden Origin Protocol");
           }
-          if (!isAllowedFrontendHost(parsedOrigin.hostname)) {
+          if (isProd ? !ALLOWED_CORS_ORIGINS.includes(parsedOrigin.origin) : !isAllowedFrontendHost(parsedOrigin.hostname)) {
             return cb(false, 403, "Forbidden Origin");
           }
         } catch {
