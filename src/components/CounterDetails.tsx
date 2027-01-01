@@ -443,12 +443,15 @@ export function CounterDetails({
       const link = document.createElement('a');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
+      if (!url) return;
+      let didClick = false;
       try {
         link.href = url;
         link.setAttribute('download', `brussels-bike-${safeId}-${startDate}-${endDate}.csv`);
         document.body.appendChild(link);
         try {
           link.click();
+          didClick = true;
         } finally {
           try {
             if (link.parentNode) {
@@ -461,10 +464,21 @@ export function CounterDetails({
           }
         }
       } finally {
-        const timerId = setTimeout(() => {
-          if (pendingRevokeRef.current?.timerId === timerId) {
-            pendingRevokeRef.current = null;
-          }
+        if (didClick) {
+          const timerId = setTimeout(() => {
+            if (pendingRevokeRef.current?.timerId === timerId) {
+              pendingRevokeRef.current = null;
+            }
+            try {
+              if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+                URL.revokeObjectURL(url);
+              }
+            } catch {
+              // Ignore revoke failures in restricted contexts
+            }
+          }, 1000);
+          pendingRevokeRef.current = { timerId, url };
+        } else {
           try {
             if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
               URL.revokeObjectURL(url);
@@ -472,8 +486,7 @@ export function CounterDetails({
           } catch {
             // Ignore revoke failures in restricted contexts
           }
-        }, 1000);
-        pendingRevokeRef.current = { timerId, url };
+        }
       }
       trackEvent('data_export', {
         export_format: 'csv_station',

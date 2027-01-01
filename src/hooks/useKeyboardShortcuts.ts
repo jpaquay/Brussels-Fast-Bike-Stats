@@ -68,8 +68,12 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
 
     const el = current as ElementLike;
 
-    if (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
-      return true;
+    try {
+      if (typeof el.tagName === 'string' && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile or cross-origin tagName getters
     }
     try {
       if (el.isContentEditable === true) {
@@ -105,7 +109,11 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
     // Continue walking parentElement (falling back to parentNode for non-Element
     // nodes in synthetic mocks) and case/whitespace-padded attributes that CSS
     // attribute selectors may miss.
-    current = el.parentElement ?? el.parentNode;
+    try {
+      current = el.parentElement ?? el.parentNode;
+    } catch {
+      return false;
+    }
   }
 
   return false;
@@ -210,7 +218,7 @@ export function useAppKeyboardShortcuts({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      if (typeof window.removeEventListener === 'function') {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('keydown', handleKeyDown);
       }
     };

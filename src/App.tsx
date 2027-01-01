@@ -600,6 +600,12 @@ export default function App() {
           computedHidden = false;
         }
       }
+      let hasClientRects = false;
+      try {
+        hasClientRects = typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0;
+      } catch {
+        hasClientRects = false;
+      }
       const canCheckAttr = typeof trigger.hasAttribute === 'function';
       if (
         trigger.isConnected &&
@@ -609,7 +615,7 @@ export default function App() {
             !trigger.hasAttribute('inert'))) &&
         !isAriaHidden &&
         !computedHidden &&
-        typeof trigger.getClientRects === 'function' && trigger.getClientRects().length > 0 &&
+        hasClientRects &&
         !insideHiddenAncestor
       ) {
         try {
@@ -622,8 +628,12 @@ export default function App() {
     if (typeof window.requestAnimationFrame === 'function') {
       const rafId = window.requestAnimationFrame(restoreFocus);
       return () => {
-        if (typeof window.cancelAnimationFrame === 'function') {
-          window.cancelAnimationFrame(rafId);
+        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          try {
+            window.cancelAnimationFrame(rafId);
+          } catch {
+            // Ignore cancelAnimationFrame errors in synthetic environments
+          }
         }
       };
     }
@@ -2053,6 +2063,7 @@ export default function App() {
                 type="button"
                 onClick={closeInfoModal}
                 aria-label={t('closeModal')}
+                aria-keyshortcuts="Escape"
                 className={`p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-full cursor-pointer ${
                   isDark
                     ? 'hover:bg-white/10 text-slate-300 hover:text-white'
@@ -2275,6 +2286,7 @@ export default function App() {
               type="button"
               onClick={() => closePrivacyDialog()}
               aria-label={t('closeModal')}
+              aria-keyshortcuts="Escape"
               className={`p-1.5 min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-full cursor-pointer ${
                 isDark
                   ? 'hover:bg-white/10 text-slate-300 hover:text-white'

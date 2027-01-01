@@ -152,6 +152,7 @@ function triggerBlobDownload(
     const a = document.createElement('a');
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
+    if (!url) return false;
     let didClick = false;
     try {
       a.href = url;
