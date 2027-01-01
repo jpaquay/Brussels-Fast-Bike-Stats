@@ -556,7 +556,7 @@ export async function getHistoricalCounts(
     try {
       const raw = fs.readFileSync(localPath, 'utf-8');
       const json = JSON.parse(raw);
-      if (isPlainRecord(json) && isPlainRecord(json.data)) {
+      if (isPlainRecord(json) && json.source !== 'synthetic' && isPlainRecord(json.data)) {
         const sanitized = sanitizeHistoryRecords(json.data, featureID);
         if (Object.keys(sanitized).length > 0) {
           const fetchedAt = resolveFileTimestamp(localPath, json.fetchedAt);
@@ -579,7 +579,7 @@ export async function getHistoricalCounts(
       if (exists) {
         const [contents] = await file.download();
         const json = JSON.parse(contents.toString('utf-8'));
-        if (isPlainRecord(json) && isPlainRecord(json.data)) {
+        if (isPlainRecord(json) && json.source !== 'synthetic' && isPlainRecord(json.data)) {
           const sanitized = sanitizeHistoryRecords(json.data, featureID);
           if (Object.keys(sanitized).length > 0) {
             const fetchedAt = resolveValidTimestamp(json.fetchedAt, new Date().toISOString());
@@ -1208,15 +1208,24 @@ export async function getAggregatedStats(
         parsed.weekendAvg >= 0
       ) {
         const fetchedAt = resolveFileTimestamp(localAggPath, parsed.fetchedAt, parsed.lastRefreshedAt);
+        const derivedAsOfDate = `${parsed.currentYear}-${String(parsed.currentMonthIdx + 1).padStart(2, '0')}-${String(parsed.currentDay).padStart(2, '0')}`;
+        const asOfDate =
+          typeof parsed.asOfDate === 'string' && isValidIsoCalendarDate(parsed.asOfDate)
+            ? parsed.asOfDate
+            : derivedAsOfDate;
+        const ttlSeconds = AGGREGATED_TTL_MS / 1000;
         const diskStats: AggregatedStatsResponse = {
           ...(parsed as AggregatedStatsResponse),
           source: 'disk',
           fetchedAt,
+          lastRefreshedAt: fetchedAt,
+          asOfDate,
+          ttlSeconds,
           freshness: {
             source: 'disk',
             fetchedAt,
             stale: true,
-            ttlSeconds: AGGREGATED_TTL_MS / 1000
+            ttlSeconds
           }
         };
         cachedAggregatedStats = diskStats;
