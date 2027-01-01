@@ -115,6 +115,66 @@ function stripFormattedNegativeZero(formatted: string): string {
   return next;
 }
 
+function stripNegativeZeroViaParts(
+  value: number,
+  locale: string,
+  options?: Intl.NumberFormatOptions
+): string | null {
+  try {
+    const nf = new Intl.NumberFormat(locale, options);
+    if (typeof nf.formatToParts !== 'function') return null;
+    const parts = nf.formatToParts(value);
+    let sawNumericPart = false;
+    let hasMinusSign = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (part.type === 'integer' || part.type === 'fraction') {
+        sawNumericPart = true;
+        if (NON_ZERO_DIGIT_RE.test(part.value)) return null;
+      } else if (part.type === 'minusSign') {
+        hasMinusSign = true;
+      }
+    }
+    if (!sawNumericPart) return null;
+    const firstParen = parts.findIndex((p) => p.type === 'literal' && p.value.includes('('));
+    const lastParen = (() => {
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (parts[i].type === 'literal' && parts[i].value.includes(')')) return i;
+      }
+      return -1;
+    })();
+    const hasAccountingParens = firstParen !== -1 && lastParen > firstParen;
+    if (!hasMinusSign && !hasAccountingParens) return null;
+    return parts
+      .map((part, idx) => {
+        if (part.type === 'minusSign') return '';
+        if (hasAccountingParens && idx === firstParen) return part.value.replace('(', '');
+        if (hasAccountingParens && idx === lastParen) {
+          const rev = part.value.lastIndexOf(')');
+          return rev === -1 ? part.value : `${part.value.slice(0, rev)}${part.value.slice(rev + 1)}`;
+        }
+        return part.value;
+      })
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+function finalizeFormattedNumber(
+  raw: unknown,
+  value: number,
+  locale: string,
+  options?: Intl.NumberFormatOptions
+): string {
+  const formatted = typeof raw === 'string' ? raw : String(raw);
+  if (NON_ZERO_DIGIT_RE.test(formatted) && /[-\u2212()]/.test(formatted)) {
+    const stripped = stripNegativeZeroViaParts(value, locale, options);
+    if (stripped !== null) return stripped;
+  }
+  return stripFormattedNegativeZero(formatted);
+}
+
 function safeFormatNumber(
   value: number,
   locale: string,
@@ -124,19 +184,27 @@ function safeFormatNumber(
   const normalized = value === 0 ? 0 : value;
   const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : undefined;
   try {
-    return stripFormattedNegativeZero(normalized.toLocaleString(locale, safeOptions));
+    return finalizeFormattedNumber(
+      normalized.toLocaleString(locale, safeOptions),
+      normalized,
+      locale,
+      safeOptions
+    );
   } catch {
     if (safeOptions && locale !== LANG_LOCALES[DEFAULT_LANG]) {
       try {
-        return stripFormattedNegativeZero(
-          normalized.toLocaleString(LANG_LOCALES[DEFAULT_LANG], safeOptions)
+        return finalizeFormattedNumber(
+          normalized.toLocaleString(LANG_LOCALES[DEFAULT_LANG], safeOptions),
+          normalized,
+          LANG_LOCALES[DEFAULT_LANG],
+          safeOptions
         );
       } catch {
         // Fall through to option-free formatting
       }
     }
     try {
-      return stripFormattedNegativeZero(normalized.toLocaleString(locale));
+      return finalizeFormattedNumber(normalized.toLocaleString(locale), normalized, locale);
     } catch {
       return String(normalized);
     }
@@ -229,7 +297,7 @@ function readUrlLang(): SupportedLang | null {
         const afterQ = hash.slice(qIdx + 1);
         const fragIdx = afterQ.indexOf('#');
         const hashQuery = fragIdx === -1 ? afterQ : afterQ.slice(0, fragIdx);
-        return parseFirstExplicitLang(new URLSearchParams(hashQuery).getAll('lang'));
+        return parseFirstExplicitLang(new URLSearchParams(hashQuery.replace(/^\?+/, '')).getAll('lang'));
       }
     }
     return null;
@@ -367,7 +435,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const fragIdx = afterQ.indexOf('#');
             const queryPart = fragIdx === -1 ? afterQ : afterQ.slice(0, fragIdx);
             const fragPart = fragIdx === -1 ? '' : afterQ.slice(fragIdx);
-            const hashParams = new URLSearchParams(queryPart);
+            const hashParams = new URLSearchParams(queryPart.replace(/^\?+/, ''));
             if (hashParams.has('lang')) {
               hashParams.delete('lang');
               const remaining = hashParams.toString();
