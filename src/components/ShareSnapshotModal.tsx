@@ -98,35 +98,39 @@ function triggerBlobDownload(content: string, mimeType: string, filename: string
   ) {
     return false;
   }
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   try {
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
+    const a = document.createElement('a');
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
     try {
-      a.click();
-    } finally {
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
       try {
-        if (a.parentNode) {
-          a.parentNode.removeChild(a);
-        } else {
-          document.body.removeChild(a);
+        a.click();
+      } finally {
+        try {
+          if (a.parentNode) {
+            a.parentNode.removeChild(a);
+          } else {
+            document.body.removeChild(a);
+          }
+        } catch {
+          // Already detached
         }
-      } catch {
-        // Already detached
       }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setTimeout(() => {
+        if (typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(url);
+        }
+      }, 1000);
     }
-    return true;
   } catch {
     return false;
-  } finally {
-    setTimeout(() => {
-      if (typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(url);
-      }
-    }, 1000);
   }
 }
 
@@ -147,14 +151,14 @@ function renderPulseCanvas(params: {
   carsValue: string;
   topCorridorLabel: string;
   topCorridorValue: string;
-}): HTMLCanvasElement {
+}): HTMLCanvasElement | null {
   const width = 1200;
   const height = 630;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+  if (!ctx) return null;
 
   // Deep slate-emerald gradient background
   const bg = ctx.createLinearGradient(0, 0, width, height);
@@ -258,6 +262,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isOpenRef = useRef<boolean>(isOpen);
   const isMountedRef = useRef<boolean>(true);
+  const openSessionRef = useRef<number>(0);
   isOpenRef.current = isOpen;
 
   useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
@@ -266,10 +271,12 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      openSessionRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    openSessionRef.current += 1;
     if (!isOpen) {
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
@@ -279,6 +286,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       setCopyFailed(false);
     }
     return () => {
+      openSessionRef.current += 1;
       if (copyTimerRef.current) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -360,7 +368,9 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
         topCorridorLabel: t('snapshotTopCorridor'),
         topCorridorValue: topCorridorStr,
       });
+      if (!canvas) return;
       const dataUrl = canvas.toDataURL('image/png');
+      if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) return;
       const a = document.createElement('a');
       a.href = dataUrl;
       a.download = `brussels-bike-pulse-${dateStamp}.png`;
@@ -384,6 +394,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   };
 
   const handleCopySummary = async () => {
+    const session = openSessionRef.current;
     trackEvent('data_export', {
       export_format: 'copy_summary',
       station_id: selectedStationId,
@@ -399,11 +410,13 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       didCopy = false;
     }
 
+    if (!isMountedRef.current || !isOpenRef.current || openSessionRef.current !== session) return;
+
     if (!didCopy) {
       didCopy = fallbackExecCopy(summaryText);
     }
 
-    if (!isMountedRef.current || !isOpenRef.current) return;
+    if (!isMountedRef.current || !isOpenRef.current || openSessionRef.current !== session) return;
 
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
@@ -415,7 +428,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       setCopyFailed(false);
       copyTimerRef.current = setTimeout(() => {
         copyTimerRef.current = null;
-        if (isMountedRef.current) {
+        if (isMountedRef.current && openSessionRef.current === session) {
           setCopied(false);
         }
       }, 2200);
@@ -426,6 +439,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   };
 
   const handleNativeShare = async () => {
+    const session = openSessionRef.current;
     trackEvent('data_export', {
       export_format: 'native_share',
       station_id: selectedStationId,
@@ -440,7 +454,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
         });
       } catch (err) {
         if (isNativeShareAbort(err)) return;
-        if (!isMountedRef.current || !isOpenRef.current) return;
+        if (!isMountedRef.current || !isOpenRef.current || openSessionRef.current !== session) return;
         // Recover from non-abort share failures by falling back to clipboard copy
         await handleCopySummary();
       }

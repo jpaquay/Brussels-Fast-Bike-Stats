@@ -23,14 +23,14 @@ function toNonNegativeFinite(value: unknown): number {
 export function sanitizeImpactPct(raw: unknown): string {
   if (typeof raw !== 'string') return '—';
   const trimmed = raw.trim();
-  if (!trimmed || /\b(?:nan|infinity)\b/i.test(trimmed)) return '—';
+  if (!trimmed || /\b(?:nan|infinity|null|undefined)\b/i.test(trimmed)) return '—';
   return trimmed;
 }
 
 function sanitizeLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '—';
   const trimmed = raw.trim();
-  if (!trimmed || /\b(?:nan|infinity)\b/i.test(trimmed)) return '—';
+  if (!trimmed || /\b(?:nan|infinity|null|undefined)\b/i.test(trimmed)) return '—';
   return trimmed;
 }
 

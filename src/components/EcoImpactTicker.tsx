@@ -163,10 +163,8 @@ export const EcoImpactTicker: React.FC<EcoImpactTickerProps> = ({
   const safeCo2Kg = toNonNegativeFinite(ecoImpact?.co2AvoidedKg);
   const rawCo2Tonnes = ecoImpact?.co2AvoidedTonnes;
   const safeCo2Tonnes =
-    typeof rawCo2Tonnes === 'number' && Number.isFinite(rawCo2Tonnes) && rawCo2Tonnes >= 0
-      ? rawCo2Tonnes === 0
-        ? 0
-        : rawCo2Tonnes
+    typeof rawCo2Tonnes === 'number' && Number.isFinite(rawCo2Tonnes) && rawCo2Tonnes > 0
+      ? rawCo2Tonnes
       : toNonNegativeFinite(safeCo2Kg / 1000);
   const safeCarCommutes = Math.round(toNonNegativeFinite(ecoImpact?.carCommutesAvoided));
   const safeObservedAt =
