@@ -151,10 +151,12 @@
   var ENCODED_EMAIL_PII_RE =
     /(?:[a-z0-9._+-]|%(?:25)*(?:2b|2d|2e|5f))+(?:@|%(?:25)*40)(?:[a-z0-9-]+(?:\.|%(?:25)*2e))+[a-z]{2,}/i;
   var JWT_PII_RE = /\beyj[a-z0-9_-]{8,}(?:\.|%(?:25)*2e)[a-z0-9_-]{8,}/i;
-  var TOKEN_PII_RE = /\b(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,})\b/i;
+  var TOKEN_PII_RE =
+    /\b(?:AIza[0-9a-z_-]{35}|ya29\.[0-9a-z._-]{10,}|gh[pousr]_[0-9a-z]{20,}|github_pat_[0-9a-z_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9a-z-]{10,}|sk-(?:proj-|ant-)?[0-9a-z_-]{20,}|bearer\s+[0-9a-z._~+/=-]{16,})/i;
   var IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
   var IPV6_PII_RE =
     /(?:^|[^a-z0-9:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?=$|[^a-z0-9:])/i;
+  var ENCODED_IPV6_PII_RE = /(?:(?:[0-9a-f]{1,4})?%(?:25)*3a){2,}[0-9a-f]{0,4}/i;
 
   function safeGetOwn(obj, key) {
     if (!obj || typeof obj !== 'object') return { ok: false };
@@ -174,7 +176,8 @@
       JWT_PII_RE.test(val) ||
       TOKEN_PII_RE.test(val) ||
       IPV4_PII_RE.test(val) ||
-      IPV6_PII_RE.test(val)
+      IPV6_PII_RE.test(val) ||
+      ENCODED_IPV6_PII_RE.test(val)
     );
   }
 
@@ -182,11 +185,37 @@
     if (val === undefined || val === null) return '';
     if (typeof val === 'number' && !isFinite(val)) return '';
     if (typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') return '';
-    return String(val)
+    var str = String(val);
+    if (str.trim().length === 0) return '';
+    return str
       .toLowerCase()
       .replace(/[^a-z0-9_./:-]/g, '-')
       .replace(/-+/g, '-')
       .slice(0, 64);
+  }
+
+  function safeDecodeSegment(seg) {
+    try {
+      return decodeURIComponent(seg);
+    } catch (_) {
+      return seg;
+    }
+  }
+
+  function sanitizePagePath(pathname) {
+    var raw = typeof pathname === 'string' ? pathname : '/';
+    var cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+    if (!cleaned) return '/';
+    if (cleaned.charAt(0) !== '/') cleaned = '/' + cleaned;
+    var segments = cleaned.split('/');
+    for (var i = 1; i < segments.length; i++) {
+      var seg = segments[i];
+      if (!seg) continue;
+      if (isLikelyPii(seg) || isLikelyPii(safeDecodeSegment(seg))) {
+        segments[i] = '[redacted]';
+      }
+    }
+    return segments.join('/').slice(0, 200);
   }
 
   function cleanSafeParamVal(val) {
@@ -292,7 +321,7 @@
     try {
       var raw = document.cookie;
       if (!raw || typeof raw !== 'string') return null;
-      var m = raw.match(new RegExp('(?:^|; )' + name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&') + '=([^;]*)'));
+      var m = raw.match(new RegExp('(?:^|;\\s*)' + name.replace(/[.$?*|{}()[\]\\/+^]/g, '\\$&') + '=([^;]*)'));
       return m ? decodeURIComponent(m[1]) : null;
     } catch (_) {
       return null;
@@ -301,7 +330,7 @@
 
   function setCookie(name, value, days) {
     try {
-      var maxAge = Math.round(days * 86400);
+      var maxAge = Math.max(0, Math.round(days * 86400));
       document.cookie =
         name +
         '=' +
@@ -441,7 +470,7 @@
     gtag('config', hostInfo.measurementId, cfg);
 
     var initialPv = buildBaseParams();
-    initialPv.page_path = window.location.pathname;
+    initialPv.page_path = sanitizePagePath(window.location.pathname);
     gtag('event', 'page_view', initialPv);
 
     var s = document.createElement('script');
@@ -778,7 +807,7 @@
     pageEnteredAt = Date.now ? Date.now() : 0;
     if (gtagLoaded && getCookie(CONSENT_COOKIE) === 'granted') {
       var pv = buildBaseParams();
-      pv.page_path = nextPath;
+      pv.page_path = sanitizePagePath(nextPath);
       gtag('event', 'page_view', pv);
     }
   }

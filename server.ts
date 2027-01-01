@@ -63,6 +63,7 @@ app.use((req, res, next) => {
   }
   if (!ALLOWED_HTTP_METHODS.has(req.method.toUpperCase())) {
     res.setHeader("Allow", "GET, HEAD, POST, OPTIONS");
+    res.setHeader("Cache-Control", "no-store");
     return res.status(405).json({ error: "Method Not Allowed" });
   }
   next();
@@ -76,12 +77,15 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
     return next(err);
   }
   if (err && (err.type === "charset.unsupported" || err.type === "encoding.unsupported")) {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(415).json({ error: "Unsupported Media Type", message: "Unsupported request encoding or charset." });
   }
   if (err && (err.type === "entity.parse.failed" || err.type === "request.aborted" || err.type === "entity.verify.failed" || err instanceof SyntaxError)) {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(400).json({ error: "Bad Request", message: "Invalid JSON payload." });
   }
   if (err && err.type === "entity.too.large") {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(413).json({ error: "Payload Too Large", message: "Request body exceeds 32KB limit." });
   }
   next(err);
@@ -228,7 +232,13 @@ export function isTrustedFastlyProxyIp(rawIp: string): boolean {
 function normalizeClientIp(rawIp: string): string {
   const trimmed = rawIp.trim().toLowerCase();
   const v4Mapped = /^::ffff:((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})$/.exec(trimmed);
-  return v4Mapped ? v4Mapped[1] : trimmed;
+  if (v4Mapped) {
+    const octets = v4Mapped[1].split(".").map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255)) {
+      return v4Mapped[1];
+    }
+  }
+  return trimmed;
 }
 
 export function getClientIp(req: express.Request | http.IncomingMessage): string {
@@ -283,7 +293,7 @@ function getOrResetQuota(
   now: number
 ): { count: number; resetAt: number } {
   const existing = map.get(ip);
-  if (!existing || now > existing.resetAt) {
+  if (!existing || now >= existing.resetAt) {
     const fresh = { count: 0, resetAt: now + 86_400_000 };
     setBoundedMap(map, ip, fresh, MAX_TRACKED_IPS, now);
     return fresh;
@@ -354,7 +364,7 @@ function publicAgentGuard(req: express.Request, res: express.Response, next: exp
 
 function consumeLlmQuota(ip: string, isImage = false): void {
   const now = Date.now();
-  if (now > globalDailyResetAt) {
+  if (now >= globalDailyResetAt) {
     globalDailyLlmCount = 0;
     globalDailyResetAt = now + 86_400_000;
   }
@@ -414,7 +424,8 @@ export function resolveLiveWsUrl(): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
+    const isProd = process.env.NODE_ENV === "production";
+    if (isProd ? parsed.protocol !== "wss:" : (parsed.protocol !== "wss:" && parsed.protocol !== "ws:")) {
       return null;
     }
     if (parsed.username || parsed.password) {
@@ -427,7 +438,9 @@ export function resolveLiveWsUrl(): string | null {
 }
 
 export function isAuthorizedProxyRequest(req: http.IncomingMessage): boolean {
-  if (process.env.NODE_ENV !== "production" || process.env.DISABLE_HOST_CHECK) {
+  const disableHostCheck =
+    process.env.DISABLE_HOST_CHECK === "1" || process.env.DISABLE_HOST_CHECK === "true";
+  if (process.env.NODE_ENV !== "production" || disableHostCheck) {
     return true;
   }
   const forwardedHostRaw = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : "";
@@ -469,15 +482,13 @@ export function isAuthorizedLiveWsRequest(req: http.IncomingMessage): boolean {
 }
 
 app.use((req, res, next) => {
+  res.vary("Origin");
   const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
-  if (origin) {
-    res.vary("Origin");
-    if (isAllowedCorsOrigin(origin)) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
-      res.setHeader("Access-Control-Max-Age", "86400");
-    }
+  if (origin && isAllowedCorsOrigin(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token");
+    res.setHeader("Access-Control-Max-Age", "86400");
   }
 
   if (req.method === "OPTIONS") {
@@ -485,6 +496,7 @@ app.use((req, res, next) => {
   }
 
   if (!isAuthorizedProxyRequest(req)) {
+    res.setHeader("Cache-Control", "no-store");
     return res.status(403).json({
       error: "Forbidden",
       message: "Direct access to raw Cloud Run endpoint is restricted. Access backend via production portal: https://fb.netdev.be"
@@ -566,11 +578,17 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
       signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS)
     });
     if (!fetchRes.ok) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Upstream telemetry service returned an error" });
     }
     if (outputFormat === "csv") {
       const upstreamContentType = (fetchRes.headers?.get?.("content-type") || "").toLowerCase();
-      if (upstreamContentType.includes("text/html")) {
+      if (
+        upstreamContentType.includes("text/html") ||
+        upstreamContentType.includes("application/xhtml+xml") ||
+        upstreamContentType.includes("image/svg+xml") ||
+        upstreamContentType.includes("text/xml")
+      ) {
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
       }
@@ -588,6 +606,7 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
     }
     const data = await fetchRes.json();
     if (!isPlainObject(data)) {
+      res.setHeader("Cache-Control", "no-store");
       return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
     }
     const serialized = JSON.stringify(data);
@@ -1256,6 +1275,7 @@ app.get("/api/aggregated-stats", async (req, res) => {
     res.json(stats);
   } catch (e: any) {
     console.error("Aggregated stats error:", e);
+    res.setHeader("Cache-Control", "no-store");
     res.status(500).json({ error: "Aggregated statistics temporarily unavailable" });
   }
 });
@@ -1290,6 +1310,7 @@ app.get("/api/bike-history-query", async (req, res) => {
     res.json(data);
   } catch (e: any) {
     console.error("Bike history query error:", e);
+    res.setHeader("Cache-Control", "no-store");
     res.status(500).json({ error: "Counter history query temporarily unavailable" });
   }
 });
@@ -1303,6 +1324,7 @@ app.get("/api/weather", async (_req, res) => {
     res.json(report);
   } catch (e: any) {
     console.error("Weather API error:", e);
+    res.setHeader("Cache-Control", "no-store");
     res.status(502).json({ error: "Weather service temporarily unavailable" });
   }
 });
@@ -1316,7 +1338,7 @@ app.get("/api/voice-config", (_req, res) => {
 
 app.get("/api/healthz", (_req, res) => {
   const now = Date.now();
-  if (now > globalDailyResetAt) {
+  if (now >= globalDailyResetAt) {
     globalDailyLlmCount = 0;
     globalDailyResetAt = now + 86_400_000;
   }
@@ -1541,6 +1563,7 @@ app.get("/api/admin/backfill", (_req, res) => {
 });
 
 app.post("/api/admin/backfill", adminBackfillRateLimiter, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const expectedToken = process.env.ADMIN_API_TOKEN || "";
   const providedToken = typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"] : "";
   const isValid =
@@ -1623,6 +1646,11 @@ async function startStandaloneServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.get("/.well-known/security.txt", (_req, res) => {
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
+      res.sendFile(path.join(distPath, ".well-known", "security.txt"));
+    });
     app.use(express.static(distPath, {
       maxAge: "1y",
       immutable: true,
@@ -1708,7 +1736,7 @@ async function startStandaloneServer() {
       }
 
       const now = Date.now();
-      if (now > globalDailyResetAt) {
+      if (now >= globalDailyResetAt) {
         globalDailyLlmCount = 0;
         globalDailyResetAt = now + 86_400_000;
       }
