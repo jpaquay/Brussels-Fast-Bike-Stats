@@ -196,12 +196,13 @@ export function isLikelyPii(val: string): boolean {
   if (typeof val !== 'string' || !val) return false;
   if (matchesAnyPiiPattern(val)) return true;
   let current = val;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 6; pass++) {
+    const collapsed = current.replace(/(?:%25)+(?=[0-9a-f]{2})/gi, '%');
     let decoded: string;
     try {
-      decoded = decodeURIComponent(current);
+      decoded = decodeURIComponent(collapsed);
     } catch {
-      decoded = safeDecodePercentSequences(current);
+      decoded = safeDecodePercentSequences(collapsed);
     }
     if (decoded === current) break;
     if (matchesAnyPiiPattern(decoded)) return true;

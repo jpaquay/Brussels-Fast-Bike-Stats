@@ -47,19 +47,25 @@ const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor',
 const MAX_SNAPSHOT_DAY_COUNT = 10_000_000;
 
 export function isQuotaError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  try {
-    const code = (err as { code?: unknown }).code;
-    const name = (err as { name?: unknown }).name;
-    return (
-      code === 'ENOSPC' ||
-      code === 'EDQUOT' ||
-      name === 'QuotaExceededError' ||
-      name === 'NS_ERROR_DOM_QUOTA_REACHED'
-    );
-  } catch {
-    return false;
+  let current: unknown = err;
+  for (let depth = 0; depth < 3 && current && typeof current === 'object'; depth++) {
+    try {
+      const code = (current as { code?: unknown }).code;
+      const name = (current as { name?: unknown }).name;
+      if (
+        code === 'ENOSPC' ||
+        code === 'EDQUOT' ||
+        name === 'QuotaExceededError' ||
+        name === 'NS_ERROR_DOM_QUOTA_REACHED'
+      ) {
+        return true;
+      }
+      current = (current as { cause?: unknown }).cause;
+    } catch {
+      return false;
+    }
   }
+  return false;
 }
 
 /**
@@ -575,10 +581,12 @@ export async function getHistoricalCounts(
   // 3. Fallback: Try live Brussels Mobility API with timeout
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 3000);
+  let fetchRes: Response | undefined;
+  let bodyConsumed = false;
   try {
     const targetUrl = `https://data.mobility.brussels/bike/api/counts/?request=history&featureID=${featureID}&startDate=${startDate}&endDate=${endDate}&outputFormat=json`;
 
-    const fetchRes = await fetch(targetUrl, {
+    fetchRes = await fetch(targetUrl, {
       headers: { 'Accept-Encoding': 'identity' },
       redirect: 'error',
       signal: controller.signal
@@ -586,11 +594,20 @@ export async function getHistoricalCounts(
 
     if (!fetchRes || !fetchRes.ok) {
       cancelResponseBodySafe(fetchRes);
+      bodyConsumed = true;
     } else {
-      const contentType = (fetchRes.headers?.get?.('content-type') || '').toLowerCase();
+      let contentType = '';
+      try {
+        const rawCt = fetchRes.headers?.get?.('content-type');
+        contentType = typeof rawCt === 'string' ? rawCt.toLowerCase() : '';
+      } catch {
+        contentType = '';
+      }
       if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
         cancelResponseBodySafe(fetchRes);
+        bodyConsumed = true;
       } else {
+        bodyConsumed = true;
         const text = await fetchRes.text();
         const trimmed = text.trimStart();
         if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -614,6 +631,9 @@ export async function getHistoricalCounts(
       }
     }
   } catch (err) {
+    if (!bodyConsumed && fetchRes) {
+      cancelResponseBodySafe(fetchRes);
+    }
     console.warn(`Live Mobility API history fetch failed or timed out for ${featureID}:`, err);
   } finally {
     clearTimeout(timeoutId);

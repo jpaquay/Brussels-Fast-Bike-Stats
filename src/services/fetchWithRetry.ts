@@ -76,7 +76,7 @@ function parseRetryAfterMs(response: unknown, maxDelayMs: number): number | null
       }
       return null;
     }
-    if (/^[+-]/.test(trimmed)) {
+    if (/^[+-]/.test(trimmed) || /^[0-9.\s]+$/.test(trimmed)) {
       return null;
     }
     const targetMs = Date.parse(trimmed);
@@ -137,6 +137,11 @@ function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      try {
+        signal?.removeEventListener?.('abort', onAbort);
+      } catch {
+        // Ignore listener removal errors on non-standard signals
+      }
       reject(createAbortError(signal));
     };
     const timer = setTimeout(() => {
