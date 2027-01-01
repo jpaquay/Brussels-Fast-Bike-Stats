@@ -202,9 +202,18 @@ const FASTLY_IPV4_CIDRS: Array<[number, number]> = [
   return [ipNum & mask, mask];
 });
 
+function isValidIpv6Shape(addr: string): boolean {
+  if (addr.includes(":::") || addr.split("::").length > 2) return false;
+  const halves = addr.split("::");
+  const groups = halves.flatMap((half) => (half ? half.split(":") : []));
+  if (halves.length === 2 ? groups.length >= 8 : groups.length !== 8) return false;
+  return groups.every((g) => /^[0-9a-f]{1,4}$/.test(g));
+}
+
 export function isTrustedFastlyProxyIp(rawIp: string): boolean {
+  if (typeof rawIp !== "string") return false;
   const normalized = rawIp.trim().toLowerCase().replace(/^::ffff:/, "");
-  if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(normalized)) {
+  if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(normalized) && isValidIpv6Shape(normalized)) {
     return true;
   }
   const parts = normalized.split(".");
@@ -432,7 +441,8 @@ export function isAuthorizedLiveWsRequest(req: http.IncomingMessage): boolean {
   }
   try {
     const configuredHost = new URL(liveWsUrl).hostname.toLowerCase();
-    const hostHeader = (req.headers.host as string || "").split(",")[0].trim().split(":")[0].toLowerCase();
+    const rawHost = typeof req.headers.host === "string" ? req.headers.host : "";
+    const hostHeader = rawHost.split(",")[0].trim().split(":")[0].toLowerCase();
     return Boolean(hostHeader && hostHeader === configuredHost);
   } catch {
     return false;
@@ -711,7 +721,7 @@ export async function buildGracqSystemInstruction(rawLang?: unknown): Promise<st
 
   // Compact live Brussels bike counter digest from warm cache (zero extra upstream latency)
   let bikeDigest = "Live counters: 18 Brussels Mobility sensors tracked (cache warming up).";
-  if (cachedBikeData?.data && typeof cachedBikeData.data === "object") {
+  if (isPlainObject(cachedBikeData?.data)) {
     const entries = Object.entries(cachedBikeData.data as Record<string, any>)
       .map(([id, v]) => ({
         id,
@@ -847,10 +857,19 @@ app.post("/api/maps-chat", async (req, res) => {
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
     });
 
-    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+    const chunks = Array.isArray(rawChunks) ? rawChunks : [];
     const urls = chunks
-      .map((c: any) => (typeof c?.web?.uri === "string" ? c.web.uri : ""))
-      .filter((u: string) => /^https?:\/\//i.test(u));
+      .map((c: any) => (typeof c?.web?.uri === "string" ? c.web.uri.trim() : ""))
+      .filter((u: string) => {
+        if (!u || /[\x00-\x1f\x7f]/.test(u)) return false;
+        try {
+          const parsed = new URL(u);
+          return parsed.protocol === "http:" || parsed.protocol === "https:";
+        } catch {
+          return false;
+        }
+      });
     const text = response.text || "";
 
     setBoundedMap(
@@ -904,14 +923,14 @@ app.post("/api/image", async (req, res) => {
     });
 
     let imageUrl = "";
-    if (response.candidates?.[0]?.content?.parts) {
+    if (Array.isArray(response.candidates?.[0]?.content?.parts)) {
       for (const part of response.candidates[0].content.parts) {
         const inlineData = part?.inlineData;
-        if (inlineData && typeof inlineData.data === "string" && inlineData.data.length > 0) {
-          const mimeType = typeof inlineData.mimeType === "string" && ALLOWED_IMAGE_MIME_TYPES.has(inlineData.mimeType)
-            ? inlineData.mimeType
-            : "image/png";
-          imageUrl = `data:${mimeType};base64,${inlineData.data}`;
+        const cleanData = typeof inlineData?.data === "string" ? inlineData.data.replace(/\s+/g, "") : "";
+        if (cleanData.length > 0 && BASE64_AUDIO_PATTERN.test(cleanData)) {
+          const rawMime = typeof inlineData?.mimeType === "string" ? inlineData.mimeType.trim().toLowerCase() : "";
+          const mimeType = ALLOWED_IMAGE_MIME_TYPES.has(rawMime) ? rawMime : "image/png";
+          imageUrl = `data:${mimeType};base64,${cleanData}`;
           break;
         }
       }
@@ -1041,7 +1060,7 @@ async function fetchOrServeBikeData(): Promise<{
     const data = await inFlightBikeDataFetch;
     return { payload: data, source: "live", stale: false };
   } catch (err) {
-    if (cachedBikeData) {
+    if (isPlainObject(cachedBikeData)) {
       return {
         payload: { ...cachedBikeData, stale: true },
         source: "stale-cache",
@@ -1096,7 +1115,7 @@ app.get("/api/bike-devices", async (req, res) => {
     res.json(data);
   } catch (e: any) {
     console.error("Bike devices fetch error:", e);
-    if (cachedDevices) {
+    if (isPlainObject(cachedDevices)) {
       res.setHeader("X-Data-Source", "stale-cache");
       res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=3600");
       return res.status(200).json({ ...cachedDevices, stale: true });
@@ -1223,10 +1242,9 @@ app.get("/api/healthz", (_req, res) => {
     globalDailyLlmCount = 0;
     globalDailyResetAt = now + 86_400_000;
   }
-  const bikeStationsCount =
-    cachedBikeData?.data && typeof cachedBikeData.data === "object"
-      ? Object.keys(cachedBikeData.data).length
-      : 0;
+  const bikeStationsCount = isPlainObject(cachedBikeData?.data)
+    ? Object.keys(cachedBikeData.data).length
+    : 0;
 
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
@@ -1272,7 +1290,7 @@ app.get("/api/corridors", async (_req, res) => {
 
   try {
     const result = await fetchOrServeBikeData();
-    rawData = result.payload?.data || null;
+    rawData = isPlainObject(result.payload?.data) ? result.payload.data : null;
     source = result.source;
     stale = result.stale;
   } catch {
@@ -1282,7 +1300,7 @@ app.get("/api/corridors", async (_req, res) => {
   }
 
   const effectiveData: Record<string, any> =
-    rawData && typeof rawData === "object" && Object.keys(rawData).length > 0
+    rawData && Object.keys(rawData).length > 0
       ? rawData
       : FALLBACK_COUNTER_BASELINES;
 
@@ -1349,7 +1367,7 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
 
   try {
     const result = await fetchOrServeBikeData();
-    rawData = result.payload?.data || null;
+    rawData = isPlainObject(result.payload?.data) ? result.payload.data : null;
     source = result.source;
   } catch {
     rawData = null;
@@ -1357,7 +1375,7 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   }
 
   const effectiveData: Record<string, any> =
-    rawData && typeof rawData === "object" && Object.keys(rawData).length > 0
+    rawData && Object.keys(rawData).length > 0
       ? rawData
       : FALLBACK_COUNTER_BASELINES;
 
@@ -1365,14 +1383,19 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   const deviceRoadNames = new Map<string, string>();
   if (Array.isArray(cachedDevices?.features)) {
     for (const feature of cachedDevices.features) {
-      const fid = String(feature?.id || feature?.properties?.device_name || "");
+      const props = isPlainObject(feature?.properties) ? feature.properties : {};
+      const fid = typeof feature?.id === "string"
+        ? feature.id
+        : typeof props.device_name === "string"
+          ? props.device_name
+          : "";
       const road =
-        feature?.properties?.road_en ||
-        feature?.properties?.road_fr ||
-        feature?.properties?.cp_road ||
+        (typeof props.road_en === "string" && props.road_en) ||
+        (typeof props.road_fr === "string" && props.road_fr) ||
+        (typeof props.cp_road === "string" && props.cp_road) ||
         "";
       if (fid && road) {
-        deviceRoadNames.set(fid, String(road));
+        deviceRoadNames.set(fid, road);
       }
     }
   }
@@ -1383,9 +1406,9 @@ app.get("/api/export.csv", csvExportRateLimiter, async (_req, res) => {
   const sortedIds = Object.keys(effectiveData).sort();
   for (const featureID of sortedIds) {
     const rawEntry = effectiveData[featureID];
-    const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+    const entry = isPlainObject(rawEntry) ? rawEntry : {};
     const corridor = COUNTER_TO_CORRIDOR.get(featureID)?.name || "Brussels Region";
-    const roadName = entry.road_name || deviceRoadNames.get(featureID) || corridor;
+    const roadName = (typeof entry.road_name === "string" && entry.road_name) || deviceRoadNames.get(featureID) || corridor;
     const row = [
       sanitizeCsvCell(featureID),
       sanitizeCsvCell(corridor),
@@ -1477,6 +1500,7 @@ app.post("/api/admin/backfill", adminBackfillRateLimiter, async (req, res) => {
 app.get(['/dashboard', '/map', '/hotspots', '/stats', '/analytics', '/help'], (req, res) => {
   const distPath = path.join(process.cwd(), 'dist');
   if (process.env.NODE_ENV === 'production') {
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
     res.sendFile(path.join(distPath, 'index.html'));
   } else {
     res.redirect('/');
@@ -1545,6 +1569,7 @@ async function startStandaloneServer() {
       res.status(404).json({ error: "Not Found" });
     });
     app.get('*', (req, res) => {
+      res.setHeader("Cache-Control", "no-cache, must-revalidate");
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -1562,7 +1587,7 @@ async function startStandaloneServer() {
       if (!isAuthorizedLiveWsRequest(info.req)) {
         return cb(false, 403, "Forbidden Host");
       }
-      const origin = (info.origin || "").trim();
+      const origin = typeof info.origin === "string" ? info.origin.trim() : "";
       const ua = String(info.req.headers["user-agent"] || "").toLowerCase();
       if (!ua || BOT_UA_PATTERN.test(ua)) {
         return cb(false, 403, "Forbidden User-Agent");
@@ -1686,6 +1711,15 @@ async function startStandaloneServer() {
     clientWs.on("close", cleanup);
     clientWs.on("error", cleanup);
 
+    const safeSend = (payload: Record<string, unknown>) => {
+      if (cleanedUp || clientWs.readyState !== 1) return;
+      try {
+        clientWs.send(JSON.stringify(payload));
+      } catch {
+        // Ignore send errors on closing sockets
+      }
+    };
+
     try {
       const reqUrl = new URL(req.url || "/live", "http://localhost");
       const lang = normalizeLang(reqUrl.searchParams.get("lang"));
@@ -1702,39 +1736,39 @@ async function startStandaloneServer() {
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
-            if (clientWs.readyState !== 1) return;
+            if (cleanedUp || clientWs.readyState !== 1) return;
             resetIdleTimeout();
             const audio = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
             if (audio) {
-              clientWs.send(JSON.stringify({ audio }));
+              safeSend({ audio });
             }
             if (message.serverContent?.interrupted) {
-              clientWs.send(JSON.stringify({ interrupted: true }));
+              safeSend({ interrupted: true });
             }
             const inputTranscription = message.serverContent?.inputTranscription;
             if (inputTranscription?.text) {
-              clientWs.send(JSON.stringify({
+              safeSend({
                 inputTranscription: {
                   text: inputTranscription.text,
                   finished: Boolean(inputTranscription.finished),
                 }
-              }));
+              });
             }
             const outputTranscription = message.serverContent?.outputTranscription;
             if (outputTranscription?.text) {
-              clientWs.send(JSON.stringify({
+              safeSend({
                 outputTranscription: {
                   text: outputTranscription.text,
                   finished: Boolean(outputTranscription.finished),
                 }
-              }));
+              });
             }
             if (message.goAway) {
-              clientWs.send(JSON.stringify({
+              safeSend({
                 goAway: {
                   timeLeft: message.goAway.timeLeft || null,
                 }
-              }));
+              });
             }
           },
           onerror: (err: unknown) => {
@@ -1759,6 +1793,7 @@ async function startStandaloneServer() {
       }
 
       clientWs.on("message", (data) => {
+        if (cleanedUp || !session) return;
         const now = Date.now();
         if (now - frameWindowStart >= 1_000) {
           frameWindowStart = now;
