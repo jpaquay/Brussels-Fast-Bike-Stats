@@ -265,7 +265,7 @@ describe('[BFBS-HARDEN-R62] Analytics & PII Redaction Edge Tests', () => {
 
   it('detects PII reliably across emails, encoded emails, JWTs, IPv4, and IPv6', () => {
     assert.equal(isLikelyPii('user@example.com'), true);
-    assert.equal(isLikelyPii('JPAQUAY+TEST@SUB.DOMAIN.ORG'), true);
+    assert.equal(isLikelyPii('ALICE+TEST@SUB.DOMAIN.ORG'), true);
     assert.equal(isLikelyPii('user%40example.com'), true);
     assert.equal(isLikelyPii('user%252540example.com'), true);
     assert.equal(isLikelyPii('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0'), true);
