@@ -48,6 +48,7 @@ const SERVER_CSP_DIRECTIVES = [
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "POST", "OPTIONS"]);
 app.use((req, res, next) => {
   res.removeHeader("X-Powered-By");
+  res.vary("Origin");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -151,6 +152,7 @@ const WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const WS_MAX_FRAMES_PER_SEC = 40;
 const WS_MAX_INVALID_FRAMES = 10;
 const UPSTREAM_FETCH_TIMEOUT_MS = 8_000;
+const MAX_MOBILITY_CSV_BYTES = 2 * 1024 * 1024;
 const BOT_UA_PATTERN = /(curl|wget|python-requests|scrapy|go-http-client|httpclient|libwww)/i;
 const ALLOWED_ASPECT_RATIOS = new Set(["1:1", "16:9", "4:3", "3:4", "9:16"]);
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -233,13 +235,23 @@ function isValidIpv6Shape(addr: string): boolean {
   return groups.every((g) => /^[0-9a-f]{1,4}$/.test(g));
 }
 
+function decodeHexIpv4Mapped(trimmed: string): string | null {
+  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(trimmed);
+  if (!hexMapped) return null;
+  const hi = parseInt(hexMapped[1], 16);
+  const lo = parseInt(hexMapped[2], 16);
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+}
+
 export function isTrustedFastlyProxyIp(rawIp: string): boolean {
   if (typeof rawIp !== "string") return false;
   const trimmed = rawIp.trim().toLowerCase();
   if (/^2a04:4e4[02]:[0-9a-f:]+$/.test(trimmed) && isValidIpv6Shape(trimmed)) {
     return true;
   }
-  const normalized = trimmed.replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
+  const normalized =
+    decodeHexIpv4Mapped(trimmed) ||
+    trimmed.replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/, "$1");
   const parts = normalized.split(".");
   if (parts.length !== 4) return false;
   const nums = parts.map((p) => (/^(?:0|[1-9]\d*)$/.test(p) ? Number(p) : -1));
@@ -250,6 +262,10 @@ export function isTrustedFastlyProxyIp(rawIp: string): boolean {
 
 function normalizeClientIp(rawIp: string): string {
   const trimmed = rawIp.trim().toLowerCase();
+  const hexIpv4 = decodeHexIpv4Mapped(trimmed);
+  if (hexIpv4) {
+    return hexIpv4;
+  }
   const v4Mapped = /^::ffff:((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){3})$/.exec(trimmed);
   if (v4Mapped) {
     const octets = v4Mapped[1].split(".").map(Number);
@@ -617,13 +633,29 @@ app.get(["/bike/api/counts", "/bike/api/counts/"], async (req, res) => {
         upstreamContentType.includes("application/xml") ||
         upstreamContentType.includes("text/javascript") ||
         upstreamContentType.includes("application/javascript") ||
-        upstreamContentType.includes("application/ecmascript")
+        upstreamContentType.includes("text/ecmascript") ||
+        upstreamContentType.includes("application/ecmascript") ||
+        upstreamContentType.includes("application/x-javascript") ||
+        upstreamContentType.includes("text/jscript") ||
+        upstreamContentType.includes("text/xsl") ||
+        upstreamContentType.includes("application/xslt+xml") ||
+        upstreamContentType.includes("multipart/x-mixed-replace")
       ) {
         cancelResponseBodySafe(fetchRes);
         res.setHeader("Cache-Control", "no-store");
         return res.status(502).json({ error: "Upstream telemetry service returned an invalid payload" });
       }
+      const declaredLen = Number(fetchRes.headers?.get?.("content-length") || "");
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_MOBILITY_CSV_BYTES) {
+        cancelResponseBodySafe(fetchRes);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+      }
       const rawCsv = await fetchRes.text();
+      if (Buffer.byteLength(rawCsv, "utf8") > MAX_MOBILITY_CSV_BYTES) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(502).json({ error: "Upstream telemetry payload exceeded size limit" });
+      }
       const safeCsv = parseCsvRows(rawCsv)
         .map((row) => (row.length === 1 && row[0] === "" ? "" : row.map((cell) => sanitizeCsvCell(cell)).join(",")))
         .join("\r\n");
@@ -820,7 +852,7 @@ export function sanitizeCsvCell(value: unknown): string {
   let str = value === null || value === undefined ? "" : String(value);
   str = str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   let formulaEscaped = false;
-  if (/^(?:[\s\u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \u00a0\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
+  if (/^(?:[\s\x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[=+\-@]|[ \x00-\x08\x0e-\x1f\x7f\u00a0\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]*[\t\r\n\v\f])/.test(str)) {
     str = `'${str}`;
     formulaEscaped = true;
   }
@@ -982,17 +1014,21 @@ app.post("/api/maps-chat", async (req, res) => {
 
     const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
     const chunks = Array.isArray(rawChunks) ? rawChunks : [];
-    const urls = chunks
-      .map((c: any) => (typeof c?.web?.uri === "string" ? c.web.uri.trim() : ""))
-      .filter((u: string) => {
-        if (!u || /[\x00-\x1f\x7f]/.test(u)) return false;
-        try {
-          const parsed = new URL(u);
-          return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
-        } catch {
-          return false;
-        }
-      });
+    const urls = Array.from(
+      new Set(
+        chunks
+          .map((c: any) => (typeof c?.web?.uri === "string" ? c.web.uri.trim() : ""))
+          .filter((u: string) => {
+            if (!u || /[\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]/.test(u)) return false;
+            try {
+              const parsed = new URL(u);
+              return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+            } catch {
+              return false;
+            }
+          })
+      )
+    );
     const text = response.text || "";
 
     setBoundedMap(
@@ -1602,7 +1638,7 @@ app.post("/api/admin/backfill", adminBackfillRateLimiter, async (req, res) => {
   const expectedToken = process.env.ADMIN_API_TOKEN || "";
   const providedToken = typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"] : "";
   const isValid =
-    expectedToken.length > 0 &&
+    expectedToken.trim().length > 0 &&
     providedToken.length > 0 &&
     crypto.timingSafeEqual(
       crypto.createHash("sha256").update(expectedToken, "utf8").digest(),

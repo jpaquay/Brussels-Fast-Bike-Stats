@@ -31,6 +31,7 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/export\.csv(\/|$)/i,
   /^\/api\/voice-config(\/|$)/i,
   /^\/api\/maps-loader\.js(\/|$)/i,
+  /^\/bike\/api(\/|$)/i,
   /^\/nd-analytics\.js(\/|$)/i,
   /^\/sw\.js(\/|$)/i,
 ];
@@ -150,7 +151,7 @@ function hasEncodedTraversal(pathname) {
     } catch {
       return true;
     }
-    if (decoded.includes('\\') || /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff]/.test(decoded)) return true;
+    if (decoded.includes('\\') || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060\u2066-\u2069\ufeff]/.test(decoded)) return true;
     const collapsed = decoded.replace(/\/{2,}/g, '/');
     const trimmed = trimPathSegments(collapsed);
     if (resolveDotSegments(decoded) !== collapsed || resolveDotSegments(trimmed) !== trimmed) {
@@ -188,6 +189,30 @@ function hasVaryStar(response) {
   }
 }
 
+function hasUnsafeVary(response) {
+  if (hasVaryStar(response)) return true;
+  try {
+    const vary = response?.headers?.get('Vary') || '';
+    return vary
+      .split(',')
+      .some((token) => {
+        const lower = token.trim().toLowerCase();
+        return lower === 'cookie' || lower === 'authorization';
+      });
+  } catch {
+    return true;
+  }
+}
+
+function safeGetHeader(headers, name) {
+  if (!headers || typeof headers.get !== 'function') return { ok: true, value: null };
+  try {
+    return { ok: true, value: headers.get(name) };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
 async function trimApiCache(cache) {
   if (!cache) return;
   let keys;
@@ -207,7 +232,9 @@ function isFreshEnough(response) {
   if (!response || !response.headers) return false;
   const cachedAtHeader = response.headers.get('x-sw-cached-at');
   if (!cachedAtHeader || !cachedAtHeader.trim()) return false;
-  const cachedAt = Number(cachedAtHeader);
+  const trimmedHeader = cachedAtHeader.trim();
+  if (!/^\d+$/.test(trimmedHeader)) return false;
+  const cachedAt = Number(trimmedHeader);
   if (!Number.isFinite(cachedAt) || cachedAt <= 0) return false;
   const age = Date.now() - cachedAt;
   return age >= -60_000 && age <= API_CACHE_MAX_AGE_MS;
@@ -218,12 +245,35 @@ function isHtmlResponse(response) {
   return contentType.includes('text/html') || contentType.includes('application/xhtml+xml');
 }
 
+const ACTIVE_API_CONTENT_TYPE_PATTERN =
+  /\b(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript|application\/x-javascript|text\/jscript)\b/i;
+
+function isUnsafeApiResponse(response) {
+  try {
+    const contentType = response?.headers?.get('Content-Type') || '';
+    return ACTIVE_API_CONTENT_TYPE_PATTERN.test(contentType);
+  } catch {
+    return true;
+  }
+}
+
+function isSameOriginResponseUrl(response) {
+  try {
+    const resUrl = response?.url;
+    if (typeof resUrl !== 'string' || !resUrl) return true;
+    return new URL(resUrl).origin === self.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 function isCacheableBasicResponse(response) {
   return Boolean(
     response &&
       response.ok &&
       response.type === 'basic' &&
       !response.redirected &&
+      isSameOriginResponseUrl(response) &&
       response.status !== 204 &&
       response.status !== 205 &&
       response.status !== 206,
@@ -242,7 +292,7 @@ async function pruneExpiredApiEntries(cache) {
   for (const key of keys) {
     try {
       const cached = await cache.match(key);
-      if (cached && (!isFreshEnough(cached) || isHtmlResponse(cached))) {
+      if (cached && (!isFreshEnough(cached) || isUnsafeApiResponse(cached))) {
         cancelBodySafe(cached);
         await cache.delete(key).catch(() => false);
       }
@@ -315,7 +365,7 @@ async function matchApiFallback(cache, request) {
   try {
     const cached = await cache.match(request);
     if (!cached) return null;
-    if (isFreshEnough(cached) && !isHtmlResponse(cached)) {
+    if (isFreshEnough(cached) && !isUnsafeApiResponse(cached)) {
       return cached;
     }
     await cache.delete(request).catch(() => {});
@@ -333,9 +383,9 @@ async function networkFirstApi(request) {
       const fallback = await matchApiFallback(cache, request);
       return fallback || offlineResponse('Offline and no cached data available.', true);
     }
-    if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))) {
+    if (cache && (shouldBypassCacheStorage(response) || hasUnsafeVary(response) || shouldEvictStatus(response.status))) {
       await cache.delete(request).catch(() => {});
-    } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
+    } else if (cache && isCacheableBasicResponse(response) && !isUnsafeApiResponse(response)) {
       let stamped = null;
       let previousCached = null;
       let existing = null;
@@ -433,7 +483,7 @@ async function networkFirstNavigate(request) {
     if (
       cache &&
       isRootNav &&
-      (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))
+      (shouldBypassCacheStorage(response) || hasUnsafeVary(response) || shouldEvictStatus(response.status))
     ) {
       try {
         const shellUrl = new URL('/', self.location.origin).href;
@@ -448,7 +498,7 @@ async function networkFirstNavigate(request) {
         cache &&
         isCacheableBasicResponse(response) &&
         !shouldBypassCacheStorage(response) &&
-        !hasVaryStar(response) &&
+        !hasUnsafeVary(response) &&
         contentType.includes('text/html')
       ) {
         try {
@@ -495,7 +545,7 @@ async function cacheFirstImmutable(request) {
       cache &&
       isCacheableBasicResponse(response) &&
       !shouldBypassCacheStorage(response) &&
-      !hasVaryStar(response) &&
+      !hasUnsafeVary(response) &&
       !isHtmlResponse(response)
     ) {
       try {
@@ -531,7 +581,7 @@ async function staleWhileRevalidateStatic(request, event) {
       if (!response) {
         return cached || offlineResponse('Offline and static asset not cached.', false);
       }
-      if (cache && (shouldBypassCacheStorage(response) || hasVaryStar(response) || shouldEvictStatus(response.status))) {
+      if (cache && (shouldBypassCacheStorage(response) || hasUnsafeVary(response) || shouldEvictStatus(response.status))) {
         await cache.delete(request).catch(() => {});
       } else if (cache && isCacheableBasicResponse(response) && !isHtmlResponse(response)) {
         try {
@@ -559,19 +609,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Let browser handle partial byte-range requests directly
-  if (request.headers?.get('range')) {
+  // Let browser handle partial byte-range requests directly (fail closed if header reader throws)
+  const rangeHeader = safeGetHeader(request.headers, 'range');
+  if (!rangeHeader.ok || rangeHeader.value) {
     return;
   }
 
   // Never cache or serve shared cache entries for explicit no-store/reload, cross-origin only-if-cached,
   // Authorization, or admin-token requests
+  const authHeader = safeGetHeader(request.headers, 'authorization');
+  const adminTokenHeader = safeGetHeader(request.headers, 'x-admin-token');
   if (
     request.cache === 'no-store' ||
     request.cache === 'reload' ||
     (request.cache === 'only-if-cached' && request.mode !== 'same-origin') ||
-    request.headers?.get('authorization') ||
-    request.headers?.get('x-admin-token')
+    !authHeader.ok ||
+    authHeader.value ||
+    !adminTokenHeader.ok ||
+    adminTokenHeader.value
   ) {
     return;
   }
@@ -615,7 +670,7 @@ self.addEventListener('fetch', (event) => {
     if (decoded === canonicalPath) break;
     canonicalPath = decoded;
   }
-  canonicalPath = resolveDotSegments(canonicalPath);
+  canonicalPath = resolveDotSegments(stripMatrixParams(trimPathSegments(canonicalPath)));
 
   // Network-first with bounded stale cache fallback for read-only GET API calls
   if (/^\/api\//i.test(canonicalPath)) {
