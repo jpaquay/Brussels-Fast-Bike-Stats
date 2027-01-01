@@ -1051,7 +1051,18 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
           // Already detached
         }
         didScheduleRevoke = true;
-        const timerId = setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const timerId = setTimeout(() => {
+          if (pendingRevokeRef.current?.timerId === timerId) {
+            pendingRevokeRef.current = null;
+          }
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(url);
+            }
+          } catch {
+            // Ignore revoke failures in restricted contexts
+          }
+        }, 1000);
         pendingRevokeRef.current = { timerId, url };
       }
     } catch {
@@ -1727,7 +1738,17 @@ export function AnalyticsTab({ isDark, cardBgClass }: { isDark: boolean; cardBgC
                       aria-controls="commuter-signature-panel"
                       tabIndex={selected ? 0 : -1}
                       onKeyDown={(e) => {
-                        if (e.nativeEvent?.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                        if (
+                          e.nativeEvent?.isComposing ||
+                          e.nativeEvent?.keyCode === 229 ||
+                          e.altKey ||
+                          e.ctrlKey ||
+                          e.metaKey ||
+                          e.shiftKey ||
+                          (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+                        ) {
+                          return;
+                        }
                         let nextIdx = -1;
                         if (e.key === 'ArrowRight') nextIdx = (idx + 1) % arr.length;
                         else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + arr.length) % arr.length;

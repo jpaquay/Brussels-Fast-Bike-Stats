@@ -488,6 +488,7 @@ export function StationDuelModal({
   const isOpenRef = useRef<boolean>(isOpen);
   const isMountedRef = useRef<boolean>(true);
   const copySessionRef = useRef<number>(0);
+  const copyRequestIdRef = useRef<number>(0);
   isOpenRef.current = isOpen;
 
   useEffect(() => {
@@ -693,6 +694,7 @@ export function StationDuelModal({
 
   const handleCopyShareLink = async () => {
     const session = copySessionRef.current;
+    const copyRequestId = ++copyRequestIdRef.current;
     trackEvent('station_duel', {
       station_id: stationA.id,
       compare_station_id: stationB.id,
@@ -708,13 +710,27 @@ export function StationDuelModal({
       didCopy = false;
     }
 
-    if (!isMountedRef.current || !isOpenRef.current || copySessionRef.current !== session) return;
+    if (
+      !isMountedRef.current ||
+      !isOpenRef.current ||
+      copySessionRef.current !== session ||
+      copyRequestIdRef.current !== copyRequestId
+    ) {
+      return;
+    }
 
     if (!didCopy) {
       didCopy = fallbackExecCopy(shareUrl);
     }
 
-    if (!isMountedRef.current || !isOpenRef.current || copySessionRef.current !== session) return;
+    if (
+      !isMountedRef.current ||
+      !isOpenRef.current ||
+      copySessionRef.current !== session ||
+      copyRequestIdRef.current !== copyRequestId
+    ) {
+      return;
+    }
 
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);

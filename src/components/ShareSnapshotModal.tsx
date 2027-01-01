@@ -174,10 +174,8 @@ function triggerBlobDownload(
         const entry = {
           url,
           timer: setTimeout(() => {
-            if (typeof URL.revokeObjectURL === 'function') {
-              pendingRevokes?.delete(entry);
-              safeRevokeObjectUrl(url);
-            }
+            pendingRevokes?.delete(entry);
+            safeRevokeObjectUrl(url);
           }, 1000),
         };
         pendingRevokes?.add(entry);
@@ -322,6 +320,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
   const isOpenRef = useRef<boolean>(isOpen);
   const isMountedRef = useRef<boolean>(true);
   const openSessionRef = useRef<number>(0);
+  const copyRequestIdRef = useRef<number>(0);
   isOpenRef.current = isOpen;
 
   useFocusTrap({ isOpen, containerRef: dialogRef, onClose });
@@ -460,6 +459,7 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
 
   const handleCopySummary = async () => {
     const session = openSessionRef.current;
+    const copyRequestId = ++copyRequestIdRef.current;
     trackEvent('data_export', {
       export_format: 'copy_summary',
       station_id: selectedStationId,
@@ -475,13 +475,27 @@ export const ShareSnapshotModal: React.FC<ShareSnapshotModalProps> = ({
       didCopy = false;
     }
 
-    if (!isMountedRef.current || !isOpenRef.current || openSessionRef.current !== session) return;
+    if (
+      !isMountedRef.current ||
+      !isOpenRef.current ||
+      openSessionRef.current !== session ||
+      copyRequestIdRef.current !== copyRequestId
+    ) {
+      return;
+    }
 
     if (!didCopy) {
       didCopy = fallbackExecCopy(summaryText);
     }
 
-    if (!isMountedRef.current || !isOpenRef.current || openSessionRef.current !== session) return;
+    if (
+      !isMountedRef.current ||
+      !isOpenRef.current ||
+      openSessionRef.current !== session ||
+      copyRequestIdRef.current !== copyRequestId
+    ) {
+      return;
+    }
 
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
