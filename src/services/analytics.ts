@@ -140,12 +140,24 @@ export interface AnalyticsContext {
 }
 
 const EMAIL_PII_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i;
-const ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%40[a-z0-9.-]+\.[a-z]{2,}/i;
+const ENCODED_EMAIL_PII_RE = /[a-z0-9._+-]+%(?:25)*40[a-z0-9.-]+\.[a-z]{2,}/i;
 const JWT_PII_RE = /\beyj[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}/i;
 const IPV4_PII_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
 
 function hasOwnKey(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function safeGetOwn(
+  obj: object,
+  key: string,
+): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!hasOwnKey(obj, key)) return { ok: false };
+    return { ok: true, value: (obj as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export function isLikelyPii(val: string): boolean {
@@ -185,9 +197,15 @@ export function sanitizeAnalyticsParams(
   if (!ALLOWED_GA4_EVENT_SET.has(eventName)) return clean;
   if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return clean;
 
-  const ownFilterType = hasOwnKey(rawParams, 'filter_type')
-    ? rawParams.filter_type
-    : undefined;
+  let keys: string[];
+  try {
+    keys = Object.keys(rawParams);
+  } catch {
+    return clean;
+  }
+
+  const filterTypeEntry = safeGetOwn(rawParams, 'filter_type');
+  const ownFilterType = filterTypeEntry.ok ? filterTypeEntry.value : undefined;
   const rawFilterType =
     typeof ownFilterType === 'string'
       ? ownFilterType.trim().toLowerCase()
@@ -195,7 +213,7 @@ export function sanitizeAnalyticsParams(
   const isSearchFilter =
     eventName === 'map_filter_change' && rawFilterType === 'search';
 
-  for (const key of Object.keys(rawParams)) {
+  for (const key of keys) {
     if (!ALLOWED_GA4_PARAM_SET.has(key)) continue;
 
     if (isSearchFilter && key === 'filter_type') {
@@ -203,8 +221,11 @@ export function sanitizeAnalyticsParams(
       continue;
     }
 
+    const entry = key === 'filter_type' ? filterTypeEntry : safeGetOwn(rawParams, key);
+    if (!entry.ok) continue;
+
     if (isSearchFilter && key === 'filter_value') {
-      const rawSearch = rawParams[key];
+      const rawSearch = entry.value;
       const rawVal =
         rawSearch === undefined ||
         rawSearch === null ||
@@ -218,7 +239,7 @@ export function sanitizeAnalyticsParams(
       continue;
     }
 
-    const v = sanitizeSafeScalarForParam(rawParams[key]);
+    const v = sanitizeSafeScalarForParam(entry.value);
     if (v) {
       clean[key] = v;
     }
@@ -232,11 +253,11 @@ export function trackEvent<E extends GA4EventName>(
   params: AnalyticsEventParamsMap[E],
 ): void {
   if (!ALLOWED_GA4_EVENT_SET.has(name)) return;
-  const sanitized = sanitizeAnalyticsParams(
-    name,
-    params as unknown as Record<string, unknown>,
-  );
   try {
+    const sanitized = sanitizeAnalyticsParams(
+      name,
+      params as unknown as Record<string, unknown>,
+    );
     if (typeof window !== 'undefined' && typeof (window as any).ndTrack === 'function') {
       (window as any).ndTrack(name, sanitized);
     }
@@ -248,16 +269,19 @@ export function trackEvent<E extends GA4EventName>(
 export function setAnalyticsContext(context: AnalyticsContext): void {
   if (!context || typeof context !== 'object' || Array.isArray(context)) return;
   const clean: Record<string, string> = {};
-  if (hasOwnKey(context, 'ui_lang') && context.ui_lang) {
-    const v = sanitizeSafeScalarForParam(context.ui_lang);
+  const uiLangEntry = safeGetOwn(context, 'ui_lang');
+  if (uiLangEntry.ok && uiLangEntry.value) {
+    const v = sanitizeSafeScalarForParam(uiLangEntry.value);
     if (v) clean.ui_lang = v;
   }
-  if (hasOwnKey(context, 'ui_theme') && context.ui_theme) {
-    const v = sanitizeSafeScalarForParam(context.ui_theme);
+  const uiThemeEntry = safeGetOwn(context, 'ui_theme');
+  if (uiThemeEntry.ok && uiThemeEntry.value) {
+    const v = sanitizeSafeScalarForParam(uiThemeEntry.value);
     if (v) clean.ui_theme = v;
   }
-  if (hasOwnKey(context, 'tab_name') && context.tab_name) {
-    const v = sanitizeSafeScalarForParam(context.tab_name);
+  const tabNameEntry = safeGetOwn(context, 'tab_name');
+  if (tabNameEntry.ok && tabNameEntry.value) {
+    const v = sanitizeSafeScalarForParam(tabNameEntry.value);
     if (v) clean.tab_name = v;
   }
   if (Object.keys(clean).length === 0) return;

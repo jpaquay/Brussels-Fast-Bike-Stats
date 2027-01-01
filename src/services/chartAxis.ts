@@ -22,9 +22,13 @@ function normalizeZero(value: number): number {
 
 function getOwnOption(options: unknown, key: string): unknown {
   if (!options || typeof options !== 'object') return undefined;
-  return Object.prototype.hasOwnProperty.call(options, key)
-    ? (options as Record<string, unknown>)[key]
-    : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(options, key)
+      ? (options as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function formatScaledUnit(abs: number, divisor: number, suffix: string): string {
@@ -104,9 +108,7 @@ export function formatPercentAxisTick(
     : Math.max(min, 100);
 
   const finite = toAxisFinite(value);
-  if (finite === null) return `${normalizeZero(min)}%`;
-
-  const clamped = Math.min(max, Math.max(min, finite));
+  const clamped = finite === null ? min : Math.min(max, Math.max(min, finite));
   const scaled = clamped * 10;
   const rounded = normalizeZero(Number.isFinite(scaled) ? Math.round(scaled) / 10 : clamped);
   const label = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
