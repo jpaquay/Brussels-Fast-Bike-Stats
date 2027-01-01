@@ -18,6 +18,8 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   with Image.open(img_path) as raw_im:
     im = raw_im.convert("RGBA")
   w, h = im.size
+  if w <= 0 or h <= 0:
+    raise ValueError(f"Invalid source image dimensions: {w}x{h}")
   
   overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
   draw = ImageDraw.Draw(overlay)
@@ -59,8 +61,12 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   out = Image.alpha_composite(im, overlay).convert("RGB")
   
   dest_dir_real = os.path.realpath(DEST_DIR)
-  dest_jpg = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.jpg"))
-  dest_webp = os.path.realpath(os.path.join(dest_dir_real, f"{out_name}.webp"))
+  candidate_jpg = os.path.join(dest_dir_real, f"{out_name}.jpg")
+  candidate_webp = os.path.join(dest_dir_real, f"{out_name}.webp")
+  if os.path.islink(candidate_jpg) or os.path.islink(candidate_webp):
+    raise ValueError(f"Refusing to overwrite symlink destination: {out_name!r}")
+  dest_jpg = os.path.realpath(candidate_jpg)
+  dest_webp = os.path.realpath(candidate_webp)
   try:
     jpg_common = os.path.commonpath([dest_dir_real, dest_jpg])
     webp_common = os.path.commonpath([dest_dir_real, dest_webp])
@@ -72,9 +78,9 @@ def draw_totem(img_path, counter_id, total_count, out_name):
   out.save(dest_jpg, "JPEG", quality=92)
   print(f"Saved {dest_jpg}")
   
-  # Convert to WebP using ffmpeg with a bounded timeout
+  # Convert to WebP using ffmpeg with a bounded timeout and local file protocol only
   subprocess.run(
-      ["ffmpeg", "-y", "-i", dest_jpg, dest_webp],
+      ["ffmpeg", "-y", "-nostdin", "-protocol_whitelist", "file", "-i", dest_jpg, dest_webp],
       stdout=subprocess.DEVNULL,
       stderr=subprocess.DEVNULL,
       check=True,
@@ -98,14 +104,17 @@ def main():
   )
   args = parser.parse_args()
 
-  if not args.cb1101 and not args.cek31:
+  cb1101_path = args.cb1101.strip() if isinstance(args.cb1101, str) else args.cb1101
+  cek31_path = args.cek31.strip() if isinstance(args.cek31, str) else args.cek31
+
+  if not cb1101_path and not cek31_path:
     parser.error("Provide at least one source image via --cb1101 / --cek31 or IMG_CB1101 / IMG_CEK31 env vars.")
 
   print("Processing station photos into WebP images with mock counter totems...")
-  if args.cb1101:
-    draw_totem(args.cb1101, "CB1101", 4890, "CB1101")
-  if args.cek31:
-    draw_totem(args.cek31, "CEK31", 3320, "CEK31")
+  if cb1101_path:
+    draw_totem(cb1101_path, "CB1101", 4890, "CB1101")
+  if cek31_path:
+    draw_totem(cek31_path, "CEK31", 3320, "CEK31")
   print("Done!")
 
 if __name__ == "__main__":

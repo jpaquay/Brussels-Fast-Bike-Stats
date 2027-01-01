@@ -50,6 +50,8 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 30_000;
 
+const RAW_AUTHORITY_AT_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/;
+
 export function normalizeBaseUrl(raw: string): string {
   if (typeof raw !== "string") {
     throw new Error("--base-url must be a non-empty http(s) URL");
@@ -60,6 +62,12 @@ export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error("--base-url must be a non-empty http(s) URL");
+  }
+  if (RAW_AUTHORITY_AT_RE.test(trimmed)) {
+    throw new Error("Credentials are not allowed in --base-url");
+  }
+  if (/[?#]/.test(trimmed)) {
+    throw new Error("--base-url must not include query parameters or URL fragments");
   }
   let parsed: URL;
   try {
@@ -154,8 +162,11 @@ export function isCacheControlSane(
     return { ok: true, reason: "absent (browser default revalidation)" };
   }
   const normalized = cacheControl.trim();
-  if (/(?:^|[,;\s])immutable(?:$|[,;\s=])/i.test(normalized)) {
+  if (/(?:^|[,;\s])"?immutable"?(?:$|[,;\s=])/i.test(normalized)) {
     return { ok: false, reason: `contains immutable ("${normalized}")` };
+  }
+  if (/(?:^|[,;\s])(?:s-maxage|max-age)(?=$|[,;\s])/i.test(normalized)) {
+    return { ok: false, reason: `contains bare max-age/s-maxage without value ("${normalized}")` };
   }
   const directives = [
     ...normalized.matchAll(/(?:^|[,;\s])(s-maxage|max-age)\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi),
@@ -213,6 +224,9 @@ function validateRedirectTarget(
         : "Redirected response missing final URL",
     };
   }
+  if (RAW_AUTHORITY_AT_RE.test(trimmedTarget)) {
+    return { ok: false, error: "Redirect URL must not contain embedded credentials" };
+  }
   try {
     const requestUrl = new URL(requestUrlStr);
     const finalUrl = isRelativeLocation
@@ -254,10 +268,11 @@ async function safeGet(
   const deadline = Date.now() + timeoutMs;
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
+    const rawRemainingMs = deadline - Date.now();
+    if (rawRemainingMs <= 0) {
       return { error: "TimeoutError: Request exceeded timeout across redirects" };
     }
+    const remainingMs = Math.min(MAX_TIMEOUT_MS, rawRemainingMs);
     try {
       const response = await fetchImpl(currentUrl, {
         method: "GET",
@@ -316,11 +331,12 @@ async function safeReadText(
       return { error: message };
     }
   }
-  const remainingMs = deadlineMs - Date.now();
-  if (remainingMs <= 0) {
+  const rawRemainingMs = deadlineMs - Date.now();
+  if (rawRemainingMs <= 0) {
     cancelBodyQuietly(response);
     return { error: "TimeoutError: Request exceeded timeout while reading body" };
   }
+  const remainingMs = Math.min(MAX_TIMEOUT_MS, rawRemainingMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const readPromise = response.text();
@@ -356,6 +372,7 @@ function cancelBodyQuietly(response: Response): void {
 
 function hasPositiveMaxAge(hsts: string | null): boolean {
   if (!hsts) return false;
+  if (/(?:^|[,;\s])max-age(?=$|[,;\s])/i.test(hsts)) return false;
   const allDirectives = [...hsts.matchAll(/(?:^|[,;\s])max-age\s*=\s*(?:"([^"]*)"|([^,;\s]*))/gi)];
   if (allDirectives.length !== 1) return false;
   const rawVal = allDirectives[0][1] ?? allDirectives[0][2] ?? "";
@@ -652,9 +669,11 @@ export async function runLiveSiteAudit(options: AuditOptions): Promise<AuditRepo
         });
       } else {
         const trimmedStart = bodyText.trimStart();
+        const isExplicitNonHtmlAsset = /^\s*(?:(?:application|text)\/(?:javascript|ecmascript)|application\/(?:[a-z0-9.+-]+\+)?json|application\/octet-stream)\s*(?:;|$)/i.test(ct);
         const looksLikeHtml =
-          /^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
-          (/text\/html/i.test(ct) && trimmedStart.startsWith("<"));
+          !isExplicitNonHtmlAsset &&
+          (/^\s*<(?:!doctype|html)\b/i.test(bodyText) ||
+            (/text\/html/i.test(ct) && trimmedStart.startsWith("<")));
         const looksExposed =
           response.status === 200 &&
           !looksLikeHtml &&

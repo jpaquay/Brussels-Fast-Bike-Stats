@@ -56,9 +56,12 @@ function isDisallowedHost(hostname) {
       host.startsWith('100::') ||
       host.startsWith('2002:') ||
       host.startsWith('2001::') ||
+      host.startsWith('2001:0:') ||
+      host.startsWith('2001:2:') ||
       host.startsWith('2001:db8:') ||
-      host.startsWith('2001:10:') ||
-      host.startsWith('2001:20:') ||
+      /^2001:[12][0-9a-f]:/.test(host) ||
+      host.startsWith('3fff::') ||
+      /^3fff:[0-9a-f]{1,3}:/.test(host) ||
       /^::(?!1$)[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$/.test(host) ||
       /^fe[89ab][0-9a-f]:/.test(host) ||
       /^fe[c-f][0-9a-f]:/.test(host) ||
@@ -75,9 +78,13 @@ export function validateDownloadUrl(rawUrl, baseUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim() || /[\x00-\x1f\x7f\\]/.test(rawUrl)) {
     throw new Error('Invalid download URL');
   }
+  const trimmedUrl = rawUrl.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*@/.test(trimmedUrl)) {
+    throw new Error('Refusing download URL with embedded credentials');
+  }
   let parsed;
   try {
-    parsed = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
+    parsed = baseUrl ? new URL(trimmedUrl, baseUrl) : new URL(trimmedUrl);
   } catch {
     throw new Error(`Invalid download URL: ${rawUrl}`);
   }
@@ -112,6 +119,7 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
     let settled = false;
     let receivedBytes = 0;
     let req = null;
+    let currentResponse = null;
     let pendingDestroy = false;
     const destroyReq = () => {
       if (req) {
@@ -124,6 +132,8 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
     const cleanupAndReject = (err) => {
       if (settled) return;
       settled = true;
+      currentResponse?.unpipe?.(file);
+      currentResponse?.destroy?.();
       destroyReq();
       file.close();
       fsImpl.unlink(destPath, () => reject(err));
@@ -131,11 +141,16 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
     file.on('error', cleanupAndReject);
     try {
       req = httpsImpl.get(safeUrl, { headers: { 'User-Agent': 'BrusselsBigBikeCount/2.0' } }, (response) => {
+        currentResponse = response;
         if (REDIRECT_STATUS_CODES.has(response.statusCode)) {
           const location = response.headers?.location;
           if (typeof location !== 'string' || !location.trim()) {
             response.resume?.();
             return cleanupAndReject(new Error(`Redirect HTTP ${response.statusCode} missing Location header for ${counterId}`));
+          }
+          if (redirectCount >= MAX_REDIRECTS) {
+            response.resume?.();
+            return cleanupAndReject(new Error(`Exceeded maximum redirect depth (${MAX_REDIRECTS}) for ${counterId}`));
           }
           let nextUrl;
           try {
@@ -157,6 +172,15 @@ function downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, redirect
         if (response.statusCode !== 200) {
           response.resume?.();
           return cleanupAndReject(new Error(`Failed with HTTP ${response.statusCode} for ${counterId}`));
+        }
+        const rawContentLength = response.headers?.['content-length'];
+        const contentLengthStr = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
+        if (typeof contentLengthStr === 'string' && contentLengthStr.trim() !== '') {
+          const declaredBytes = Number(contentLengthStr.trim());
+          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES) {
+            response.resume?.();
+            return cleanupAndReject(new Error(`Download exceeded maximum allowed size (${MAX_RESPONSE_BYTES} bytes) for ${counterId}`));
+          }
         }
         response.on('data', (chunk) => {
           receivedBytes += typeof chunk?.length === 'number' ? chunk.length : Buffer.byteLength(String(chunk ?? ''));
@@ -207,8 +231,20 @@ export async function downloadWebp(counterId, httpsImpl = https, fsImpl = fs, de
   }
   const resolvedDestDir = path.resolve(destDir);
   const destPath = path.resolve(resolvedDestDir, `${counterId}.webp`);
-  if (!destPath.startsWith(resolvedDestDir + path.sep)) {
+  const relPath = path.relative(resolvedDestDir, destPath);
+  if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
     throw new Error(`Destination path escapes target directory for ${counterId}`);
+  }
+  if (typeof fsImpl?.lstatSync === 'function') {
+    try {
+      if (fsImpl.lstatSync(destPath).isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink destination for ${counterId}`);
+      }
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        throw err;
+      }
+    }
   }
   const url = `https://johndoe.be/lab/bbc/images/${counterId}.webp`;
   return downloadUrlToFile(url, destPath, counterId, httpsImpl, fsImpl, 0);
