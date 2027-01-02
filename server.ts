@@ -100,13 +100,13 @@ app.use((err: any, _req: express.Request, res: express.Response, next: express.N
   next(err);
 });
 
-function isUpstreamTimeoutError(err: unknown): boolean {
+export function isUpstreamTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const name = (err as { name?: unknown }).name;
   return name === "TimeoutError" || name === "AbortError";
 }
 
-function cancelResponseBodySafe(res: unknown): void {
+export function cancelResponseBodySafe(res: unknown): void {
   if (!res || typeof res !== "object") return;
   try {
     const body = (res as { body?: { cancel?: () => unknown } }).body;
