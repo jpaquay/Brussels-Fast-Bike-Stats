@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { STATIONS, getStationById, findNearestStations, getStationBounds } from '../src/data/stations';
 import { COUNTER_PHOTOS } from '../src/data/counterPhotos';
 import { openApiSpec, renderSwaggerCss, renderSwaggerHtml, renderSwaggerInitJs } from '../src/data/swaggerDocs';
-import { isUpstreamTimeoutError, cancelResponseBodySafe } from '../server';
+
+process.env.SKIP_STANDALONE_START = '1';
 
 describe('[BFBS-HARDEN-R222] Offline tests: data, hooks & server edge cases', () => {
   it('1. src/data stations and photos edge cases', () => {
@@ -32,7 +33,8 @@ describe('[BFBS-HARDEN-R222] Offline tests: data, hooks & server edge cases', ()
     assert.ok(renderSwaggerInitJs().includes('SwaggerUIBundle'));
   });
 
-  it('3. server edge cases: upstream timeout, body cancellation & helpers', () => {
+  it('3. server edge cases: upstream timeout, body cancellation & helpers', async () => {
+    const { isUpstreamTimeoutError, cancelResponseBodySafe } = await import('../server');
     assert.equal(isUpstreamTimeoutError({ name: 'TimeoutError' }), true);
     assert.equal(isUpstreamTimeoutError({ name: 'AbortError' }), true);
     assert.equal(isUpstreamTimeoutError({ name: 'TypeError' }), false);
